@@ -256,8 +256,7 @@ let values: [String; 3] = ["empty"; 3];
 动态长度字符串数组直接用泛型容器 `std.vec` 的 `Vec<String>`：
 
 ```text
-import std.vec as vec;
-import std.vec.Vec;
+import std.vec.{self as vec, Vec};
 
 fn main(): i32 {
     let values: Vec<String> = vec.new();

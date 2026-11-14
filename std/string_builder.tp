@@ -1,5 +1,4 @@
-import std.byte_vec as bytes;
-import std.byte_vec.ByteVec;
+import std.byte_vec.{self as bytes, ByteVec};
 
 // 基于 ByteVec 的增量字符串构建器。
 //

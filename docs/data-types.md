@@ -846,8 +846,7 @@ impl Counter {
 标准库通过 `std.vec.Vec<T>` 提供泛型动态数组：
 
 ```text
-import std.vec as vec;
-import std.vec.Vec;
+import std.vec.{self as vec, Vec};
 
 fn main(): i32 {
     let values: Vec<String> = vec.new();
