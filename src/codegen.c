@@ -131,23 +131,25 @@ static void emit_retain_value(CodeGenContext *context, LLVMValueRef value,
                               const VarTypeNode *type);
 static void emit_release_value(CodeGenContext *context, LLVMValueRef value,
                                const VarTypeNode *type);
-// 对某个存储位置上的值 release 一次（读出来再按类型递归）。
-static void emit_release_slot(CodeGenContext *context, LLVMValueRef address,
-                              const VarTypeNode *type);
 // 对存储位置上的值 retain 一次（读出来，按类型递归）。
 static void emit_retain_slot(CodeGenContext *context, LLVMValueRef address,
                              const VarTypeNode *type);
 // 作用域退出时释放存储位置上的资源：String 引用计数 + owned 结构体的析构调用。
 static void emit_drop_slot(CodeGenContext *context, LLVMValueRef address,
                            const VarTypeNode *type);
-// 同上，但 skip_owned 时跳过类型自己的析构函数（owned 部分已经搬走，只剩 String 引用）。
+// 同上，但 skip_owned 时跳过类型自己的析构函数（owned 部分已经搬走，只剩 String 引用），
+// moved_fields 非空时按字段下标跳过已经搬走的顶层字段（见 Symbol.moved_fields）。
 static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
-                              const VarTypeNode *type, int skip_owned);
+                              const VarTypeNode *type, int skip_owned,
+                              const unsigned char *moved_fields);
 // 这个类型离开作用域时是否有东西要还（含嵌套字段）。
 static int type_is_droppable(CodeGenContext *context, const VarTypeNode *type);
+// 按名字查枚举变体（定义在后部：载荷析构要用）。
+static EnumVariantNode *find_enum_variant(EnumNode *enumeration,
+                                          const char *variant_name);
 // 记录「这个表达式把一个 owned 变量的值搬走了」（按值传参 / 赋值 / 返回值 / 字面量字段）。
-static void note_expression_moved(CodeGenContext *context, ASTNode *expression,
-                                  const VarTypeNode *target_type);
+static int note_expression_moved(CodeGenContext *context, ASTNode *expression,
+                                 const VarTypeNode *target_type);
 // 登记 / 清算当前语句里新产生的 owned 值。
 static void note_owned_temporary(CodeGenContext *context, LLVMValueRef value,
                                  const VarTypeNode *type);
@@ -155,7 +157,8 @@ static void note_owned_temporary(CodeGenContext *context, LLVMValueRef value,
 static int take_pending_owned(CodeGenContext *context, LLVMValueRef value);
 // 函数退出前的收尾：返回值拿一份给调用者、清掉临时值、释放所有活跃局部变量。
 static void emit_function_exit_cleanup(CodeGenContext *context,
-                                       LLVMValueRef return_value, int has_value);
+                                       LLVMValueRef return_value, int has_value,
+                                       int transferred);
 static void flush_owned_temporaries(CodeGenContext *context);
 
 // 定义在文件后部：drop glue 要用它取已注册函数的 LLVM 类型。
@@ -468,6 +471,7 @@ static void insert_symbol(CodeGenContext *context, const char *name, LLVMValueRe
     symbol->owns_value = 0;
     symbol->moved_away = 0;
     symbol->moved_owned = 0;
+    symbol->moved_fields = NULL;
     symbol->next = context->symbols;
     context->symbols = symbol;
 }
@@ -494,6 +498,7 @@ static void free_symbols(Symbol *symbols) {
     while (symbols) {
         Symbol *next = symbols->next;
         free(symbols->name);
+        free(symbols->moved_fields);
         free(symbols);
         symbols = next;
     }
@@ -522,9 +527,11 @@ static void pop_symbols_to(CodeGenContext *context, Symbol *mark) {
                ? context->string_type_node : NULL);
         if (context->symbols->owns_value && !context->symbols->moved_away) {
             emit_drop_slot_ex(context, context->symbols->value, type,
-                              context->symbols->moved_owned);
+                              context->symbols->moved_owned,
+                              context->symbols->moved_fields);
         }
         free(context->symbols->name);
+        free(context->symbols->moved_fields);
         free(context->symbols);
         context->symbols = next;
     }
@@ -2182,9 +2189,14 @@ static LLVMValueRef generate_expression_for_type(
             if (enum_node && enum_node->has_payload) {
                 validate_variant_type_arguments(
                     context, enum_node, call->enum_type_arguments, target_type);
-                return generate_variant_value(context, target_type->struct_name,
-                    enum_node, variant,
+                LLVMValueRef constructed = generate_variant_value(
+                    context, target_type->struct_name, enum_node, variant,
                     call->arguments, call->filename, call->line, call->column);
+                // 构造值本身就是「一份还没被谁接管的值」：登记之后，赋值 / 返回 /
+                // 当作 match 的被匹配值都能直接转移所有权，不必再 retain 一次。
+                // 没人接管的（`Kind.None;` 这种裸表达式）由语句末统一释放。
+                note_owned_temporary(context, constructed, target_type);
+                return constructed;
             }
         }
         if (expression && expression->type == NODE_IDENTIFIER) {
@@ -2883,6 +2895,26 @@ static LLVMValueRef generate_logical_binary(CodeGenContext *context, BinaryOpNod
     return phi;
 }
 
+// 取一个 String **值**：表达式是 `&String` / `*String` 时先读一次。
+//
+// `expression_type` 对引用返回的是元素类型（`&String` 报成 String），所以凡是要把
+// String 结构体整个用起来的地方（内建方法、`%s` 变参）都会把指针当成 `{ ptr, i64 }`
+// 去取字段 —— LLVMBuildExtractValue 拿到指针会直接把编译器打崩。这里统一补一次
+// 解引用，让 `print("%s", r)` / `r.len()` 这种写法按「读一眼指向的字符串」工作。
+static LLVMValueRef generate_string_operand(CodeGenContext *context,
+                                            ASTNode *expression) {
+    LLVMValueRef value = generate_expression(context, expression);
+    VarTypeNode *type = expression_full_type(context, expression);
+    if (type && (type->is_reference || type->is_pointer) &&
+        type->element_type && type->element_type->type == LITERAL_STRING) {
+        value = LLVMBuildLoad2(context->builder,
+                               get_llvm_type(context, LITERAL_STRING), value,
+                               "string_operand");
+    }
+    if (type) free_ast((ASTNode *)type);
+    return value;
+}
+
 // 解析字符串方法的接收者和用户参数。
 static LLVMValueRef generate_string_receiver(
     CodeGenContext *context, FunctionCallNode *call, StringMethodKind method,
@@ -2912,7 +2944,7 @@ static LLVMValueRef generate_string_receiver(
                             "method '%s' is only available on String values",
                             string_method_name(method));
         }
-        return generate_expression(context, call->receiver);
+        return generate_string_operand(context, call->receiver);
     }
 
     ASTNode *receiver_expression = call->arguments;
@@ -2922,7 +2954,7 @@ static LLVMValueRef generate_string_receiver(
                         string_method_name(method));
     }
     *arguments_out = receiver_expression->next;
-    return generate_expression(context, receiver_expression);
+    return generate_string_operand(context, receiver_expression);
 }
 
 // 生成字符串 len() 计算，返回 UTF-8 字节长度。
@@ -3343,47 +3375,6 @@ static void emit_retain_slot(CodeGenContext *context, LLVMValueRef address,
     emit_retain_value(context, loaded, type);
 }
 
-static void emit_release_slot(CodeGenContext *context, LLVMValueRef address,
-                              const VarTypeNode *type) {
-    if (!address || !type_contains_string(context, type)) return;
-    if (current_block_terminated(context)) return;
-    if (type->is_array) {
-        LLVMTypeRef array_type = get_llvm_var_type(context, type);
-        LLVMValueRef zero = LLVMConstInt(
-            LLVMInt32TypeInContext(context->context), 0, 0);
-        for (uint64_t index = 0; index < type->array_length; index++) {
-            LLVMValueRef element_index = LLVMConstInt(
-                LLVMInt32TypeInContext(context->context), index, 0);
-            LLVMValueRef indices[2] = {zero, element_index};
-            LLVMValueRef element = LLVMBuildInBoundsGEP2(
-                context->builder, array_type, address, indices, 2, "release_element");
-            emit_release_slot(context, element, type->element_type);
-        }
-        return;
-    }
-    if (type->struct_name) {
-        StructNode *structure = tap_find_struct(context->program, type->struct_name);
-        if (!structure) return;
-        LLVMTypeRef struct_type =
-            get_llvm_struct_type_by_name(context, type->struct_name);
-        unsigned index = 0;
-        for (ASTNode *node = structure->fields; node; node = node->next, index++) {
-            StructFieldNode *field = (StructFieldNode *)node;
-            if (!type_contains_string(context, field->field_type)) continue;
-            LLVMValueRef field_address = LLVMBuildStructGEP2(
-                context->builder, struct_type, address, index, "release_field");
-            emit_release_slot(context, field_address, field->field_type);
-        }
-        return;
-    }
-    if (type->type == LITERAL_STRING) {
-        LLVMTypeRef string_type = get_llvm_type(context, LITERAL_STRING);
-        LLVMValueRef loaded = LLVMBuildLoad2(
-            context->builder, string_type, address, "release_string");
-        emit_string_release_call(context, loaded);
-    }
-}
-
 // ---- 自动析构（drop glue）----
 //
 // `owned` 结构体离开作用域时要把它握着的资源还回去。和 String 的引用计数不同，
@@ -3461,14 +3452,16 @@ static void emit_owned_drop_call(CodeGenContext *context, LLVMValueRef address,
 // 就把 stdin 关了。所以按 tag 分一遍支，只析构激活变体的字段。
 static void emit_drop_enum_payloads(CodeGenContext *context, LLVMValueRef address,
                                     const char *named, StructNode *structure,
-                                    int skip_owned);
+                                    int skip_owned,
+                                    const unsigned char *moved_fields);
 
 // 释放一个槽位持有的全部资源：String 引用计数、owned 结构体的析构、聚合的递归。
 //
 // owned 结构体只要找到了自己的析构函数就整体交给它，不再往下递归 —— 否则
 // `StringBuilder { buffer: ByteVec }` 会先被字段释放一次、再被 `free` 释放一次。
 static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
-                              const VarTypeNode *type, int skip_owned) {
+                              const VarTypeNode *type, int skip_owned,
+                              const unsigned char *moved_fields) {
     if (!address || !type) return;
     if (current_block_terminated(context)) return;
     if (type->is_pointer || type->is_reference || type->is_function_pointer) return;
@@ -3482,7 +3475,7 @@ static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
             LLVMValueRef indices[2] = {zero, element_index};
             LLVMValueRef element = LLVMBuildInBoundsGEP2(
                 context->builder, array_type, address, indices, 2, "drop_element");
-            emit_drop_slot_ex(context, element, type->element_type, skip_owned);
+            emit_drop_slot_ex(context, element, type->element_type, skip_owned, NULL);
         }
         return;
     }
@@ -3507,7 +3500,8 @@ static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
     if (!structure) return;
     EnumNode *enumeration = struct_tagged_enum(context, named);
     if (enumeration && enumeration->has_payload) {
-        emit_drop_enum_payloads(context, address, named, structure, skip_owned);
+        emit_drop_enum_payloads(context, address, named, structure, skip_owned,
+                                moved_fields);
         return;
     }
     LLVMTypeRef struct_type = get_llvm_struct_type_by_name(context, named);
@@ -3515,9 +3509,12 @@ static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
     for (ASTNode *node = structure->fields; node; node = node->next, index++) {
         StructFieldNode *field = (StructFieldNode *)node;
         if (!type_is_droppable(context, field->field_type)) continue;
+        // 这个字段的值已经搬给别人了（match 的载荷绑定）：既不再放 String，
+        // 也不再调它自己的析构 —— 那边的绑定会完整释放一次。
+        if (moved_fields && moved_fields[index]) continue;
         LLVMValueRef field_address = LLVMBuildStructGEP2(
             context->builder, struct_type, address, index, "drop_field");
-        emit_drop_slot_ex(context, field_address, field->field_type, skip_owned);
+        emit_drop_slot_ex(context, field_address, field->field_type, skip_owned, NULL);
     }
 }
 
@@ -3525,13 +3522,14 @@ static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
 // 不再调用类型自己的析构函数，但 String 引用还是要放掉。
 static void emit_drop_slot(CodeGenContext *context, LLVMValueRef address,
                            const VarTypeNode *type) {
-    emit_drop_slot_ex(context, address, type, 0);
+    emit_drop_slot_ex(context, address, type, 0, NULL);
 }
 
 // 按 tag 只析构激活变体的载荷字段。见前面的声明处说明。
 static void emit_drop_enum_payloads(CodeGenContext *context, LLVMValueRef address,
                                     const char *named, StructNode *structure,
-                                    int skip_owned) {
+                                    int skip_owned,
+                                    const unsigned char *moved_fields) {
     EnumNode *enumeration = struct_tagged_enum(context, named);
     if (!enumeration) return;
     LLVMTypeRef struct_type = get_llvm_struct_type_by_name(context, named);
@@ -3578,9 +3576,11 @@ static void emit_drop_enum_payloads(CodeGenContext *context, LLVMValueRef addres
             unsigned field_index = variant->field_index + offset;
             StructFieldNode *field = struct_field_at(structure, field_index);
             if (!field || !type_is_droppable(context, field->field_type)) continue;
+            if (moved_fields && moved_fields[field_index]) continue;
             LLVMValueRef field_address = LLVMBuildStructGEP2(
                 context->builder, struct_type, address, field_index, "drop_payload");
-            emit_drop_slot_ex(context, field_address, field->field_type, skip_owned);
+            emit_drop_slot_ex(context, field_address, field->field_type, skip_owned,
+                              NULL);
         }
         if (!current_block_terminated(context)) {
             LLVMBuildBr(context->builder, end_block);
@@ -3593,17 +3593,50 @@ static void emit_drop_enum_payloads(CodeGenContext *context, LLVMValueRef addres
 
 // match 的载荷绑定是否接管这份值的所有权。
 //
-// 载荷是逐字段复制进绑定槽的，没有 retain，所以 String 引用必须留在被匹配值那边
-// （那边按 skip_owned 路径释放，只跳过类型析构、照常放 String）。因此这里只把
-// 「不含 String 的 owned 类型」交出去：`Vec<i32>`、`File`、`Socket`……
-// 带 String 的 owned 类型（`Vec<String>`、含 String 字段的自定义结构）的句柄部分
-// 仍会漏一次，和「容器不递归析构元素」是同一个缺口。
+// 载荷是逐字段复制进绑定槽的，没有 retain：绑定的值和被匹配值里的那份指向同一块
+// 缓冲区 / 同一个句柄，所以**只能有一方**负责释放。这里让绑定负责，被匹配值那边
+// 按 moved_fields 跳过这些字段（见 compute_moved_payload_fields）。
+//
+// 含 String 的类型也算：String 的引用计数跟着字节一起被「搬」过去，绑定退出时
+// release 一次，正好抵掉被匹配值当初的那一份。
 static int binding_takes_ownership(CodeGenContext *context,
                                    const VarTypeNode *type) {
     if (!context || !type) return 0;
     if (type->is_pointer || type->is_reference || type->is_function_pointer) return 0;
-    if (type_contains_string(context, type)) return 0;
     return tap_type_needs_drop(context->program, type);
+}
+
+// 被匹配值里哪些顶层字段已经搬进了分支绑定（见 Symbol.moved_fields）。
+//
+// 只有「这个分支的绑定数正好等于变体的载荷数」时才算整个字段搬走：少绑一个字段
+// （`Kind.Pair(a, _)`）时另一个字段还留在被匹配值里，析构不能跳过它。
+// 通配分支（没有变体名）不搬任何东西。
+static unsigned char *compute_moved_payload_fields(MatchStatementNode *match_node,
+                                                   StructNode *structure,
+                                                   EnumNode *enum_node) {
+    unsigned field_count = 0;
+    for (ASTNode *node = structure->fields; node; node = node->next) field_count++;
+    if (!field_count) return NULL;
+    unsigned char *moved = calloc(field_count, 1);
+    if (!moved) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    for (ASTNode *node = match_node->arms; node; node = node->next) {
+        MatchArmNode *arm = (MatchArmNode *)node;
+        if (!arm->variant_name) continue;
+        EnumVariantNode *variant = find_enum_variant(enum_node, arm->variant_name);
+        if (!variant) continue;
+        unsigned bound = 0;
+        for (ASTNode *binding = arm->bindings; binding; binding = binding->next) {
+            bound++;
+        }
+        if (bound != variant_payload_count(variant)) continue;
+        for (unsigned offset = 0; offset < bound; offset++) {
+            moved[variant->field_index + offset] = 1;
+        }
+    }
+    return moved;
 }
 
 // 这个函数本身是不是某个 owned 类型的析构函数（按名字认定：drop / free / close）。
@@ -3627,6 +3660,24 @@ static int function_is_drop_glue(const FunctionNode *function) {
     return 0;
 }
 
+// 容器用的两个「逐元素析构」内建（std/memory.tp 里只声明、没有实现）。
+//
+// `Vec<T>` 的元素在堆上，什么时候析构元素只有容器自己知道；可 std 是 tap 写的，
+// 写不出「对 T 调一次析构」这句话 —— 交给 Codegen：在调用点按实参的元素类型内联展开，
+// 于是每个 `Vec<i32>` / `Vec<Vec<String>>` 都拿到恰好合适的释放代码。
+//
+//   1 = `__tap_drop_elements(data: *T, length: uint)` 逐元素析构
+//   2 = `__tap_drop_ptr(slot: *T)` 只析构一个槽位
+//
+// 认名字 + 「不是 extern」：用户自己写同名函数时仍然是普通函数（有函数体才匹配），
+// 只有 std/memory.tp 的这两个声明会被替换。
+static int drop_intrinsic_kind(const FunctionNode *function) {
+    if (!function || function->is_extern) return 0;
+    if (method_name_matches(function->name, "__tap_drop_elements")) return 1;
+    if (method_name_matches(function->name, "__tap_drop_ptr")) return 2;
+    return 0;
+}
+
 // 记录「这个表达式把某个变量的值搬走了」。
 //
 // 两个来源：
@@ -3636,20 +3687,21 @@ static int function_is_drop_glue(const FunctionNode *function) {
 //     取舍，方向都是「泄漏优于重复释放」）。
 //
 // Copy 类型不算搬走：String 是引用计数、标量是纯拷贝，标了反而漏掉一次 release。
-static void note_expression_moved(CodeGenContext *context, ASTNode *expression,
-                                  const VarTypeNode *target_type) {
-    if (!context || !expression || !target_type) return;
-    if (target_type->is_reference || target_type->is_pointer) return;
+static int note_expression_moved(CodeGenContext *context, ASTNode *expression,
+                                 const VarTypeNode *target_type) {
+    if (!context || !expression || !target_type) return 0;
+    if (target_type->is_reference || target_type->is_pointer) return 0;
     ASTNode *root = expression;
     while (root && root->type == NODE_FIELD_ACCESS) {
         root = ((FieldAccessNode *)root)->object;
     }
-    if (!root || root->type != NODE_IDENTIFIER) return;
+    if (!root || root->type != NODE_IDENTIFIER) return 0;
     Symbol *symbol = find_symbol(context, ((IdentifierNode *)root)->name);
-    if (!symbol || !symbol->declared_type) return;
-    if (tap_type_is_copy(context->program, symbol->declared_type)) return;
+    if (!symbol || !symbol->declared_type) return 0;
+    if (tap_type_is_copy(context->program, symbol->declared_type)) return 0;
     symbol->moved_away = 1;
     symbol->moved_owned = 1;
+    return 1;
 }
 
 // 把一个「刚分配、还没被接管」的值记到当前语句的清单里。
@@ -3713,7 +3765,8 @@ static void release_active_symbols(CodeGenContext *context) {
         const VarTypeNode *type = symbol->declared_type
             ? symbol->declared_type
             : (symbol->type == LITERAL_STRING ? context->string_type_node : NULL);
-        emit_drop_slot_ex(context, symbol->value, type, symbol->moved_owned);
+        emit_drop_slot_ex(context, symbol->value, type, symbol->moved_owned,
+                          symbol->moved_fields);
     }
 }
 
@@ -3729,17 +3782,23 @@ static void drop_scope_symbols(CodeGenContext *context, Symbol *stop) {
         const VarTypeNode *type = symbol->declared_type
             ? symbol->declared_type
             : (symbol->type == LITERAL_STRING ? context->string_type_node : NULL);
-        emit_drop_slot_ex(context, symbol->value, type, symbol->moved_owned);
+        emit_drop_slot_ex(context, symbol->value, type, symbol->moved_owned,
+                          symbol->moved_fields);
     }
 }
 
 // 函数退出前的统一收尾。
 static void emit_function_exit_cleanup(CodeGenContext *context,
-                                       LLVMValueRef return_value, int has_value) {
+                                       LLVMValueRef return_value, int has_value,
+                                       int transferred) {
     if (has_value && return_value && context->current_return_var_type) {
         // 返回值要交给调用者，先确保它有一份独立引用：来自临时值就转移，来自变量
         // 就 retain（接着 release_active_symbols 会把变量那份放掉）。
-        if (!take_pending_owned(context, return_value)) {
+        //
+        // transferred 表示「值就是那个被搬走的局部变量本身」（`return holder;`）：
+        // 它那份引用已经跟着搬过来了，再 retain 就变成两份，调用者还回一份、另一份
+        // 永远留在堆上（`Holder { name: String }` 每调用一次漏一个字符串块）。
+        if (!transferred && !take_pending_owned(context, return_value)) {
             emit_retain_value(context, return_value, context->current_return_var_type);
         }
     }
@@ -4117,7 +4176,14 @@ static LLVMValueRef generate_variant_value(
             generate_expression_for_type(context, argument, field->field_type);
         // 载荷按值写进变体：`Result.Ok(names)` 之后 names 的资源归这个构造值，
         // 局部变量不能再析构一次（否则调用者拿到的是已经 free 过的 Vec）。
-        note_expression_moved(context, argument, field->field_type);
+        int moved = note_expression_moved(context, argument, field->field_type);
+        // 值那一份引用要跟着进变体：临时值直接转移（+1 已经算过一次），变量搬过来
+        // 也已经带着自己那一份，只有「别处借来的值」（字面量、常量）才需要 retain。
+        if (!moved && type_contains_string(context, field->field_type)) {
+            if (!take_pending_owned(context, field_value)) {
+                emit_retain_value(context, field_value, field->field_type);
+            }
+        }
         value = LLVMBuildInsertValue(context->builder, value, field_value,
                                      variant->field_index + index, "variant_payload");
     }
@@ -4326,6 +4392,82 @@ static void check_variadic_format_arguments(
     }
 }
 
+// 展开 `__tap_drop_elements` / `__tap_drop_ptr`（见 drop_intrinsic_kind 的说明）。
+//
+// 两个实参都先求值（可能带副作用，也可能正是靠求值拿到地址），再按元素类型生成析构：
+// 逐元素版本是一个 `while (i < length)` 的循环，循环体里按元素类型的析构规则释放一块。
+static LLVMValueRef generate_drop_intrinsic(CodeGenContext *context,
+                                            FunctionCallNode *call,
+                                            int kind) {
+    ASTNode *data_argument = call->arguments;
+    if (!data_argument) return NULL;
+    VarTypeNode *pointer_type = expression_full_type(context, data_argument);
+    LLVMValueRef pointer = generate_expression(context, data_argument);
+
+    LLVMValueRef length = NULL;
+    ASTNode *second_argument = data_argument->next;
+    if (second_argument) length = generate_expression(context, second_argument);
+
+    // 类型没定下来（泛型实参还没解析）或者元素根本不用析构时不生成代码：
+    // 方向是「什么都没做」，宁可漏一次释放，也不能凭空读一块没有意义的地址。
+    const VarTypeNode *element =
+        pointer_type && pointer_type->is_pointer ? pointer_type->element_type : NULL;
+    if (!element || !length || !type_is_droppable(context, element)) {
+        free_ast((ASTNode *)pointer_type);
+        return NULL;
+    }
+
+    LLVMTypeRef element_type = get_llvm_var_type(context, element);
+    if (kind == 2) {
+        // 单槽位版本：`__tap_drop_ptr(data, index)` 直接定位那一个元素。
+        LLVMValueRef slot = LLVMBuildGEP2(context->builder, element_type, pointer,
+                                          &length, 1, "drop_slot");
+        emit_drop_slot(context, slot, element);
+        free_ast((ASTNode *)pointer_type);
+        return NULL;
+    }
+
+    LLVMValueRef function =
+        LLVMGetBasicBlockParent(LLVMGetInsertBlock(context->builder));
+    LLVMBasicBlockRef condition = LLVMAppendBasicBlockInContext(
+        context->context, function, "drop_elements_condition");
+    LLVMBasicBlockRef body = LLVMAppendBasicBlockInContext(
+        context->context, function, "drop_elements_body");
+    LLVMBasicBlockRef end = LLVMAppendBasicBlockInContext(
+        context->context, function, "drop_elements_end");
+
+    // 计数器放在入口块：循环体里可能再开基本块（枚举析构按 tag 分支），
+    // 用 alloca 就不必关心插入点落在哪一块。
+    LLVMTypeRef index_type = LLVMTypeOf(length);
+    LLVMValueRef index_slot =
+        create_entry_alloca(context, index_type, "drop_elements_index");
+    LLVMBuildStore(context->builder, LLVMConstInt(index_type, 0, 0), index_slot);
+    LLVMBuildBr(context->builder, condition);
+
+    LLVMPositionBuilderAtEnd(context->builder, condition);
+    LLVMValueRef index = LLVMBuildLoad2(
+        context->builder, index_type, index_slot, "drop_elements_index_value");
+    LLVMValueRef more = LLVMBuildICmp(
+        context->builder, LLVMIntULT, index, length, "drop_elements_more");
+    LLVMBuildCondBr(context->builder, more, body, end);
+
+    LLVMPositionBuilderAtEnd(context->builder, body);
+    LLVMValueRef element_pointer = LLVMBuildGEP2(
+        context->builder, element_type, pointer, &index, 1, "drop_elements_slot");
+    emit_drop_slot(context, element_pointer, element);
+    // 元素析构可能已经把插入点挪到别的块（枚举分支），所以重新取一次计数器。
+    LLVMValueRef current = LLVMBuildLoad2(
+        context->builder, index_type, index_slot, "drop_elements_current");
+    LLVMValueRef next = LLVMBuildAdd(context->builder, current,
+        LLVMConstInt(index_type, 1, 0), "drop_elements_next");
+    LLVMBuildStore(context->builder, next, index_slot);
+    LLVMBuildBr(context->builder, condition);
+
+    LLVMPositionBuilderAtEnd(context->builder, end);
+    free_ast((ASTNode *)pointer_type);
+    return NULL;
+}
+
 static LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *call) {
     // 函数指针调用要先判：`fp(1, 2)` 里的 fp 是局部变量，不是顶层函数。
     // 放在最前面，免得它被当成字符串内建 / 方法调用 / 未定义函数。
@@ -4461,6 +4603,10 @@ static LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCall
     // printf 风格格式串的静态检查。用用户写的那个函数（转发包装函数）取格式串形参：
     // 转发目标 __tap_printf 的格式串是 c_string，查的是同一件事，但报错要用用户的名字。
     check_variadic_format_arguments(context, forward ? forward->owner : function, call);
+
+    // 容器内建：逐元素析构在调用点按元素类型展开，不生成真正的调用。
+    int drop_kind = drop_intrinsic_kind(function);
+    if (drop_kind) return generate_drop_intrinsic(context, call, drop_kind);
 
     // extern 边界的 String 走指针 ABI（见 tap_runtime.h）：参数 alloca 后传地址，
     // 返回值用首参出参再 load。tap 内部函数不 lowering，两边都按值传结构体。
@@ -4797,14 +4943,18 @@ static LLVMValueRef generate_expression(CodeGenContext *context, ASTNode *expres
 // 但窄整数该用符号扩展还是零扩展只能从源语言类型看出来（i8 要 sext 才是 -3，u8 要 zext），
 // 所以这一步再回头看 expression_type。
 static LLVMValueRef promote_variadic_argument(CodeGenContext *context, ASTNode *expression) {
-    LLVMValueRef value = generate_expression(context, expression);
-    if (!value) return value;
-
     // C 变参不知道 struct String 的布局；`%s` 仍然需要 UTF-8 数据指针。
     // 具名 String 参数（格式串）保持完整 struct String，由 Runtime 读取 length/data。
+    //
+    // 先判类型再取値：`&String` 的 expression_type 也是 LITERAL_STRING，
+    // generate_string_operand 会把引用读成 String，取 data 时才不会把指针当结构体。
     if (expression_type(context, expression) == LITERAL_STRING) {
-        return string_data(context, value, "vararg_string_data");
+        return string_data(context, generate_string_operand(context, expression),
+                           "vararg_string_data");
     }
+
+    LLVMValueRef value = generate_expression(context, expression);
+    if (!value) return value;
 
     LLVMTypeRef llvm_type = LLVMTypeOf(value);
     LLVMTypeKind kind = LLVMGetTypeKind(llvm_type);
@@ -4945,14 +5095,20 @@ static void generate_assignment(CodeGenContext *context, AssignmentNode *assignm
     }
     if (symbol->owns_value && !symbol->moved_away) {
         // 覆盖旧值就是丢掉旧值：String 走引用计数，owned 结构体走析构函数。
-        emit_drop_slot(context, symbol->value, assigned_type);
+        // 已经搬走的字段要跳过 —— `match (kind) { ... }` 之后 `kind` 的载荷归过绑定，
+        // 再析构一遍就是 double free。
+        emit_drop_slot_ex(context, symbol->value, assigned_type,
+                          symbol->moved_owned, symbol->moved_fields);
     }
     // 右侧若是另一个 owned 变量，它的值被搬进了这里。
     note_expression_moved(context, assignment->expression, assigned_type);
     symbol->owns_value = 1;
-    // 重新赋值之后这个变量又有了自己的值，之前「已搬走」的状态作废。
+    // 重新赋值之后这个变量又有了自己的值，之前「已搬走」的状态作废 ——
+    // 包括按字段记录的搬走标记（`kind = make()` 之后旧载荷的字段已经换过一遍了）。
     symbol->moved_away = 0;
     symbol->moved_owned = 0;
+    free(symbol->moved_fields);
+    symbol->moved_fields = NULL;
     LLVMBuildStore(context->builder, value, symbol->value);
 }
 
@@ -4960,6 +5116,51 @@ static void generate_assignment(CodeGenContext *context, AssignmentNode *assignm
 static int array_element_type_compatible(
     enum LiteralType expected, enum LiteralType actual) {
     return scalar_types_compatible(expected, actual);
+}
+
+// 字段赋值把旧值弄丢了：栈上结构体的字段一定初始化过，写之前先把它析构。
+//
+// 只处理「根是栈上的结构体变量、整条路径都是字段访问」这一种。指针 / 引用 / 下标
+// 上的字段可能落在一块还没初始化过的内存里（`let p: *T = memory.malloc<T>(...)`
+// 之后的 `p.name = ...`），从那里读出来的是垃圾指针，析构它就是随机 free ——
+// 那条路继续不释放（方向是泄漏），要做到精确得给每个字段配 drop flag。
+static void drop_replaced_field(CodeGenContext *context,
+                                FieldAssignmentNode *assignment,
+                                LLVMValueRef address,
+                                const VarTypeNode *field_type) {
+    if (!type_is_droppable(context, field_type)) return;
+    if (current_block_terminated(context)) return;
+
+    FieldAccessNode *outermost = assignment->target;
+    ASTNode *node = (ASTNode *)outermost;
+    FieldAccessNode *shallowest = NULL;
+    while (node && node->type == NODE_FIELD_ACCESS) {
+        shallowest = (FieldAccessNode *)node;
+        node = ((FieldAccessNode *)node)->object;
+    }
+    if (!shallowest || !node || node->type != NODE_IDENTIFIER) return;
+
+    Symbol *symbol = find_symbol(context, ((IdentifierNode *)node)->name);
+    if (!symbol || !symbol->declared_type) return;
+    const VarTypeNode *root_type = symbol->declared_type;
+    if (root_type->is_pointer || root_type->is_reference) return;
+    if (!root_type->struct_name) return;
+    if (symbol->moved_away) return;
+
+    StructNode *structure = tap_find_struct(context->program, root_type->struct_name);
+    if (!structure) return;
+    unsigned index = 0;
+    int found = 0;
+    for (ASTNode *field = structure->fields; field; field = field->next, index++) {
+        if (strcmp(((StructFieldNode *)field)->name, shallowest->field) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    if (!found) return;
+    // 顶层字段已经被搬走（match 的载荷绑定）时不再归这个变量所有。
+    if (symbol->moved_fields && symbol->moved_fields[index]) return;
+    emit_drop_slot(context, address, field_type);
 }
 
 // 字段赋值：`p.x = v`、`p.inner.value = v`、`make().x = v`。
@@ -5032,13 +5233,13 @@ static void generate_field_assignment(CodeGenContext *context,
     // 右侧是另一个 owned 变量时，它的值被搬进了这个字段；源变量不能再析构一次。
     note_expression_moved(context, assignment->expression, field_type);
     if (type_contains_string(context, field_type)) {
-        // 只接管新值，不释放旧值：字段可能落在一块还没初始化过的内存上
-        // （`let p: *T = memory.malloc<T>(...)` 之后的 `p.name = ...`），
-        // 那里读到的是垃圾指针。覆写旧字段会漏一份引用 —— 安全方向的泄漏。
+        // 先给新值拿一份引用，再放旧值 —— `p.name = p.name` 这种自赋值不能先
+        // release，否则会把唯一一份引用放掉。
         if (!take_pending_owned(context, value)) {
             emit_retain_value(context, value, field_type);
         }
     }
+    drop_replaced_field(context, assignment, address, field_type);
     free_ast((ASTNode *)field_type);
     LLVMBuildStore(context->builder, value, address);
 }
@@ -5207,6 +5408,10 @@ static void generate_index_assignment(
     const VarTypeNode *element_type = NULL;
     LLVMValueRef address = generate_index_address(
         context, assignment->target, &element_type);
+    // 目标槽是不是「一定已经初始化过」：只有本地数组的元素算（数组字面量逐元素
+    // 写入过）。指针上的下标 —— Vec 的 `data[len]`、`memory.malloc` 出来的缓冲区 ——
+    // 可能是刚扩容的未初始化位置，覆写前析构它就是从垃圾指针上 free。
+    int replaced_slot_initialized = symbol && symbol->array_type != NULL;
     if (element_type->is_array) {
         report_error((const ASTNode *)assignment, "assigning an entire subarray is not supported yet"); // 中文：暂不支持整个子数组赋值
     }
@@ -5216,6 +5421,9 @@ static void generate_index_assignment(
         }
         LLVMValueRef value = generate_expression_for_type(
             context, assignment->expression, element_type);
+        if (replaced_slot_initialized) {
+            emit_drop_slot(context, address, element_type);
+        }
         LLVMBuildStore(context->builder, value, address);
         return;
     }
@@ -5231,11 +5439,13 @@ static void generate_index_assignment(
         // 元素按值写进槽位就等于把源变量的值搬了过来（`vec.data[len] = value`）。
         note_expression_moved(context, assignment->expression, element_type);
         if (type_contains_string(context, element_type)) {
-            // 元素槽可能是刚扩容出来的新位置（未初始化），所以只接管新值、不 release 旧值。
-            // 覆写旧元素会漏一份引用 —— 那是安全方向的泄漏，等容器析构机制到位再收紧。
+            // 先给新值拿一份引用，再放旧值。
             if (!take_pending_owned(context, value)) {
                 emit_retain_value(context, value, element_type);
             }
+        }
+        if (replaced_slot_initialized) {
+            emit_drop_slot(context, address, element_type);
         }
         LLVMBuildStore(context->builder, value, address);
         return;
@@ -5252,6 +5462,9 @@ static void generate_index_assignment(
         if (!take_pending_owned(context, value)) {
             emit_retain_value(context, value, element_type);
         }
+    }
+    if (replaced_slot_initialized) {
+        emit_drop_slot(context, address, element_type);
     }
     LLVMBuildStore(context->builder, value, address);
 }
@@ -5691,12 +5904,23 @@ static void generate_match_statement(
         LLVMBuildStore(context->builder, value, storage);
     }
 
-    // 被匹配值里 owned 那一份从这里就算搬进载荷了：必须在生成分支**之前**标好。
+    // 哪些载荷字段会被搬进分支绑定：必须在生成分支**之前**算好。
     // 分支体里可能写 `return inner;`（`unwrap` 就是这样），那条路径会走
     // emit_function_exit_cleanup 释放当前所有局部 —— 标记晚一步，被匹配值就会先把
     // 载荷的句柄关掉，调用方拿到一个已经关了的 Socket / File。
-    if (matched_source && tap_type_needs_drop(context->program, matched)) {
-        matched_source->moved_owned = 1;
+    //
+    // 标记落在字段上而不是整个值上：`Holder { name: String, items: Vec }` 作载荷时
+    // 两个字段都归绑定，被匹配值一个都不该再碰；少绑一个字段时剩下的仍要正常析构。
+    unsigned char *moved_fields = NULL;
+    if (tap_type_needs_drop(context->program, matched)) {
+        moved_fields = compute_moved_payload_fields(
+            match_node, struct_node, enum_node);
+        if (matched_source && moved_fields) {
+            free(matched_source->moved_fields);
+            matched_source->moved_fields = moved_fields;
+            // 数组交给符号保管（符号离开作用域时释放），本地不再持有。
+            moved_fields = NULL;
+        }
     }
 
     LLVMValueRef tag_pointer = LLVMBuildStructGEP2(
@@ -5783,7 +6007,10 @@ static void generate_match_statement(
     free(arm_blocks);
     LLVMPositionBuilderAtEnd(context->builder, end_block);
     // 所有分支合流之后再释放被匹配值：分支里的载荷绑定指向它的字段，提前释放就悬空了。
-    if (owns_matched) emit_release_slot(context, storage, matched);
+    if (owns_matched) {
+        emit_drop_slot_ex(context, storage, matched, 0, moved_fields);
+    }
+    free(moved_fields);
 }
 
 // match 的表达式形式：每个分支产出一个值，全部写进同一个结果槽，末尾统一读出来。
@@ -5831,10 +6058,23 @@ static LLVMValueRef generate_match_expression(
         LLVMBuildStore(context->builder, value, storage);
     }
 
-    // 同语句形式：载荷在分支里已经搬走，标记要赶在生成分支之前，否则分支里的
-    // `return payload;` 会把被匹配值连同载荷一起析构。
-    if (matched_source && tap_type_needs_drop(context->program, matched)) {
-        matched_source->moved_owned = 1;
+    // 哪些载荷字段会被搬进分支绑定：必须在生成分支**之前**算好。
+    // 分支体里可能写 `return inner;`（`unwrap` 就是这样），那条路径会走
+    // emit_function_exit_cleanup 释放当前所有局部 —— 标记晚一步，被匹配值就会先把
+    // 载荷的句柄关掉，调用方拿到一个已经关了的 Socket / File。
+    //
+    // 标记落在字段上而不是整个值上：`Holder { name: String, items: Vec }` 作载荷时
+    // 两个字段都归绑定，被匹配值一个都不该再碰；少绑一个字段时剩下的仍要正常析构。
+    unsigned char *moved_fields = NULL;
+    if (tap_type_needs_drop(context->program, matched)) {
+        moved_fields = compute_moved_payload_fields(
+            match_node, struct_node, enum_node);
+        if (matched_source && moved_fields) {
+            free(matched_source->moved_fields);
+            matched_source->moved_fields = moved_fields;
+            // 数组交给符号保管（符号离开作用域时释放），本地不再持有。
+            moved_fields = NULL;
+        }
     }
 
     LLVMValueRef tag_pointer = LLVMBuildStructGEP2(
@@ -5912,15 +6152,16 @@ static LLVMValueRef generate_match_expression(
 
         LLVMValueRef arm_value =
             generate_expression_for_type(context, arm->value, target_type);
-        // 分支值是结果槽里那份引用的来源：临时值直接转交，变量读则 retain 一份。
-        if (type_contains_string(context, target_type) &&
+        // `Ok(v) => v` 这种把绑定原样交出去的写法：所有权已经转给结果槽，绑定不能再
+        // 析构一次。先判「搬走」再决定要不要 retain —— 反过来的话绑定被标记跳过，
+        // retain 出来的那一份就永远没人放（`Holder { name: String }` 每条分支漏一块）。
+        int arm_moved = note_expression_moved(context, arm->value, target_type);
+        // 分支值是结果槽里那份引用的来源：临时值直接转交，搬过来的变量带着自己那份，
+        // 只有别处借来的值（字面量、常量）才 retain 一份。
+        if (!arm_moved && type_contains_string(context, target_type) &&
             !take_pending_owned(context, arm_value)) {
             emit_retain_value(context, arm_value, target_type);
         }
-        // `Ok(v) => v` 这种把绑定原样交出去的写法：所有权已经转给结果槽，绑定不能再
-        // 析构一次。note_expression_moved 只认非 Copy 类型，String 载荷仍由上面的
-        // retain + 绑定释放配平，不会被误标。
-        note_expression_moved(context, arm->value, target_type);
         pop_symbols_to(context, arm_mark);
         LLVMBuildStore(context->builder, arm_value, result_slot);
         LLVMBuildBr(context->builder, end_block);
@@ -5929,7 +6170,10 @@ static LLVMValueRef generate_match_expression(
     free(arm_blocks);
     LLVMPositionBuilderAtEnd(context->builder, end_block);
     // 分支合流后再释放被匹配值：分支里读的是它的字段。
-    if (owns_matched) emit_release_slot(context, storage, matched);
+    if (owns_matched) {
+        emit_drop_slot_ex(context, storage, matched, 0, moved_fields);
+    }
+    free(moved_fields);
     LLVMValueRef result_value =
         LLVMBuildLoad2(context->builder, result_type, result_slot, "match_result_value");
     // 读出来的就是整个表达式的值，按临时值登记，交给上层转移或语句末释放。
@@ -6050,7 +6294,7 @@ static LLVMValueRef generate_try_expression(
         // `?` 的失败路径同样是「离开函数」，得先跑一遍和 return 相同的收尾：本帧已经
         // 建立的局部（`let buf = vec.new(); let text = f()?;` 里的 buf）不释放就是
         // 每次失败漏一份。返回值刚才已经单独 retain 过，这里只清局部，所以 has_value 传 0。
-        emit_function_exit_cleanup(context, NULL, 0);
+        emit_function_exit_cleanup(context, NULL, 0, 0);
         LLVMBuildRet(context->builder, result);
     }
 
@@ -6243,20 +6487,20 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                                       "function must return a value"); // 中文：函数必须返回值
                         // 有返回值的函数里写裸 `return;`：补一条零值返回，
                         // 基本块必须有终结指令，否则模块验证不过。
-                        emit_function_exit_cleanup(context, NULL, 0);
+                        emit_function_exit_cleanup(context, NULL, 0, 0);
                         LLVMBuildRet(context->builder,
                                      zero_var_value(context, context->current_return_var_type,
                                                     context->current_return_type));
                         break;
                     }
-                    emit_function_exit_cleanup(context, NULL, 0);
+                    emit_function_exit_cleanup(context, NULL, 0, 0);
                     LLVMBuildRetVoid(context->builder);
                     break;
                 }
                 if (returns_void) {
                     // 这条错误在 validate_implicit_return 里已经报过了（那是纯语句形状
                     // 检查，整个程序一次报完）。这里只负责把 IR 收尾成 `ret void`。
-                    emit_function_exit_cleanup(context, NULL, 0);
+                    emit_function_exit_cleanup(context, NULL, 0, 0);
                     LLVMBuildRetVoid(context->builder);
                     break;
                 }
@@ -6283,9 +6527,10 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                                              context->current_return_type);
                 // 返回值把值交给调用者，本地变量不再持有 —— 否则下面收尾时会把
                 // 同一份资源析构掉，调用者拿到的是已经释放过的句柄。
-                note_expression_moved(context, return_node->expression,
-                                      context->current_return_var_type);
-                emit_function_exit_cleanup(context, value, 1);
+                int transferred = note_expression_moved(
+                    context, return_node->expression,
+                    context->current_return_var_type);
+                emit_function_exit_cleanup(context, value, 1, transferred);
                 LLVMBuildRet(context->builder, value);
                 break;
             }
@@ -7226,7 +7471,7 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
         generate_statement_list(context, function->body);
         LLVMBasicBlockRef current = LLVMGetInsertBlock(context->builder);
         if (current && !LLVMGetBasicBlockTerminator(current)) {
-            emit_function_exit_cleanup(context, NULL, 0);
+            emit_function_exit_cleanup(context, NULL, 0, 0);
             // 无返回值函数落到末尾就是 `ret void`；有返回值函数补一个零值返回，
             // 保持 `fn main(): i32 { ... }` 这类「所有路径都 return」的宽松语义。
             if (context->current_return_type == LITERAL_VOID &&

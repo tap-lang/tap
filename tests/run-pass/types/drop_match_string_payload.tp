@@ -1,0 +1,145 @@
+// match 的载荷里带 String 时，所有权也只能转一次。
+//
+// 以前载荷绑定只接管「不含 String 的 owned 类型」，带 String 的一律留在被匹配值那边：
+// `Holder { name: String, items: Vec<i32> }` 作载荷时 String 由被匹配值释放，但 items
+// 的缓冲区两边都不放 —— 每轮 match 漏一块，直到进程退出。
+//
+// 现在绑定无条件接管整个载荷（含 String 的引用计数），被匹配值按**字段**记录哪些
+// 已经搬走，析构时只跳过那些字段。两条路各释放一次，正好对上。
+import std.vec as vec;
+import std.vec.Vec;
+import std.memory as memory;
+
+extern fn __tap_string_live_count(): u64;
+
+struct Holder owned {
+    name: String,
+    items: Vec<i32>,
+}
+
+enum Kind {
+    Hold(Holder),
+    Empty,
+}
+
+fn make(): Kind {
+    let items: Vec<i32> = vec.new<i32>();
+    vec.push(&mut items, 7);
+    let holder: Holder = Holder { name: "holder" + "!", items: items };
+    return Kind.Hold(holder);
+}
+
+fn main(): i32 {
+    let string_base: u64 = __tap_string_live_count();
+    let alloc_base: uint = memory.live_alloc_count();
+
+    // 载荷留在分支里：分支结束由绑定释放。
+    for (let i: i32 = 0; i < 50; i++) {
+        let kind: Kind = make();
+        match (kind) {
+            Kind.Hold(holder) => {
+                print("kept=%s %llu\n", holder.name, holder.items.len());
+            }
+            Kind.Empty => {
+                print("empty\n");
+            }
+        }
+    }
+
+    // 载荷搬出分支：所有权交给外层的变量，同样只释放一次。
+    if (1 > 0) {
+        let moved: Holder = match (make()) {
+            Kind.Hold(holder) => holder,
+            Kind.Empty => Holder { name: "", items: vec.new<i32>() },
+        };
+        print("moved=%s %llu\n", moved.name, moved.items.len());
+    }
+
+    // 同一个变量 match 之后再重新赋值：上一次「载荷已搬走」的标记必须作废，
+    // 否则赋值时析构旧值会去释放绑定已经放掉的载荷（double free）。
+    if (1 > 0) {
+        let reused: Kind = make();
+        match (reused) {
+            Kind.Hold(holder) => {
+                print("reused=%s\n", holder.name);
+            }
+            Kind.Empty => {
+                print("empty\n");
+            }
+        }
+        reused = make();
+        match (reused) {
+            Kind.Hold(holder) => {
+                print("reused=%s\n", holder.name);
+            }
+            Kind.Empty => {
+                print("empty\n");
+            }
+        }
+    }
+
+    print("strings=%lld\n", (__tap_string_live_count() - string_base) as i64);
+    print("allocs=%lld\n", (memory.live_alloc_count() - alloc_base) as i64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+kept=holder! 1
+moved=holder! 1
+reused=holder!
+reused=holder!
+strings=0
+allocs=0
+- .exit
+0
+-- */

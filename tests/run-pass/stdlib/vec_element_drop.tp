@@ -1,0 +1,59 @@
+// 容器释放自己的缓冲区时，元素也要跟着析构。
+//
+// 以前 `Vec.free` 只把外层缓冲区还给 allocator：`Vec<Vec<i32>>` 里每个内层 Vec
+// 的缓冲区、`Vec<String>` 里每个字符串的字节块，全都留在堆上没人知道。
+// 现在 std.memory 的 `__tap_drop_elements` / `__tap_drop_ptr` 是 Codegen 内建，
+// 在调用点按元素类型展开：元素是 String 就减引用计数，是 Vec 就 free 它的缓冲区，
+// 是自定义结构就按字段递归。`set` 覆写的旧元素、`clear` 扔掉的全部元素也走同一条路。
+import std.vec as vec;
+import std.vec.Vec;
+import std.memory as memory;
+
+struct Row owned {
+    name: String,
+    cells: Vec<i32>,
+}
+
+fn main(): i32 {
+    let baseline: uint = memory.live_alloc_count();
+    if (1 > 0) {
+        // 嵌套容器：外层的 free 要把每个内层缓冲区也还回去。
+        let outer: Vec<Vec<i32>> = vec.new<Vec<i32>>();
+        for (let i: i32 = 0; i < 4; i++) {
+            let inner: Vec<i32> = vec.new<i32>();
+            vec.push(&mut inner, i);
+            vec.push(&mut outer, inner);
+        }
+        print("outer=%llu first=%d\n", outer.len(), vec.get(vec.get_ref(&outer, 0), 0));
+
+        // 元素是 String：set 覆盖旧值、clear 扔掉剩下的。
+        let names: Vec<String> = vec.new<String>();
+        vec.push(&mut names, "alpha" + "1");
+        vec.push(&mut names, "beta" + "2");
+        vec.set(&mut names, 0, "gamma" + "3");
+        print("names=%llu head=%s\n", names.len(), vec.get_ref(&names, 0));
+        vec.clear(&mut names);
+        print("cleared=%llu\n", names.len());
+
+        // 元素是自己定义的结构：String 和 Vec 都挂在字段上。
+        let rows: Vec<Row> = vec.new<Row>();
+        let row: Row = Row { name: "row" + "1", cells: vec.new<i32>() };
+        vec.push(&mut row.cells, 7);
+        vec.push(&mut rows, row);
+        let first_row: &Row = vec.get_ref(&rows, 0);
+        print("rows=%llu name=%s\n", rows.len(), first_row.name);
+    }
+    print("live=%lld\n", (memory.live_alloc_count() - baseline) as i64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+outer=4 first=0
+names=2 head=gamma3
+cleared=0
+rows=1 name=row1
+live=0
+- .exit
+0
+-- */

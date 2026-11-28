@@ -189,10 +189,11 @@ fn main(): i32 {
 | `std.memory` | `malloc<T>(size: uint): *T` | 分配指定字节数的堆内存 |
 | `std.memory` | `realloc<T>(pointer: *T, size: uint): *T` | 调整已有堆内存大小 |
 | `std.memory` | `free<T>(pointer: *T): i32` | 释放堆内存，成功返回 `0` |
+| `std.memory` | `__tap_drop_elements<T>(data, length)` / `__tap_drop_ptr<T>(data, index)` | 编译器内建：逐元素 / 单槽位析构，供容器释放元素用（没有函数体） |
 | `std.vec` | `Vec<T>` | 可扩容的泛型动态数组 |
 | `std.vec` | `new<T>()/with_capacity<T>(capacity)` | 创建空动态数组 |
-| `std.vec` | `len/capacity/reserve/push/get/set/clear` | 容量管理、追加、读写和清空元素 |
-| `std.vec` | `free<T>(vec): i32` | 释放内部缓冲区，不递归释放元素资源 |
+| `std.vec` | `len/capacity/reserve/push/get/set/clear` | 容量管理、追加、读写和清空元素（`set` / `clear` 会析构旧元素） |
+| `std.vec` | `free<T>(vec): i32` | 逐个析构元素后释放内部缓冲区 |
 | `std.byte_vec` | `ByteVec` | 可扩容的 `u8` 字节容器 |
 | `std.byte_vec` | `new()/with_capacity(capacity)` | 创建字节容器 |
 | `std.byte_vec` | `push/extend/get/set/clear` | 追加、读写和清空字节 |
@@ -354,11 +355,16 @@ fn main(): i32 {
 ```
 
 `Vec<T>` 的 `len` 和 `capacity` 使用 `uint`，索引也使用 `uint`。`get()` 和 `set()` 会在
-索引越界时终止程序。`clear()` 只把长度归零并保留容量；`free()`
-只释放 Vec 自己的元素缓冲区，不会递归释放元素持有的资源。
+索引越界时终止程序。`clear()` 把长度归零、保留容量，并析构所有元素；`free()` 先逐个
+析构元素，再释放自己的缓冲区。
+
+「析构元素」是按元素类型展开的：元素是 `String` 就减引用计数，是内层 `Vec` 就释放它的
+缓冲区，是自定义结构就按字段递归。所以 `Vec<Vec<i32>>` / `Vec<String>` / `Vec<Row>` 都
+能一路放到底，不需要手写循环。`set()` 覆写旧元素前同样先析构旧值。
 
 `get()` 按值返回元素，所以要求 `T: Copy`：标量、`String`、只由 Copy 字段拼成的聚合
-都可以，`owned` 类型（`Vec` / `File` / `Socket` ……）不行 —— 拷一份出来就是两份都
+都可以，`owned` 类型（`Vec` / `File` / `Socket` ……）不行。方法形态（`v.get(0)`）和
+自由函数形态（`vec.get(&v, 0)`）都查同一条约束 —— 拷一份出来就是两份都
 认为自己拥有同一块资源，运行时 double free。要读 owned 元素用 `get_ref()`：
 
 ```text
@@ -828,9 +834,9 @@ Parser 的降级和「忘了写括号」的诊断都从那张表取，不用再�
   里唯一不纯 tap 的函数：精确的十进制展开需要大整数算法。
 - 内建数组是固定长度类型，没有动态数组字面量；需要可变长度容器请用 `std.vec`（泛型）
   或 `std.byte_vec`。字符串数组用 `Vec<String>`，`std.env.args()` / `vars()` 就返回它。
-- 结构体没有析构函数，`Vec` / `ByteVec` 用完要自己调 `free`。
-  不释放只是进程退出前一直占着，不会出错。`Vec` 的 `free` 只还缓冲区，不会逐个释放
-  元素（`Vec<String>` 的元素字符串要靠引用计数之外的手段管 —— 目前会漏）。
+- `owned` 结构体离开作用域会自动析构（按 `drop` / `free` / `close` 找析构函数），
+  `Vec` / `ByteVec` / `File` / `Dir` / `Socket` 都标了 `owned`，不必手写 `free`。
+  `Vec.free` 会逐个析构元素，`Vec<String>` / `Vec<Vec<T>>` 不会留下内层缓冲区。
 - `std.net` 只有 TCP over IPv4，且全程阻塞、没有超时；域名解析、UDP、非阻塞模式和
   `send_all` 都还没有。
 - 模块会导出顶层常量、结构体、枚举和函数，但没有可见性控制；导入的类型名当前进入全局类型命名空间。

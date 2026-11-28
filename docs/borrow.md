@@ -468,7 +468,7 @@ let copy: Json = value;                  // error: use of partially moved value 
 
 | 类型 | 析构函数 | 做什么 |
 | --- | --- | --- |
-| `Vec<T>` / `ByteVec` | `free`（按值收） | 还缓冲区（**不**逐元素析构） |
+| `Vec<T>` / `ByteVec` | `free`（按值收） | 先逐元素析构，再还缓冲区 |
 | `StringBuilder` | `free` | 还内部的 `ByteVec` |
 | `File` | `close`（`&mut`） | 关句柄并置空，重复关闭安全 |
 | `Dir` | `drop` → `close_dir`（`&mut`） | 关目录句柄并置空 |
@@ -497,14 +497,37 @@ let copy: Json = value;                  // error: use of partially moved value 
   遍历会把零值当真句柄：`Socket.fd == 0` 看着是个有效 fd，一关就把 stdin 关了。
 - **字段搬走按变量粒度处理**：`let items = value.items;` 之后整个 `value` 不再析构，
   兄弟字段的资源会漏一次（泄漏优于重复释放）。
+- **容器递归析构元素**：`Vec.free` / `Vec.clear` / `Vec.set` 都先按元素类型析构旧值
+  （见下面「容器怎么知道元素怎么释放」）。
+- **`match` 载荷按字段交接**：绑定接管**整个**载荷（含 String 的引用计数），被匹配
+  值记下「哪些顶层字段已经搬走」，析构时只跳过那些字段。`Holder { name: String,
+  items: Vec<i32> }` 作载荷时 String 和缓冲区各释放一次，不多不少。
+- **返回值只交一份**：`return holder;` 把变量那一份直接搬成调用者的，不再多 retain
+  一次；`return E.Item(holder);` 的载荷同样带着自己那份进变体，构造值本身登记成
+  「没人接管就释放」的临时值。
+- **覆写旧值先析构旧值（确定的槽位）**：`p.field = 新值`、`arr[i] = 新值` 都会先
+  释放旧值；只处理「栈上的结构体字段」和「本地数组元素」，指针目标位置另说。
+
+### 容器怎么知道元素怎么释放
+
+`Vec<T>` 的缓冲区在堆上，元素什么时候析构只有容器知道 —— 但 std 是 tap 写的，
+写不出「对任意 `T` 调一次析构」。所以 `std.memory` 里有两个**只声明、由 Codegen
+在调用点展开**的钩子：
+
+```text
+pub fn __tap_drop_elements<T>(data: *T, length: uint) { }   // 逐元素
+pub fn __tap_drop_ptr<T>(data: *T, index: uint) { }          // 单个槽位
+```
+
+写这两个名字时编译期就知道 `T` 是什么，于是展开成一段循环（或一次）调用元素类型的
+析构：元素是 String 就减引用计数，是 Vec 就 free 它的缓冲区，是自定义结构就按字段
+递归。`Vec<Vec<i32>>` 因此能一路释放到底，`Vec<String>` 也不会留下字符串字节。
 
 ### 还没做的
 
-- **`Vec.free` 不递归析构元素**：`Vec<Vec<T>>` 外层 free 只还自己的缓冲区。
-- **带 String 的 owned 载荷**：`Vec<String>`、含 String 字段的自定义结构当作 `match`
-  载荷时，绑定只接管 String 之外的部分（String 引用仍归被匹配值），句柄那部分会漏
-  一次。原因是复制字段时没有 retain，两边都放会多减一次引用计数。
-- **字段覆盖旧值不释放**：`p.field = 新值` 不析构旧值（字段可能还没初始化过）。
+- **指针目标位置的覆写不释放**：`p.field = 新值`（`p` 是指针 / 引用）、`p[i] = 新值`
+  （`p` 是 `malloc` 出来的缓冲区）不析构旧值 —— 那块内存可能还没写入过，从里面读
+  出来的指针是垃圾，析构它就是随机 free。要精确支持得给每个槽位配 drop flag。
 - **drop 标记**：Rust 用 drop flag 处理「某个分支里才初始化」的变量，这里按「可能
   未初始化就跳过」+「泄漏优于重复释放」取舍。
 
@@ -734,9 +757,10 @@ now`），免得一个系统性错误刷屏。
 - **两个不同的引用参数之间不互相比较。** `fn f(a: &mut Point, b: &mut Point)` 里
   `a.x` 和 `b.x` 可能在运行时是同一块存储，静态判断不了，所以按「不同根」处理。
   同一个引用参数上的不同路径（`p.x` / `p.y`）照常区分。
-- **不做自动 drop。** 借用检查只保证「引用不会悬垂」，不负责释放。`Vec` 仍然手工
-  `free()`；字符串走 Runtime 的引用计数，由编译器在 IR 里插桩 retain / release，
-  不需要（也没有）手写的释放接口。
+- **自动 drop 只管 `owned` 类型和 String。** `owned` 结构体离开作用域时调它自己的
+  析构函数（`drop` / `free` / `close`），容器顺着元素类型递归；String 走 Runtime 的
+  引用计数，由编译器在 IR 里插桩 retain / release。裸指针不放，`drop` 也不处理
+  「某个分支里才初始化」的变量（见 [`todo/borrow.md`](todo/borrow.md) 的 19 / 21）。
 
 ## 测试
 

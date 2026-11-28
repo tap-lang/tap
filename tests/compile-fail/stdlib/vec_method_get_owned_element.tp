@@ -1,0 +1,27 @@
+// 方法形态的 `list.get(0)` 和自由函数形态 `vec.get(&list, 0)` 必须走同一套约束检查。
+//
+// 以前 `Vec.get<T: Copy>` 的约束只在自由调用下生效：`list.get(0)` 绕过泛型调用的
+// 参数统一，直接把 owned 元素按值拷出来 —— 两份副本各自认为自己拥有同一块缓冲区，
+// 运行时 double free（examples/json_poc.tp 就是这么崩的，编译期一声不响）。
+import std.vec as vec;
+import std.vec.Vec;
+
+struct Bag {
+    label: String,
+    items: Vec<i32>,
+}
+
+fn main(): i32 {
+    let list: Vec<Bag> = vec.new<Bag>();
+    vec.push(&mut list, Bag { label: "x", items: vec.new<i32>() });
+    let copy: Bag = list.get(0);
+    print("%llu\n", copy.items.len());
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: type 'Bag' is not Copy and cannot be copied out of a borrowed place; take a reference instead (for example Vec.get_ref)
+- .exit
+1
+-- */

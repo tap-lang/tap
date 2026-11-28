@@ -1,0 +1,31 @@
+// `&String` / `*String` 用在需要「整个 String 值」的位置时先读一次。
+//
+// 以前 `expression_type` 对引用返回元素类型，`&String` 被当成 String 值用：
+// 内建方法（`.len()`）和 `%s` 变参都把指针当成 `{ ptr, i64 }` 去取字段，
+// LLVMBuildExtractValue 拿到指针直接把编译器打崩（segfault，没有任何诊断）。
+//
+// 现在这两条路都先把引用读成 String，`r.len()` / `print("%s", r)` 按「看一眼
+// 指向的字符串」工作。取值不 retain、不 release：引用只是借来的。
+import std.vec as vec;
+import std.vec.Vec;
+
+fn main(): i32 {
+    let text: String = "tap" + "!";
+    let shared: &String = &text;
+    print("len=%llu %s\n", shared.len(), shared);
+
+    // Vec 的 get_ref 返回 &T：元素是 String 时同样能直接读。
+    let names: Vec<String> = vec.new<String>();
+    vec.push(&mut names, "alpha" + "1");
+    let head: &String = vec.get_ref(&names, 0);
+    print("head=%s len=%llu\n", head, head.len());
+    return 0;
+}
+
+/** -- test
+- .stdout
+len=4 tap!
+head=alpha1 len=6
+- .exit
+0
+-- */

@@ -82,20 +82,29 @@ pub fn get_ref<T>(vec: &Vec<T>, index: uint): &T {
 }
 
 // 替换指定索引的元素；索引越界时终止程序。
+//
+// 旧元素在这个位置被析构（String 减引用计数、内层 Vec 释放自己的缓冲区）——
+// 覆盖一个槽位就是丢掉它原来的值，不还回去就会谁也不知道那块内存还活着。
 pub fn set<T>(vec: &mut Vec<T>, index: uint, value: T) {
     assert(index < vec.len, "Vec index out of bounds");
+    memory.__tap_drop_ptr<T>(vec.data, index);
     vec.data[index] = value;
 }
 
 // 清空所有元素并保留已经分配的容量。
+//
+// 元素在清空时逐个析构：`len = 0` 之后再也找不到它们，缓冲区又被保留着，
+// 不在这里释放就等于把它们忘在了那块内存里。
 pub fn clear<T>(vec: &mut Vec<T>) {
+    memory.__tap_drop_elements<T>(vec.data, vec.len);
     vec.len = 0;
 }
 
-// 释放内部缓冲区；元素拥有的其他资源不会被递归释放。
+// 释放内部缓冲区；缓冲区里的元素也逐个析构。
 //
 // 按值接收是刻意的：调用它就等于「把这个 Vec 用完了」，借用检查不允许在
 // 还有元素引用时调用它。
 pub fn free<T>(vec: Vec<T>): i32 {
+    memory.__tap_drop_elements<T>(vec.data, vec.len);
     return memory.free<T>(vec.data);
 }

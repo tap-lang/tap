@@ -1703,6 +1703,12 @@ static FunctionNode *specialize_method_call(
         }
     }
 
+    // 方法形态 `list.get(0)` 和自由函数形态 `get(&list, 0)` 必须走同一套约束检查：
+    // 少了这一步，`Vec<T>.get` 的 `T: Copy` 只在自由调用下生效，方法形态会把
+    // owned 元素按值拷出来 —— 两份副本各自认为自己拥有同一块缓冲区，运行时
+    // double free（examples/json_poc.tp 就是这么崩的）。
+    check_type_bounds(context, call, template, bindings);
+
     char *name = specialized_name(template, bindings);
     FunctionNode *specialized = find_function(context->program, name);
     if (!specialized) {

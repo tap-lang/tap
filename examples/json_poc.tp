@@ -277,8 +277,8 @@ fn write_json(out: &mut StringBuilder, value: &Json) {
         let i: uint = 0;
         let n: uint = items.len();
         while (i < n) {
-            let element: Json = items.get(i);
-            write_json(out, &element);
+            let element: &Json = items.get_ref(i);
+            write_json(out, element);
             i++;
             if (i < n) {
                 out.append(",");
@@ -294,8 +294,8 @@ fn write_json(out: &mut StringBuilder, value: &Json) {
     while (k < kn) {
         json.append_quoted(out, keys.get(k));
         out.append(":");
-        let v: Json = values.get(k);
-        write_json(out, &v);
+        let v: &Json = values.get_ref(k);
+        write_json(out, v);
         k++;
         if (k < kn) {
             out.append(",");
@@ -320,7 +320,7 @@ fn main(): i32 {
     print("keys=%llu\n", keys.len());
     let i: uint = 0;
     while (i < keys.len()) {
-        let v: Json = values.get(i);
+        let v: &Json = values.get_ref(i);
         if (v.kind == 4 || v.kind == 5) {
             print("  %s -> 容器 kind %d\n", keys.get(i), v.kind);
         } elseif (!(v.kind == 0)) {

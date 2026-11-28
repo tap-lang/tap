@@ -1,0 +1,54 @@
+// 覆写旧值就是丢掉旧值：字段和数组元素都要先把原来的那份还回去。
+//
+// 以前 `p.field = 新值` / `arr[i] = 新值` 只写新值：旧 String 的引用计数不减、
+// 旧 Vec 的缓冲区不 free，谁也不知道它还在。这里用两个计数器断言「覆写之后
+// 引用计数和堆块都回到基线」。
+//
+// 只处理「已经确定初始化过」的槽位：栈上的结构体字段、本地数组的元素。
+// 指针 / 引用上的字段和缓冲区下标可能指向还没写入过的内存（`malloc` 出来的、
+// Vec 刚扩容出来的位置），从那里读出的指针是垃圾，析构它就是从野指针 free ——
+// 那条路继续保持不释放。
+import std.vec as vec;
+import std.vec.Vec;
+import std.memory as memory;
+
+extern fn __tap_string_live_count(): u64;
+
+struct Holder owned {
+    name: String,
+    items: Vec<i32>,
+}
+
+fn main(): i32 {
+    let string_base: u64 = __tap_string_live_count();
+    let alloc_base: uint = memory.live_alloc_count();
+
+    if (1 > 0) {
+        // 结构体字段：String 换新、Vec 换新。
+        let holder: Holder = Holder { name: "first" + "!", items: vec.new<i32>() };
+        vec.push(&mut holder.items, 1);
+        holder.name = "second" + "?";
+        holder.items = vec.new<i32>();
+        vec.push(&mut holder.items, 2);
+        print("%s %llu\n", holder.name, holder.items.len());
+
+        // 数组元素：元素是 String。
+        let names: [String; 2] = ["a" + "1", "b" + "2"];
+        names[0] = "c" + "3";
+        print("%s %s\n", names[0], names[1]);
+    }
+
+    print("strings=%lld\n", (__tap_string_live_count() - string_base) as i64);
+    print("allocs=%lld\n", (memory.live_alloc_count() - alloc_base) as i64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+second? 1
+c3 b2
+strings=0
+allocs=0
+- .exit
+0
+-- */

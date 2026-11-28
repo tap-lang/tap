@@ -19,6 +19,22 @@ pub fn free<T>(pointer: *T): i32 {
     return __tap_free(pointer);
 }
 
+// 逐元素析构一段连续存储里的 length 个 T；容器释放缓冲区之前用它。
+//
+// 没有函数体是有意的：Codegen 认出这两个名字，在**调用点**按 T 展开成
+// 「对每个元素跑一遍析构」的内联代码（元素是 String 就减引用计数，是 Vec 就
+// free 它的缓冲区，以此类推）。std 是 tap 写的，写不出「对任意 T 析构一次」，
+// 所以需要这个由编译器补上的钩子。
+pub fn __tap_drop_elements<T>(data: *T, length: uint) {
+}
+
+// 析构单个槽位：`Vec.set` 覆盖旧元素之前用它把旧值还回去。
+//
+// 和 __tap_drop_elements 一样是 Codegen 内建，见上面的说明。按下标取地址而不是收
+// `*T`，是因为 `&vec.data[index]` 拿到的是引用，跨不过 `*T` 这个裸指针形参。
+pub fn __tap_drop_ptr<T>(data: *T, index: uint) {
+}
+
 // 当前仍然存活的堆块数量。
 //
 // 只统计本模块分配的内存（Vec / ByteVec / StringBuilder 的缓冲区），Runtime 内部

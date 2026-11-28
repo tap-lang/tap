@@ -41,7 +41,15 @@ typedef struct Symbol {
     // 空壳：它的 owned 字段（Vec 的缓冲区、文件句柄）已经归绑定/结果所有，再析构就是
     // double free；但同一条类型里的 String 载荷仍各自持有一份引用，漏掉就泄漏。
     // 析构时按这个标记跳过「自己的析构函数」，只递归释放 String。
+    //
+    // 现在只作为「整值搬走」的补充标记保留：`match` 改用下面的 moved_fields 精确到字段。
     int moved_owned;
+    // 聚合值里哪些**顶层字段**已经搬走（按字段下标置 1，NULL 表示一个都没搬）。
+    //
+    // match 的载荷绑定逐字段复制之后，被匹配变量剩下的空壳只该跳过那些字段：
+    // 跳过整个值的析构会漏掉其它字段（`Holder { name: String, items: Vec }` 的 items），
+    // 全都不跳过则会和绑定重复释放（name 的引用计数被减两次）。
+    unsigned char *moved_fields;
     struct Symbol *next;
 } Symbol;
 
