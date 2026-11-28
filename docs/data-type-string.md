@@ -150,8 +150,8 @@ let part: String = value.slice(1, 4); // "ell"
 
 `start` 和 `end` 都是 UTF-8 字节偏移，必须满足 `0 <= start <= end <= value.len()`。
 边界非法时程序会输出错误并以状态 `1` 终止。为了保持有效 UTF-8，调用者应确保
-两个偏移都位于字符边界（或改用按码点工作的 `char_slice`）。切片结果由 Runtime 管理，
-在进程退出时统一释放。
+两个偏移都位于字符边界（或改用按码点工作的 `char_slice`）。切片结果是一份新的
+分配，按引用计数自动释放（见「内存释放」）。
 
 `String` **没有** `[]` 下标语法，`text[0]` 会报编译错误并提示改用
 `text.byte_at(0)`（字节）或 `text.char_at(0)`（码点）。
@@ -404,6 +404,44 @@ fn main(): i32 {
 - `print` 的 `%s` 仍使用 C 字符串约定，遇到内嵌 NUL 会提前停止；`.len()`、比较、切片、
   拼接和文件写入使用保存的长度。
 
+## 内存释放（引用计数）
+
+`String` 是值类型，赋值和传参都是 16 字节的浅拷贝。如果没人管这份拷贝，要么全部泄漏、
+要么重复释放，所以运行时给每个字符串缓冲区配了一个 16 字节的头，紧挨在字节内容之前：
+
+```text
+[ magic (u32) | refcount (u32) | capacity (u64) | UTF-8 字节 ... | NUL ]
+                                                  ^ String.data 指这里
+```
+
+- `magic` 用来识别「这确实是一个带头部的字符串」，`refcount` 归零时置 0，让重复释放
+  退化成 no-op 而不是把已经还给分配器的内存再读一遍。
+- 字符串字面量由编译器生成**同样布局的只读头**，`refcount` 是 `0xFFFFFFFF`（永不释放）。
+  所以任意 `String.data` 往前 16 字节都是可读的，释放逻辑不需要区分「自己的」和「借来的」，
+  只看头。
+- 编译器在 IR 里插桩：值被拷进某个存储位置（局部变量、形参、数组元素、结构体字段、
+  枚举载荷）时 retain，存储位置销毁时 release，归零即 free。语句里产生、但没有被任何
+  存储位置接管的临时值，在语句结束时释放。
+
+因此下面这段循环不会一直涨内存——每轮结束时上一轮的值就还回去了：
+
+```text
+let total: i64 = 0;
+for (let i: i32 = 0; i < 5000000; i++) {
+    let s = "hello world".slice(0, 5);
+    total = total + s.len() as i64;
+}
+```
+
+实测 500 万次 `slice` 的峰值 RSS 约 2 MB（旧实现把所有字符串挂在一条全局链上等进程退出，
+同样代码峰值 158 MB）。
+
+已知的两处「安全方向的泄漏」（只漏不崩）：
+
+- 覆写结构体字段或数组元素时，旧值不会被释放。新元素所在的槽可能是刚扩容出来的未初始化
+  内存，盲目 release 会读到垃圾指针，所以在容器析构机制到位之前保守处理。
+- `Vec<String>` 的 `free` 只还缓冲区，不会逐个释放元素里的字符串。
+
 ## 与 C 字符串转换
 
 `c_string` 是兼容 C 的零结尾 `i8*`。`String` 的缓冲区保留尾部 NUL，因此传给声明为
@@ -428,7 +466,7 @@ let length: uint = strlen(text);
 - Unicode 大小写映射（只有 `to_upper_ascii` / `to_lower_ascii`）。
 - 用户感知字符（grapheme cluster）级别的下标和反转。
 - 可变字符串；替换需要 `ByteVec` 或 `StringBuilder`。
-- 显式释放单个动态字符串的 API。
+- 手动的字符串释放或 `drop` API：释放由引用计数自动完成，见上一节。
 - 可恢复的越界处理：`byte_at` / `slice` / `char_at` / `char_slice` 越界都会终止进程。
 
 ## 测试
@@ -455,6 +493,10 @@ let length: uint = strlen(text);
   `is_valid_utf8`、`char_at` / `char_slice`、非法字节、过长编码、代理区和截断序列。
 - [`tests/run-pass/stdlib/string_split_join.tp`](../tests/run-pass/stdlib/string_split_join.tp)：
   `std.string` 的 `split` / `split_whitespace` / `lines` / `join`。
+- [`tests/run-pass/types/string_refcount_scope.tp`](../tests/run-pass/types/string_refcount_scope.tp)：
+  循环体与函数作用域结束时存活缓冲回到基线（用 `__tap_string_live_count()` 断言，不靠量 RSS）。
+- [`tests/run-pass/types/string_refcount_aggregate.tp`](../tests/run-pass/types/string_refcount_aggregate.tp)：
+  结构体字段、定长数组、枚举载荷、`Result` 与 `?` 的生命周期。
 
 可以只运行这些测试：
 

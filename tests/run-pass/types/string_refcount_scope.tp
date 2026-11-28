@@ -1,0 +1,64 @@
+// 字符串引用计数：值离开作用域就该释放，不该堆到进程退出。
+//
+// 早先所有 Runtime 字符串都挂在一条全局链表上，退出时统一 free。行为上看不出问题，
+// 但循环里反复 slice / trim 会让内存一路涨（500 万次 slice 峰值 158MB）。改成引用计数后，
+// 每个存储位置销毁时 release，归零即 free。
+//
+// 这个用例用 Runtime 的存活计数断言「回到基线」：泄漏会立刻显形，不必去量 RSS。
+extern fn __tap_string_live_count(): u64;
+
+// 循环体每轮结束、以及函数返回时都要把临时值释放干净。
+fn churn(rounds: i32): i64 {
+    let before: u64 = __tap_string_live_count();
+    let total: i64 = 0;
+
+    for (let i: i32 = 0; i < rounds; i++) {
+        let text = "  hello world  ".trim();
+        let head = text.slice(0, 5);
+        let loud = head.repeat(2);
+        let upper = loud.to_upper_ascii();
+        total = total + upper.len() as i64;
+    }
+
+    // 作用域里还有活值时应该看得到存活缓冲区：计数器没接上线的话，下面的断言全是空转。
+    let held = "abc".repeat(3);
+    if (__tap_string_live_count() > before) {
+        print("live-during-use\n");
+    } else {
+        print("no-live-during-use\n");
+    }
+    let held_length: i64 = held.len() as i64;
+
+    return total + held_length;
+}
+
+fn main(): i32 {
+    let baseline: u64 = __tap_string_live_count();
+
+    let total: i64 = churn(5000);
+    print("%lld\n", total);
+
+    // 循环体与函数作用域都结束了，存活数必须回到基线。
+    print("%lld\n", (__tap_string_live_count() - baseline) as i64);
+
+    // 同一个值反复覆盖：旧值必须被释放，不能每轮泄漏一份。
+    let slot: String = "";
+    for (let i: i32 = 0; i < 2000; i++) {
+        slot = "value-" + "x".repeat(4);
+    }
+    print("%s\n", slot);
+    print("%lld\n", (__tap_string_live_count() - baseline) as i64);
+
+    return 0;
+}
+
+/** -- test
+- .stdout
+live-during-use
+50009
+0
+value-xxxx
+1
+- .exit
+0
+-- */

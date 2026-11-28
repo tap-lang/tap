@@ -114,21 +114,83 @@ static int read_escape_sequence_key(void) {
 static int32_t saved_argc = 0;
 static char **saved_argv = NULL;
 
-// 构造一个不拥有缓冲区的 String 视图。NULL 统一规整为空串，避免空 String 携带空指针。
+// ---- 字符串引用计数 ----
+//
+// 每个 Runtime 分配的字符串在字节内容前面带一个头，用来做引用计数。字符串字面量由
+// Codegen 生成**同样布局的只读头**（refcount = STATIC），所以任意 String 的 data 往前
+// 16 字节都是合法可读的。这是整套释放方案成立的前提：release 不需要知道某个值是自己
+// 拥有的还是借来的，只看头。
+//
+// 约定：String 是值类型，赋值/传参是逐字节拷贝。每次拷贝由 Codegen 显式调用 retain，
+// 每个存储位置销毁时调用 release，引用计数归零才真正 free。
+#define TAP_STRING_MAGIC UINT32_C(0x74735452) /* "tStR" */
+// 静态字符串（字面量、空串、true/false）永不释放。用全 1 而不是 0：0 留给「已释放」。
+#define TAP_STRING_STATIC_REFCOUNT UINT32_C(0xFFFFFFFF)
+
+typedef struct {
+    uint32_t magic;
+    uint32_t refcount;
+    uint64_t capacity; // 预留：将来给 append / 缓冲区复用用
+    char value[];
+} TapStringHeader;
+
+static TapStringHeader *string_header(const char *data) {
+    return (TapStringHeader *)(data - offsetof(TapStringHeader, value));
+}
+
+// 存活缓冲区计数。只给诊断和测试用：泄漏在 RSS 曲线上要跑几十万次才显形，
+// 有了计数器就能在单元测试里当场断言「作用域结束后回到基线」。
+static size_t live_owned_strings = 0;
+
+static String empty_string(void);
+
+// 构造一个 String 视图。data 必须已经带合法头部（owned 或静态）。
 static String string_view(const char *data, size_t length) {
-    String result = {data ? data : "", (uint64_t)length};
+    if (!data) return empty_string();
+    String result = {data, (uint64_t)length};
     return result;
 }
 
-// 把 C 的零结尾字符串借用为 String。这里只有 C 边界允许调用 strlen；进入 String 世界后
-// 所有操作都必须使用随值携带的 length，才能正确处理内嵌 NUL。
-static String string_from_c(const char *data) {
-    return string_view(data, data ? strlen(data) : 0);
+// 空串、true、false 都走静态头：它们会被 release，必须让 release 读到 STATIC 而直接返回。
+static const struct {
+    uint32_t magic;
+    uint32_t refcount;
+    uint64_t capacity;
+    char value[1];
+} static_empty_string = {
+    TAP_STRING_MAGIC, TAP_STRING_STATIC_REFCOUNT, 0, {0}
+};
+
+static const struct {
+    uint32_t magic;
+    uint32_t refcount;
+    uint64_t capacity;
+    char value[5];
+} static_true_string = {
+    TAP_STRING_MAGIC, TAP_STRING_STATIC_REFCOUNT, 0, "true"
+};
+
+static const struct {
+    uint32_t magic;
+    uint32_t refcount;
+    uint64_t capacity;
+    char value[6];
+} static_false_string = {
+    TAP_STRING_MAGIC, TAP_STRING_STATIC_REFCOUNT, 0, "false"
+};
+
+static String empty_string(void) {
+    return string_view(static_empty_string.value, 0);
 }
 
-// 空字符串使用静态字面量作为 data，满足“即使长度为 0，data 也可读且以 NUL 结尾”的约定。
-static String empty_string(void) {
-    return string_view("", 0);
+// 把 C 的零结尾字符串转成**自己拥有**的 String。这里只有 C 边界允许调用 strlen；
+// 进入 String 世界后所有操作都必须使用随值携带的 length，才能正确处理内嵌 NUL。
+//
+// 早先这里是零拷贝视图（借用 argv / environ / getenv 的缓冲区）。改成拷贝是引用计数
+// 的前提：借来的指针前面没有头，release 会越界读。开销只落在 C 边界这一层。
+static String string_from_c(const char *data) {
+    if (!data) return empty_string();
+    return tap_allocate_string_copy(data, strlen(data));
 }
 
 void __tap_string_from_c(String *out, const char *value) {
@@ -213,41 +275,22 @@ String tap_string_from_wide(const wchar_t *data, size_t length) {
 }
 #endif // _WIN32
 
-// Runtime 生成的字符串串成单向链表，在进程退出时统一释放。
-typedef struct TapOwnedString {
-    struct TapOwnedString *next;
-    char value[];
-} TapOwnedString;
-
-static TapOwnedString *owned_strings = NULL;
-static int owned_string_cleanup_registered = 0;
-
-// 释放 slice、ByteVec.to_string 等 Runtime API 创建的全部字符串。
-static void free_owned_strings(void) {
-    while (owned_strings) {
-        TapOwnedString *next = owned_strings->next;
-        free(owned_strings);
-        owned_strings = next;
-    }
-}
-
-// 分配带链表节点的字符串缓冲区，并只注册一次退出清理函数。
+// 分配带引用计数头的字符串缓冲区，返回字节区起始地址。
+//
+// 早先这里把所有分配串成一条全局链表、进程退出时统一释放。改成引用计数之后链表
+// 没有必要了 —— 每个值由持有它的存储位置负责 release，进程退出时残留的分配交给
+// 操作系统回收（真正的泄漏会在 RSS 曲线上暴露，不会再被「反正退出会释放」掩盖）。
 static char *allocate_owned_string(size_t length) {
-    TapOwnedString *allocation = malloc(sizeof(*allocation) + length + 1);
+    TapStringHeader *allocation = malloc(sizeof(*allocation) + length + 1);
     if (!allocation) {
         fprintf(stderr, "failed to allocate runtime string\n");
         exit(1);
     }
-    if (!owned_string_cleanup_registered) {
-        if (atexit(free_owned_strings) != 0) {
-            free(allocation);
-            fprintf(stderr, "failed to register string cleanup\n");
-            exit(1);
-        }
-        owned_string_cleanup_registered = 1;
-    }
-    allocation->next = owned_strings;
-    owned_strings = allocation;
+    allocation->magic = TAP_STRING_MAGIC;
+    allocation->refcount = 1;
+    allocation->capacity = (uint64_t)length;
+    allocation->value[length] = '\0';
+    live_owned_strings++;
     return allocation->value;
 }
 
@@ -257,6 +300,35 @@ String tap_allocate_string_copy(const void *data, size_t length) {
     if (length > 0) memcpy(result, data, length);
     result[length] = '\0';
     return string_view(result, length);
+}
+
+// 增加一次引用。静态字符串和空值直接跳过 —— 前者永不释放，后者没有缓冲区。
+void __tap_string_retain(const String *value) {
+    if (!value || !value->data) return;
+    TapStringHeader *header = string_header(value->data);
+    if (header->magic != TAP_STRING_MAGIC) return;
+    if (header->refcount == TAP_STRING_STATIC_REFCOUNT) return;
+    if (header->refcount == UINT32_C(0)) return;
+    header->refcount++;
+}
+
+// 减少一次引用，归零时释放。
+void __tap_string_release(const String *value) {
+    if (!value || !value->data) return;
+    TapStringHeader *header = string_header(value->data);
+    if (header->magic != TAP_STRING_MAGIC) return;
+    if (header->refcount == TAP_STRING_STATIC_REFCOUNT) return;
+    if (header->refcount == UINT32_C(0)) return;
+    if (--header->refcount == UINT32_C(0)) {
+        // magic 清零让重复 release 退化成 no-op，而不是把已释放的内存当头部再读一遍。
+        header->magic = UINT32_C(0);
+        if (live_owned_strings > 0) live_owned_strings--;
+        free(header);
+    }
+}
+
+uint64_t __tap_string_live_count(void) {
+    return (uint64_t)live_owned_strings;
 }
 
 // void __tap_init_console(void) {
@@ -870,7 +942,8 @@ void __tap_format_i128(String *out, uint64_t low, uint64_t high) {
 
 // 把布尔值格式化为 `true` 或 `false`。
 void __tap_format_bool(String *out, int32_t value) {
-    *out = value ? string_view("true", 4) : string_view("false", 5);
+    *out = value ? string_view(static_true_string.value, 4)
+                 : string_view(static_false_string.value, 5);
 }
 
 // 把 Unicode 码点编码为 Runtime 管理的 UTF-8 字符串。

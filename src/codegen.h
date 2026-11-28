@@ -25,6 +25,9 @@ typedef struct Symbol {
     const VarTypeNode *declared_type; // 符号借用 AST 中的完整声明类型
     const VarTypeNode *array_type; // 数组符号借用 AST 中的递归类型
     int is_const;
+    // 槽里是否已经放过一个「归这个变量所有」的 String 值。没有初始化的声明
+    // （`let s: String;`）在赋值之前是 0，释放时必须跳过，否则读的是未初始化的栈内存。
+    int owns_value;
     struct Symbol *next;
 } Symbol;
 
@@ -33,6 +36,19 @@ typedef struct LoopContext {
     LLVMBasicBlockRef break_block;
     struct LoopContext *parent;
 } LoopContext;
+
+// 一条「当前语句里新产生、还没被任何存储位置接管」的 String 值。
+//
+// 引用计数规则：Runtime 每分配一个字符串返回 +1 引用，谁把它存进变量 / 字段 / 元素 /
+// 返回值就由谁 retain（目标持有一份）；语句结束时把没被接管的临时值统一 release。
+// 漏登记只会泄漏（安全），多登记会悬垂，所以登记点只放在「确定产生新分配」的出口：
+// call_runtime_function 返回 String、函数调用返回 String。
+typedef struct PendingOwned PendingOwned;
+struct PendingOwned {
+    LLVMValueRef value;        // 待释放的值（String 或含 String 的聚合）
+    const VarTypeNode *type;   // 值的完整类型，用于递归找 String 字段
+    PendingOwned *next;
+};
 
 // 变参转发映射。tap 的普通函数没法在函数体里转发变参（LLVM 没有对应的指令），
 // 所以「变参 + 函数体恰好是一句纯转发」的函数在编译期就被合并到目标函数上：
@@ -73,6 +89,10 @@ typedef struct {
     int errors_reported;
     LoopContext *current_loop;
     VariadicForward *variadic_forwards; // 变参转发映射表
+    // 当前语句里产生、尚未被存储位置接管的 owned 值（见 PendingOwned）。
+    PendingOwned *pending_owned;
+    // 复用的 `String` 完整类型节点：登记临时值要带类型，逐次 create/free 没必要。
+    VarTypeNode *string_type_node;
     // ---- 调试信息（-g）----
     // 未开启时 di_builder 为 NULL，所有 debug_* 入口都是空操作。
     int debug_info;                 // 是否生成 DWARF

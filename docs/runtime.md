@@ -73,7 +73,7 @@ void __tap_string_concat(String *out, const String *left, const String *right);
 | `__tap_string_byte_at(value, index): u8` | 读取 UTF-8 原始字节；越界时终止程序 |
 | `__tap_string_slice(value, start, end): String` | 复制 `[start, end)` 字节区间；无效边界时终止程序 |
 | `__tap_string_compare(left, right): i32` | 按 UTF-8 无符号字节序返回 `-1`、`0` 或 `1` |
-| `__tap_string_concat(left, right): String` | 按字节拼接两个字符串；结果由 Runtime 跟踪 |
+| `__tap_string_concat(left, right): String` | 按字节拼接两个字符串；结果是新分配，带 +1 引用 |
 | `__tap_string_copy_bytes(value, destination, length): i32` | 把字符串字节批量复制到已有缓冲区 |
 | `__tap_bytes_to_string(data, length): String` | 按给定长度复制字节并补尾部 NUL；允许内部 NUL |
 | `__tap_string_char_count(value): u64` | 统计 UTF-8 码点数；非法字节各算一个字符 |
@@ -87,10 +87,44 @@ void __tap_string_concat(String *out, const String *left, const String *right);
 | `__tap_string_repeat(out, value, count): void` | 重复 `count` 次；`count <= 0` 时返回空串 |
 | `__tap_string_reverse(out, value): void` | 按码点反转，不拆散多字节序列 |
 | `__tap_string_to_upper_ascii / to_lower_ascii(out, value): void` | ASCII 大小写转换，其他字节原样保留 |
+| `__tap_string_retain(value): void` | 增加一次引用；静态串与空值直接跳过 |
+| `__tap_string_release(value): void` | 减少一次引用，归零时 free |
+| `__tap_string_live_count(): u64` | 当前存活的缓冲区数量，仅供诊断和测试 |
 
-`slice`、`bytes_to_string` 以及所有返回 `String` 的字符串入口，结果都由 Runtime 跟踪，
-进程退出时统一释放。
+`slice`、`bytes_to_string` 以及所有返回 `String` 的字符串入口，结果都带 +1 引用，由编译器
+插桩的 retain / release 接管（见下一节）。
 普通程序不应直接调用这些符号。
+
+## String 的所有权与引用计数
+
+`String` 是值类型，赋值和传参都是 16 字节浅拷贝。Runtime 给每个缓冲区在字节内容前加了
+16 字节的头：
+
+```c
+typedef struct {
+    uint32_t magic;      // 0x74735452 "tStR"
+    uint32_t refcount;   // 0xFFFFFFFF 表示静态串，永不释放
+    uint64_t capacity;   // 预留：将来做 append / 缓冲区复用
+    char value[];        // String.data 指的是这里
+} TapStringHeader;
+```
+
+两条不变式：
+
+1. **Runtime 分配返回 +1**，调用方（编译器生成的 IR）负责把它交给某个存储位置或释放。
+2. **任意 `String.data` 往前 16 字节都是合法可读的头**：字符串字面量由 Codegen 生成同布局
+   的只读全局（`{ i32, i32, i64, [n+1 x i8] }`），`refcount` 为 `0xFFFFFFFF`。因此 release
+   不需要知道值是自己拥有的还是借来的，只看头；静态串和零值 `String` 都是 no-op。
+
+Codegen 侧的插桩规则：
+
+- 值被拷进存储位置（局部变量、形参、数组元素、结构体字段、枚举载荷）时 retain；存储位置
+  销毁（作用域结束、return、循环迭代结束）时 release。聚合类型（数组、结构体、展平后的
+  载荷枚举）递归到每个 `String` 字段，未激活变体的载荷为零值，release 天然跳过。
+- 语句内产生的临时值（Runtime 调用与 tap 函数返回的 String / 含 String 的聚合）记在待处理
+  清单里：被存储位置接管就转移所有权，没人接管则在语句末释放。
+- `?` 和 `match` 自己接管内层值的所有权：它们的多个分支都在不同基本块里收尾，交给语句末
+  的统一 flush 只会落在其中一条路径上。
 
 ## 数值格式化 ABI
 
@@ -98,7 +132,7 @@ void __tap_string_concat(String *out, const String *left, const String *right);
 
 | C ABI | 行为 |
 |---|---|
-| `__tap_format_f64(value: f64): String` | 渲染成最短的、能往返的十进制字符串；结果由 Runtime 跟踪 |
+| `__tap_format_f64(value: f64): String` | 渲染成最短的、能往返的十进制字符串；带 +1 引用 |
 
 精确的十进制展开需要大整数算法，纯 tap 实现会引入难以察觉的精度偏差，因此这里选择调用
 C 库：先用 `%.15g`，再逐步提高精度直到结果能往返，这样 `0.1` 输出 `0.1` 而不是
@@ -109,7 +143,7 @@ ARM64 给 `nan`），而 C 的 `printf` 会原样暴露这个差异。归一化�
 输出才相同。`inf` 的符号是有意义的，予以保留。
 
 这是 `std.parse` 里唯一不纯 tap 的函数；其余解析和整数格式化都由 tap 自己实现。
-返回值与其他 Runtime 字符串一样在进程退出时统一释放。
+返回值与其他 Runtime 字符串一样带着 +1 引用，由编译期插桩的 release 接管。
 
 ## 数学 ABI
 
@@ -172,8 +206,8 @@ MinGW 下链接不再经过 gcc 驱动，也就没有 libgcc 了。LLVM 后端�
 包管理这类工具要靠它做可复现的输出。
 
 **`__tap_dir_close` 不释放条目名本身**：它们已经通过 `__tap_dir_next` 交给了 tap 侧
-（可能被存进 `Vec`），释放会让调用方拿到悬空指针。和 tap 其他 Runtime 字符串一样，
-这些名字活到进程结束。
+（可能被存进 `Vec`），释放会让调用方拿到悬空指针。这些名字随后按引用计数规则释放 ——
+`Vec` 析构还不会碰元素，所以存进容器的那份仍然要靠容器自己的生命周期管。
 
 Windows 走 `FindFirstFileW`，其余平台走 `opendir` / `readdir`。
 

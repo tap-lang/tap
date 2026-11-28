@@ -123,6 +123,30 @@ static enum LiteralType common_float_type(enum LiteralType left, enum LiteralTyp
 static LLVMTypeRef get_llvm_var_type(CodeGenContext *context, const VarTypeNode *type);
 static LLVMTypeRef get_llvm_struct_type_by_name(CodeGenContext *context, const char *name);
 
+// ---- 字符串引用计数的插桩入口（实现见 call_runtime_function 之后）----
+// 类型里是否含 String：决定要不要生成 retain / release 调用。
+static int type_contains_string(CodeGenContext *context, const VarTypeNode *type);
+// 对 SSA 值（String 或含 String 的聚合）递归 retain / release 一次。
+static void emit_retain_value(CodeGenContext *context, LLVMValueRef value,
+                              const VarTypeNode *type);
+static void emit_release_value(CodeGenContext *context, LLVMValueRef value,
+                               const VarTypeNode *type);
+// 对某个存储位置上的值 release 一次（读出来再按类型递归）。
+static void emit_release_slot(CodeGenContext *context, LLVMValueRef address,
+                              const VarTypeNode *type);
+// 对存储位置上的值 retain 一次（读出来，按类型递归）。
+static void emit_retain_slot(CodeGenContext *context, LLVMValueRef address,
+                             const VarTypeNode *type);
+// 登记 / 清算当前语句里新产生的 owned 值。
+static void note_owned_temporary(CodeGenContext *context, LLVMValueRef value,
+                                 const VarTypeNode *type);
+// 把某个临时值从清单里摘出来：它的那份 +1 引用被存储位置接管了。
+static int take_pending_owned(CodeGenContext *context, LLVMValueRef value);
+// 函数退出前的收尾：返回值拿一份给调用者、清掉临时值、释放所有活跃局部变量。
+static void emit_function_exit_cleanup(CodeGenContext *context,
+                                       LLVMValueRef return_value, int has_value);
+static void flush_owned_temporaries(CodeGenContext *context);
+
 // String 的稳定值表示：UTF-8 数据指针 + 不含尾部 NUL 的字节长度。
 // 缓冲区目前仍保留尾部 NUL，供 printf、文件路径等 C API 兼容使用。
 static LLVMTypeRef get_llvm_string_type(CodeGenContext *context) {
@@ -427,6 +451,7 @@ static void insert_symbol(CodeGenContext *context, const char *name, LLVMValueRe
     symbol->declared_type = NULL;
     symbol->array_type = NULL;
     symbol->is_const = is_const;
+    symbol->owns_value = 0;
     symbol->next = context->symbols;
     context->symbols = symbol;
 }
@@ -473,6 +498,15 @@ static Symbol *symbol_scope_mark(CodeGenContext *context) {
 static void pop_symbols_to(CodeGenContext *context, Symbol *mark) {
     while (context->symbols != mark) {
         Symbol *next = context->symbols->next;
+        // 变量离开作用域：它持有的 String 引用跟着消失。槽位本身仍在入口块（复用给
+        // 下一轮循环），但下一轮会先 store 再读，不会读到这里的旧值。
+        const VarTypeNode *type = context->symbols->declared_type
+            ? context->symbols->declared_type
+            : (context->symbols->type == LITERAL_STRING
+               ? context->string_type_node : NULL);
+        if (context->symbols->owns_value) {
+            emit_release_slot(context, context->symbols->value, type);
+        }
         free(context->symbols->name);
         free(context->symbols);
         context->symbols = next;
@@ -2936,8 +2970,12 @@ static LLVMValueRef call_runtime_function(
                                        returns_void ? "" : "runtime_call");
     free(lowered_arguments);
     if (returns_string) {
-        return LLVMBuildLoad2(context->builder, string_type, result_slot,
-                              "runtime_string_result");
+        LLVMValueRef result = LLVMBuildLoad2(
+            context->builder, string_type, result_slot, "runtime_string_result");
+        // 运行时返回的 String 是刚分配的 +1 引用：先记成当前语句的临时值，
+        // 谁把它存进变量 / 字段 / 返回值，谁 retain；没人接管就在语句末 release。
+        note_owned_temporary(context, result, context->string_type_node);
+        return result;
     }
     return call;
 }
@@ -3168,6 +3206,240 @@ static LLVMValueRef generate_string_string_argument(
                         string_method_label(call), argument_index);
     }
     return generate_expression(context, argument);
+}
+
+// ---- 字符串引用计数 ----
+//
+// 语义约定（和 runtime 的 __tap_string_retain / __tap_string_release 配合）：
+//   * Runtime 每分配一个字符串，引用计数是 1，这个「+1」属于表达式的结果；
+//   * 谁把值放进了持久存储位置（变量、形参槽、字段、数组元素、返回值），谁就 retain；
+//   * 语句结束时，没被任何存储位置接管的临时值统一 release；
+//   * 存储位置销毁（作用域结束、覆写）时 release。
+// 于是任意时刻每个活着的值都恰好有一份引用由它的持有者负责。
+
+// 类型里是否含 String。指针 / 借用的目标不归本值所有，不参与递归。
+static int type_contains_string(CodeGenContext *context, const VarTypeNode *type) {
+    if (!type) return 0;
+    if (type->is_pointer || type->is_reference || type->is_function_pointer) return 0;
+    if (type->is_array) return type_contains_string(context, type->element_type);
+    if (type->struct_name) {
+        StructNode *structure = tap_find_struct(context->program, type->struct_name);
+        if (!structure) return 0;
+        for (ASTNode *node = structure->fields; node; node = node->next) {
+            if (type_contains_string(context, ((StructFieldNode *)node)->field_type)) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    return type->type == LITERAL_STRING;
+}
+
+static void emit_string_retain_call(CodeGenContext *context, LLVMValueRef value) {
+    LLVMTypeRef string_type = get_llvm_type(context, LITERAL_STRING);
+    call_runtime_function(context, "__tap_string_retain",
+                          LLVMVoidTypeInContext(context->context),
+                          &value, &string_type, 1);
+}
+
+static void emit_string_release_call(CodeGenContext *context, LLVMValueRef value) {
+    LLVMTypeRef string_type = get_llvm_type(context, LITERAL_STRING);
+    call_runtime_function(context, "__tap_string_release",
+                          LLVMVoidTypeInContext(context->context),
+                          &value, &string_type, 1);
+}
+
+static void emit_retain_value(CodeGenContext *context, LLVMValueRef value,
+                              const VarTypeNode *type) {
+    if (!value || !type_contains_string(context, type)) return;
+    if (type->is_array) {
+        for (uint64_t index = 0; index < type->array_length; index++) {
+            LLVMValueRef element = LLVMBuildExtractValue(
+                context->builder, value, (unsigned)index, "retain_element");
+            emit_retain_value(context, element, type->element_type);
+        }
+        return;
+    }
+    if (type->struct_name) {
+        StructNode *structure = tap_find_struct(context->program, type->struct_name);
+        if (!structure) return;
+        unsigned index = 0;
+        for (ASTNode *node = structure->fields; node; node = node->next, index++) {
+            StructFieldNode *field = (StructFieldNode *)node;
+            if (!type_contains_string(context, field->field_type)) continue;
+            LLVMValueRef field_value = LLVMBuildExtractValue(
+                context->builder, value, index, "retain_field");
+            emit_retain_value(context, field_value, field->field_type);
+        }
+        return;
+    }
+    if (type->type == LITERAL_STRING) {
+        emit_string_retain_call(context, value);
+    }
+}
+
+// 当前基本块是否已经有终结指令。块被 return / break / continue 交出去之后不能再
+// 追加指令，否则 IR 里终结指令会跑到块中间（LLVM 验证直接失败）。
+static int current_block_terminated(CodeGenContext *context) {
+    LLVMBasicBlockRef block = LLVMGetInsertBlock(context->builder);
+    return block && LLVMGetBasicBlockTerminator(block) != NULL;
+}
+
+static void emit_release_value(CodeGenContext *context, LLVMValueRef value,
+                               const VarTypeNode *type) {
+    if (!value || !type_contains_string(context, type)) return;
+    if (current_block_terminated(context)) return;
+    if (type->is_array) {
+        for (uint64_t index = 0; index < type->array_length; index++) {
+            LLVMValueRef element = LLVMBuildExtractValue(
+                context->builder, value, (unsigned)index, "release_element");
+            emit_release_value(context, element, type->element_type);
+        }
+        return;
+    }
+    if (type->struct_name) {
+        StructNode *structure = tap_find_struct(context->program, type->struct_name);
+        if (!structure) return;
+        unsigned index = 0;
+        for (ASTNode *node = structure->fields; node; node = node->next, index++) {
+            StructFieldNode *field = (StructFieldNode *)node;
+            if (!type_contains_string(context, field->field_type)) continue;
+            LLVMValueRef field_value = LLVMBuildExtractValue(
+                context->builder, value, index, "release_field");
+            emit_release_value(context, field_value, field->field_type);
+        }
+        return;
+    }
+    if (type->type == LITERAL_STRING) {
+        emit_string_release_call(context, value);
+    }
+}
+
+static void emit_retain_slot(CodeGenContext *context, LLVMValueRef address,
+                             const VarTypeNode *type) {
+    if (!address || !type_contains_string(context, type)) return;
+    LLVMTypeRef llvm_type = get_llvm_var_type(context, type);
+    LLVMValueRef loaded = LLVMBuildLoad2(
+        context->builder, llvm_type, address, "retain_slot");
+    emit_retain_value(context, loaded, type);
+}
+
+static void emit_release_slot(CodeGenContext *context, LLVMValueRef address,
+                              const VarTypeNode *type) {
+    if (!address || !type_contains_string(context, type)) return;
+    if (current_block_terminated(context)) return;
+    if (type->is_array) {
+        LLVMTypeRef array_type = get_llvm_var_type(context, type);
+        LLVMValueRef zero = LLVMConstInt(
+            LLVMInt32TypeInContext(context->context), 0, 0);
+        for (uint64_t index = 0; index < type->array_length; index++) {
+            LLVMValueRef element_index = LLVMConstInt(
+                LLVMInt32TypeInContext(context->context), index, 0);
+            LLVMValueRef indices[2] = {zero, element_index};
+            LLVMValueRef element = LLVMBuildInBoundsGEP2(
+                context->builder, array_type, address, indices, 2, "release_element");
+            emit_release_slot(context, element, type->element_type);
+        }
+        return;
+    }
+    if (type->struct_name) {
+        StructNode *structure = tap_find_struct(context->program, type->struct_name);
+        if (!structure) return;
+        LLVMTypeRef struct_type =
+            get_llvm_struct_type_by_name(context, type->struct_name);
+        unsigned index = 0;
+        for (ASTNode *node = structure->fields; node; node = node->next, index++) {
+            StructFieldNode *field = (StructFieldNode *)node;
+            if (!type_contains_string(context, field->field_type)) continue;
+            LLVMValueRef field_address = LLVMBuildStructGEP2(
+                context->builder, struct_type, address, index, "release_field");
+            emit_release_slot(context, field_address, field->field_type);
+        }
+        return;
+    }
+    if (type->type == LITERAL_STRING) {
+        LLVMTypeRef string_type = get_llvm_type(context, LITERAL_STRING);
+        LLVMValueRef loaded = LLVMBuildLoad2(
+            context->builder, string_type, address, "release_string");
+        emit_string_release_call(context, loaded);
+    }
+}
+
+// 把一个「刚分配、还没被接管」的值记到当前语句的清单里。
+static void note_owned_temporary(CodeGenContext *context, LLVMValueRef value,
+                                 const VarTypeNode *type) {
+    if (!value || !type || !type_contains_string(context, type)) return;
+    PendingOwned *entry = malloc(sizeof(*entry));
+    if (!entry) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    entry->value = value;
+    entry->type = type;
+    entry->next = context->pending_owned;
+    context->pending_owned = entry;
+}
+
+// 把一个临时值从清单里摘出来，表示它已经被存储位置接管（所有权转移）。
+// 摘到了就不需要再 retain：这个值本来就有 +1，转移后由目标位置负责。
+static int take_pending_owned(CodeGenContext *context, LLVMValueRef value) {
+    PendingOwned **link = &context->pending_owned;
+    while (*link) {
+        if ((*link)->value == value) {
+            PendingOwned *entry = *link;
+            *link = entry->next;
+            free(entry);
+            return 1;
+        }
+        link = &(*link)->next;
+    }
+    return 0;
+}
+
+// 语句结束：释放这一句里产生、但没被任何存储位置接管的临时值。
+static void flush_owned_temporaries(CodeGenContext *context) {
+    PendingOwned *entry = context->pending_owned;
+    context->pending_owned = NULL;
+    if (!entry) return;
+    // 语句已经把控制流交出去（return / break / continue）时不能再插指令。
+    LLVMBasicBlockRef block = LLVMGetInsertBlock(context->builder);
+    int terminated = block && LLVMGetBasicBlockTerminator(block) != NULL;
+    while (entry) {
+        PendingOwned *next = entry->next;
+        if (!terminated) {
+            emit_release_value(context, entry->value, entry->type);
+        }
+        free(entry);
+        entry = next;
+    }
+}
+
+// 释放当前作用域链上所有仍活跃的局部变量（含形参）持有的引用。
+//
+// 在每个 return 之前调用：IR 里不同分支各自带一份 release，但执行路径上只会经过
+// 其中一个；return 之后的语句本来也不可达，因此不会重复释放。
+static void release_active_symbols(CodeGenContext *context) {
+    for (Symbol *symbol = context->symbols; symbol; symbol = symbol->next) {
+        if (!symbol->owns_value) continue;
+        const VarTypeNode *type = symbol->declared_type
+            ? symbol->declared_type
+            : (symbol->type == LITERAL_STRING ? context->string_type_node : NULL);
+        emit_release_slot(context, symbol->value, type);
+    }
+}
+
+// 函数退出前的统一收尾。
+static void emit_function_exit_cleanup(CodeGenContext *context,
+                                       LLVMValueRef return_value, int has_value) {
+    if (has_value && return_value && context->current_return_var_type) {
+        // 返回值要交给调用者，先确保它有一份独立引用：来自临时值就转移，来自变量
+        // 就 retain（接着 release_active_symbols 会把变量那份放掉）。
+        if (!take_pending_owned(context, return_value)) {
+            emit_retain_value(context, return_value, context->current_return_var_type);
+        }
+    }
+    flush_owned_temporaries(context);
+    release_active_symbols(context);
 }
 
 // 生成内建字符串方法。
@@ -3517,7 +3789,10 @@ static LLVMValueRef generate_variant_value(
 
     StructNode *struct_node = tap_find_struct(context->program, struct_name);
     LLVMTypeRef struct_type = get_llvm_struct_type_by_name(context, struct_name);
-    LLVMValueRef value = LLVMGetUndef(struct_type);
+    // 从全零而不是 undef 起步：降级后的枚举是「tag + 所有变体载荷展平」，未激活变体的
+    // 载荷字段留着 undef 的话，按 String 递归释放时会读到垃圾指针。零值 String 的
+    // data 是 NULL，release 直接跳过，未激活的字段因此天然安全。
+    LLVMValueRef value = LLVMConstNull(struct_type);
     value = LLVMBuildInsertValue(context->builder, value,
         LLVMConstInt(LLVMInt32TypeInContext(context->context), variant->tag, 0),
         0, "variant_tag");
@@ -3942,8 +4217,18 @@ static LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCall
                                         call_returns_void ? "" : "call_result");
     free(arguments);
     if (returns_string) {
-        return LLVMBuildLoad2(context->builder, string_type, string_result_slot,
-                              "extern_string_result");
+        LLVMValueRef result = LLVMBuildLoad2(
+            context->builder, string_type, string_result_slot,
+            "extern_string_result");
+        note_owned_temporary(context, result, context->string_type_node);
+        return result;
+    }
+    // 被调函数 return 时已经为返回值 retain 过一份（见 generate_return），这里登记的
+    // 是「调用者手上的 +1」。存进变量时再 retain，语句末把这份临时引用放掉。
+    if (value && !call_returns_void) {
+        FunctionNode *callee = forward ? forward->target : function;
+        const VarTypeNode *return_var_type = function_return_var_type(callee);
+        note_owned_temporary(context, value, return_var_type);
     }
     return value;
 }
@@ -4335,6 +4620,20 @@ static void generate_assignment(CodeGenContext *context, AssignmentNode *assignm
     LLVMValueRef value = symbol->declared_type
         ? generate_expression_for_type(context, assignment->expression, symbol->declared_type)
         : generate_expression_as(context, assignment->expression, symbol->type);
+    const VarTypeNode *assigned_type = symbol->declared_type
+        ? symbol->declared_type
+        : (symbol->type == LITERAL_STRING ? context->string_type_node : NULL);
+    if (type_contains_string(context, assigned_type)) {
+        // 新值先拿到一份引用（临时值直接转移，别处借来的值再 retain 一次），然后才放掉
+        // 旧值 —— `s = s` 这种自赋值不能先 release，否则可能把唯一一份引用释放掉。
+        if (!take_pending_owned(context, value)) {
+            emit_retain_value(context, value, assigned_type);
+        }
+        if (symbol->owns_value) {
+            emit_release_slot(context, symbol->value, assigned_type);
+        }
+        symbol->owns_value = 1;
+    }
     LLVMBuildStore(context->builder, value, symbol->value);
 }
 
@@ -4411,6 +4710,14 @@ static void generate_field_assignment(CodeGenContext *context,
 
     LLVMValueRef value = generate_expression_for_type(
         context, assignment->expression, field_type);
+    if (type_contains_string(context, field_type)) {
+        // 只接管新值，不释放旧值：字段可能落在一块还没初始化过的内存上
+        // （`let p: *T = memory.malloc<T>(...)` 之后的 `p.name = ...`），
+        // 那里读到的是垃圾指针。覆写旧字段会漏一份引用 —— 安全方向的泄漏。
+        if (!take_pending_owned(context, value)) {
+            emit_retain_value(context, value, field_type);
+        }
+    }
     free_ast((ASTNode *)field_type);
     LLVMBuildStore(context->builder, value, address);
 }
@@ -4598,6 +4905,13 @@ static void generate_index_assignment(
         }
         LLVMValueRef value = generate_expression_for_type(
             context, assignment->expression, element_type);
+        if (type_contains_string(context, element_type)) {
+            // 元素槽可能是刚扩容出来的新位置（未初始化），所以只接管新值、不 release 旧值。
+            // 覆写旧元素会漏一份引用 —— 那是安全方向的泄漏，等容器析构机制到位再收紧。
+            if (!take_pending_owned(context, value)) {
+                emit_retain_value(context, value, element_type);
+            }
+        }
         LLVMBuildStore(context->builder, value, address);
         return;
     }
@@ -4609,6 +4923,11 @@ static void generate_index_assignment(
     }
     LLVMValueRef value = generate_expression_as(
         context, assignment->expression, element_type->type);
+    if (type_contains_string(context, element_type)) {
+        if (!take_pending_owned(context, value)) {
+            emit_retain_value(context, value, element_type);
+        }
+    }
     LLVMBuildStore(context->builder, value, address);
 }
 
@@ -4740,6 +5059,10 @@ static void generate_for_statement(CodeGenContext *context, ForStatementNode *fo
     LLVMBuildCondBr(context->builder, condition, body_block, end_block);
 
     LLVMPositionBuilderAtEnd(context->builder, body_block);
+    // 循环体自己的块作用域：块内声明的变量要在**本轮迭代末尾**释放。
+    // 放到 for_end 会变成「循环一次都没进时，释放一个从未初始化的槽」——
+    // `let s: String = ...` 在零次迭代的循环里就是这样读到垃圾指针的。
+    Symbol *body_mark = symbol_scope_mark(context);
     LoopContext loop_context = {
         .continue_block = update_block,
         .break_block = end_block,
@@ -4748,6 +5071,7 @@ static void generate_for_statement(CodeGenContext *context, ForStatementNode *fo
     context->current_loop = &loop_context;
     generate_statement_list(context, for_node->body);
     context->current_loop = loop_context.parent;
+    pop_symbols_to(context, body_mark);
     if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(context->builder))) {
         LLVMBuildBr(context->builder, update_block);
     }
@@ -5017,6 +5341,7 @@ static void generate_match_statement(
 
     // 被匹配值是变量时直接复用它的存储槽，否则求值后放进临时槽。
     LLVMValueRef storage = NULL;
+    int owns_matched = 0;
     if (match_node->expression->type == NODE_IDENTIFIER) {
         Symbol *symbol = find_symbol(
             context, ((IdentifierNode *)match_node->expression)->name);
@@ -5028,6 +5353,9 @@ static void generate_match_statement(
     if (!storage) {
         LLVMValueRef value =
             generate_expression_for_type(context, match_node->expression, matched);
+        // 临时值（`match (f())`）的所有权归 match 自己。留在语句末的统一 flush 里是错的：
+        // flush 只会落在「当前这个基本块」，也就是第一条分支，其它分支就永远不释放了。
+        owns_matched = take_pending_owned(context, value);
         storage = create_entry_alloca(context, struct_type, "match_value");
         LLVMBuildStore(context->builder, value, storage);
     }
@@ -5109,6 +5437,8 @@ static void generate_match_statement(
 
     free(arm_blocks);
     LLVMPositionBuilderAtEnd(context->builder, end_block);
+    // 所有分支合流之后再释放被匹配值：分支里的载荷绑定指向它的字段，提前释放就悬空了。
+    if (owns_matched) emit_release_slot(context, storage, matched);
 }
 
 // match 的表达式形式：每个分支产出一个值，全部写进同一个结果槽，末尾统一读出来。
@@ -5135,6 +5465,7 @@ static LLVMValueRef generate_match_expression(
     LLVMTypeRef result_type = get_llvm_var_type(context, target_type);
 
     LLVMValueRef storage = NULL;
+    int owns_matched = 0;
     if (match_node->expression->type == NODE_IDENTIFIER) {
         Symbol *symbol = find_symbol(
             context, ((IdentifierNode *)match_node->expression)->name);
@@ -5146,6 +5477,8 @@ static LLVMValueRef generate_match_expression(
     if (!storage) {
         LLVMValueRef value =
             generate_expression_for_type(context, match_node->expression, matched);
+        // 和语句形式一样：临时被匹配值归 match 自己释放，不能留给语句末的 flush。
+        owns_matched = take_pending_owned(context, value);
         storage = create_entry_alloca(context, struct_type, "match_value");
         LLVMBuildStore(context->builder, value, storage);
     }
@@ -5222,6 +5555,11 @@ static LLVMValueRef generate_match_expression(
 
         LLVMValueRef arm_value =
             generate_expression_for_type(context, arm->value, target_type);
+        // 分支值是结果槽里那份引用的来源：临时值直接转交，变量读则 retain 一份。
+        if (type_contains_string(context, target_type) &&
+            !take_pending_owned(context, arm_value)) {
+            emit_retain_value(context, arm_value, target_type);
+        }
         pop_symbols_to(context, arm_mark);
         LLVMBuildStore(context->builder, arm_value, result_slot);
         LLVMBuildBr(context->builder, end_block);
@@ -5229,7 +5567,15 @@ static LLVMValueRef generate_match_expression(
 
     free(arm_blocks);
     LLVMPositionBuilderAtEnd(context->builder, end_block);
-    return LLVMBuildLoad2(context->builder, result_type, result_slot, "match_result_value");
+    // 分支合流后再释放被匹配值：分支里读的是它的字段。
+    if (owns_matched) emit_release_slot(context, storage, matched);
+    LLVMValueRef result_value =
+        LLVMBuildLoad2(context->builder, result_type, result_slot, "match_result_value");
+    // 读出来的就是整个表达式的值，按临时值登记，交给上层转移或语句末释放。
+    if (type_contains_string(context, target_type)) {
+        note_owned_temporary(context, result_value, target_type);
+    }
+    return result_value;
 }
 
 // 把 value 从 source_type 转到 target_type；两边都是标量时插一条转换指令。
@@ -5285,6 +5631,10 @@ static LLVMValueRef generate_try_expression(
 
     LLVMValueRef inner_value =
         generate_expression_for_type(context, try_node->inner, inner_type);
+    // `?` 自己接管「内层 Result 的释放」：它的两条路径会分别在不同基本块里收尾，
+    // 交给语句末的统一 flush 会引用一个不支配后续块的 SSA 值（IR 验证直接失败）。
+    // 摘不到说明内层是变量读，那份引用不归这里管。
+    int owns_inner = take_pending_owned(context, inner_value);
     LLVMValueRef slot = create_entry_alloca(context, inner_struct, "try_value");
     LLVMBuildStore(context->builder, inner_value, slot);
 
@@ -5319,13 +5669,23 @@ static LLVMValueRef generate_try_expression(
             struct_field_at(return_struct_node, return_err->field_index);
         LLVMTypeRef return_struct = get_llvm_struct_type_by_name(
             context, return_type->struct_name);
-        LLVMValueRef result = LLVMGetUndef(return_struct);
+        // 从全零起步，不用 undef：降级后的枚举把所有变体的载荷展平在一起，没激活的
+        // 那个字段会留给调用方按 String 递归释放。undef 里是垃圾指针，release 一读就崩，
+        // 而且崩不崩取决于栈上新旧内容 —— 只在「恰好跑过别的函数」时才复现。
+        LLVMValueRef result = LLVMConstNull(return_struct);
         result = LLVMBuildInsertValue(context->builder, result,
             LLVMConstInt(i32_type, return_err->tag, 0), 0, "try_return_tag");
         result = LLVMBuildInsertValue(context->builder, result,
             try_payload_value(context, payload, source_field->field_type,
                 target_field->field_type),
             return_err->field_index, "try_return");
+        if (owns_inner) {
+            // 载荷已经复制进返回值，先给返回值拿一份引用，再释放整个 Result。
+            emit_retain_value(context, payload, source_field->field_type);
+            LLVMValueRef loaded_inner = LLVMBuildLoad2(
+                context->builder, inner_struct, slot, "try_release_err");
+            emit_release_value(context, loaded_inner, inner_type);
+        }
         LLVMBuildRet(context->builder, result);
     }
 
@@ -5337,7 +5697,18 @@ static LLVMValueRef generate_try_expression(
         LLVMBuildStructGEP2(context->builder, inner_struct, slot,
             ok_variant->field_index, "try_ok_ptr"),
         "try_ok_value");
-    return try_payload_value(context, ok_value, ok_field->field_type, target_type);
+    LLVMValueRef payload_value =
+        try_payload_value(context, ok_value, ok_field->field_type, target_type);
+    if (owns_inner) {
+        emit_retain_value(context, ok_value, ok_field->field_type);
+        LLVMValueRef loaded_inner = LLVMBuildLoad2(
+            context->builder, inner_struct, slot, "try_release_ok");
+        emit_release_value(context, loaded_inner, inner_type);
+        // 载荷那一份引用是「表达式值」的：没人接管就要在语句末放掉，否则 `?` 每成功
+        // 一次就漏一份。
+        note_owned_temporary(context, payload_value, target_type);
+    }
+    return payload_value;
 }
 
 // 逐条生成语句列表，遇到已终结的基本块时停止。
@@ -5396,6 +5767,7 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                     insert_array_symbol(
                         context, declaration->name, storage, declaration->type,
                         declaration->is_const);
+                    context->symbols->owns_value = declaration->expression ? 1 : 0;
                     if (declaration->expression->type == NODE_ARRAY_LITERAL) {
                         ArrayLiteralNode *literal =
                             (ArrayLiteralNode *)declaration->expression;
@@ -5407,6 +5779,8 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                             context, declaration->expression, declaration->type);
                         LLVMBuildStore(context->builder, value, storage);
                     }
+                    // 数组里含 String 时，每个元素由这个变量持有一份引用。
+                    emit_retain_slot(context, storage, declaration->type);
                     break;
                 }
                 if (declaration->expression &&
@@ -5421,11 +5795,13 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                         context, llvm_type, declaration->name);
                     insert_typed_symbol(context, declaration->name, storage,
                                         declaration->type, declaration->is_const);
+                    context->symbols->owns_value = declaration->expression ? 1 : 0;
                     if (declaration->expression) {
                         LLVMValueRef value = generate_expression_for_type(
                             context, declaration->expression, declaration->type);
                         LLVMBuildStore(context->builder, value, storage);
                     }
+                    emit_retain_slot(context, storage, declaration->type);
                     break;
                 }
                 enum LiteralType type = declaration->type
@@ -5466,6 +5842,12 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                     LLVMValueRef value = generate_expression_as(
                         context, declaration->expression, type);
                     LLVMBuildStore(context->builder, value, storage);
+                    emit_retain_slot(
+                        context, storage,
+                        declaration->type
+                            ? declaration->type
+                            : (type == LITERAL_STRING ? context->string_type_node : NULL));
+                    context->symbols->owns_value = 1;
                 }
                 break;
             }
@@ -5490,17 +5872,20 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                                       "function must return a value"); // 中文：函数必须返回值
                         // 有返回值的函数里写裸 `return;`：补一条零值返回，
                         // 基本块必须有终结指令，否则模块验证不过。
+                        emit_function_exit_cleanup(context, NULL, 0);
                         LLVMBuildRet(context->builder,
                                      zero_var_value(context, context->current_return_var_type,
                                                     context->current_return_type));
                         break;
                     }
+                    emit_function_exit_cleanup(context, NULL, 0);
                     LLVMBuildRetVoid(context->builder);
                     break;
                 }
                 if (returns_void) {
                     // 这条错误在 validate_implicit_return 里已经报过了（那是纯语句形状
                     // 检查，整个程序一次报完）。这里只负责把 IR 收尾成 `ret void`。
+                    emit_function_exit_cleanup(context, NULL, 0);
                     LLVMBuildRetVoid(context->builder);
                     break;
                 }
@@ -5525,6 +5910,7 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                         context, return_node->expression, context->current_return_var_type)
                     : generate_expression_as(context, return_node->expression,
                                              context->current_return_type);
+                emit_function_exit_cleanup(context, value, 1);
                 LLVMBuildRet(context->builder, value);
                 break;
             }
@@ -5566,6 +5952,11 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
             default:
                 report_error((const ASTNode *)statement, "unsupported statement type %d", statement->type); // 中文：不支持的语句类型
         }
+
+        // 这一句里产生、却没有任何存储位置接管的临时 String 到此为止。
+        // return / break / continue 已经把控制流交出去（block 已终结），flush 内部会跳过，
+        // 这几条路径上的临时值留给对应的 return 收尾逻辑处理。
+        flush_owned_temporaries(context);
     }
 }
 
@@ -5685,6 +6076,9 @@ CodeGenContext *create_codegen_context(const char *module_name) {
     context->builder = LLVMCreateBuilderInContext(context->context);
     context->current_return_type = default_integer_type();
     context->source_file = strdup(module_name);
+    // 登记临时 owned 值时要带类型；String 节点整份程序只有一个，不随语句增删。
+    context->string_type_node = create_var_type(LITERAL_STRING);
+    context->pending_owned = NULL;
 
     char *target_triple = LLVMGetDefaultTargetTriple();
     LLVMSetTarget(context->module, target_triple);
@@ -5875,24 +6269,45 @@ static FunctionNode *find_user_main(ProgramNode *program) {
 // 全局初始化器只能是常量表达式——不能用
 // `LLVMBuildGlobalStringPtr`（那会生成一条指令，需要函数上下文）。所以这里手工
 // 落成两块：一个私有的字节数组全局，加一个指向它首元素的常量 GEP。
+// 字符串字面量的运行时头部布局，必须和 runtime/src/runtime.c 的 TapStringHeader 一致。
+//
+// 字面量不再是裸字节数组，而是在前面带一个只读头：refcount 填 STATIC，retain / release
+// 读到它就跳过。这样做是为了让「任意 String.data 往前 16 字节都是合法可读的头」这条
+// 不变式成立 —— release 不必知道值来自字面量还是运行时分配，消除整套方案里最容易
+// 出错的一类判断。
+#define TAP_STRING_MAGIC_CONST UINT32_C(0x74735452) /* "tStR" */
+#define TAP_STRING_STATIC_REFCOUNT_CONST UINT32_C(0xFFFFFFFF)
+
 static LLVMValueRef string_constant_data(
     CodeGenContext *context, const char *text, size_t length, size_t *length_out) {
     LLVMContextRef llvm = context->context;
+    LLVMTypeRef int32_type = LLVMInt32TypeInContext(llvm);
+    LLVMTypeRef int64_type = LLVMInt64TypeInContext(llvm);
     LLVMTypeRef byte_type = LLVMInt8TypeInContext(llvm);
     if (length_out) *length_out = length;
-    LLVMTypeRef array_type = LLVMArrayType(byte_type, (uint64_t)length + 1);
 
-    // 匿名全局 + 私有链接：每个字符串常量各存一份，不参与符号解析，
-    // 也就不会和别的模块里的同名字符串撞上。
-    LLVMValueRef array = LLVMAddGlobal(context->module, array_type, ".str");
-    LLVMSetInitializer(array,
-        LLVMConstStringInContext(llvm, text, (unsigned)length, 0));
-    LLVMSetGlobalConstant(array, 1);
-    LLVMSetLinkage(array, LLVMPrivateLinkage);
+    // { i32 magic, i32 refcount, i64 capacity, [length + 1 x i8] }
+    LLVMTypeRef value_type = LLVMArrayType2(byte_type, (uint64_t)length + 1);
+    LLVMTypeRef header_fields[4] = {int32_type, int32_type, int64_type, value_type};
+    LLVMTypeRef header_type = LLVMStructTypeInContext(llvm, header_fields, 4, 0);
 
-    LLVMValueRef zero = LLVMConstInt(LLVMInt32TypeInContext(llvm), 0, 0);
-    LLVMValueRef indices[2] = {zero, zero};
-    return LLVMConstGEP2(array_type, array, indices, 2);
+    // 匿名全局 + 私有链接：每个字符串常量各存一份，不参与符号解析。
+    LLVMValueRef global = LLVMAddGlobal(context->module, header_type, ".str");
+    LLVMValueRef initializer[4] = {
+        LLVMConstInt(int32_type, TAP_STRING_MAGIC_CONST, 0),
+        LLVMConstInt(int32_type, TAP_STRING_STATIC_REFCOUNT_CONST, 0),
+        LLVMConstInt(int64_type, (uint64_t)length, 0),
+        LLVMConstStringInContext(llvm, text, (unsigned)length, 0),
+    };
+    LLVMSetInitializer(global, LLVMConstStructInContext(llvm, initializer, 4, 0));
+    LLVMSetGlobalConstant(global, 1);
+    LLVMSetLinkage(global, LLVMPrivateLinkage);
+
+    // 取第 3 个字段（value）的首地址，作为 String.data。
+    LLVMValueRef zero = LLVMConstInt(int32_type, 0, 0);
+    LLVMValueRef value_field = LLVMConstInt(int32_type, 3, 0);
+    LLVMValueRef indices[3] = {zero, value_field, zero};
+    return LLVMConstGEP2(header_type, global, indices, 3);
 }
 
 static LLVMValueRef string_constant_initializer(
@@ -6412,11 +6827,17 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
             LLVMValueRef value = LLVMGetParam(llvm_function, param_index);
             LLVMSetValueName2(value, identifier->name, strlen(identifier->name));
             LLVMBuildStore(context->builder, value, storage);
+            // 形参是这个函数自己的一份拷贝：调用方（或返回值）的那份引用不归它，必须 retain。
+            emit_retain_slot(context, storage,
+                             var_type ? var_type
+                                      : (type == LITERAL_STRING
+                                         ? context->string_type_node : NULL));
             if (var_type) {
                 insert_typed_symbol(context, identifier->name, storage, var_type, 0);
             } else {
                 insert_symbol(context, identifier->name, storage, type, 0);
             }
+            context->symbols->owns_value = 1;
             param = param->next;
             param_index++;
         }
@@ -6424,6 +6845,7 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
         generate_statement_list(context, function->body);
         LLVMBasicBlockRef current = LLVMGetInsertBlock(context->builder);
         if (current && !LLVMGetBasicBlockTerminator(current)) {
+            emit_function_exit_cleanup(context, NULL, 0);
             // 无返回值函数落到末尾就是 `ret void`；有返回值函数补一个零值返回，
             // 保持 `fn main(): i32 { ... }` 这类「所有路径都 return」的宽松语义。
             if (context->current_return_type == LITERAL_VOID &&
@@ -6475,6 +6897,12 @@ static int initialize_execution_engine(CodeGenContext *context) {
 void free_codegen_context(CodeGenContext *context) {
     if (!context) return;
     free_symbols(context->symbols);
+    while (context->pending_owned) {
+        PendingOwned *next = context->pending_owned->next;
+        free(context->pending_owned);
+        context->pending_owned = next;
+    }
+    free_ast((ASTNode *)context->string_type_node);
     // DIBuilder 引用着 module，要在释放 module 之前销毁。
     debug_info_dispose(context);
     if (context->builder) LLVMDisposeBuilder(context->builder);

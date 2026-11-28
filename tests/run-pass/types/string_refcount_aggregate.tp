@@ -1,0 +1,107 @@
+// 字符串引用计数：聚合类型里的 String 也要跟着宿主一起释放。
+//
+// 结构体字段、固定长度数组元素、带载荷枚举的载荷都不是独立的存储位置 —— 它们随
+// 宿主一起生灭。Codegen 对这三类做递归的 retain / release：值拷进聚合时逐字段 retain，
+// 聚合销毁时逐字段 release。少一层的后果是漏一份引用（泄漏），多一层是重复 free（崩溃）。
+//
+// 已知未覆盖：`label.note = 新值` 覆写字段时旧值不释放（字段可能是未初始化的内存，
+// 盲目 release 会读到垃圾指针）。这是「安全方向的泄漏」，见 docs/todo/string.md。
+extern fn __tap_string_live_count(): u64;
+
+struct Label {
+    name: String,
+    note: String,
+}
+
+enum Message {
+    Quit,
+    Write(String),
+    Rename(Label),
+}
+
+fn make_label(name: String): Label {
+    return Label { name: name, note: "note:" + name };
+}
+
+// 按值传入、按值返回：调用点、形参槽、返回值三处各持一份引用。
+fn describe(label: Label): String {
+    return label.name + "/" + label.note;
+}
+
+fn summarize(message: Message): String {
+    match (message) {
+        Message.Quit => {
+            return "quit";
+        }
+        Message.Write(text) => {
+            return "write:" + text;
+        }
+        Message.Rename(label) => {
+            return "rename:" + label.name;
+        }
+    }
+    return "unknown";
+}
+
+fn pick(index: i32): Result<String, String> {
+    if (index < 0) {
+        return Result<String, String>.Err("negative:" + "index");
+    }
+    return Result<String, String>.Ok("value-" + "ok");
+}
+
+fn relay(index: i32): Result<String, String> {
+    // `?` 的两条路径都要把 Result 本体释放掉，只留下被搬出去的载荷。
+    let inner: String = pick(index)?;
+    return Result<String, String>.Ok(inner + "!");
+}
+
+fn exercise() {
+    let label: Label = make_label("alpha");
+    print("%s\n", describe(label));
+
+    let names: [String; 3] = ["one", "two", "three"];
+    print("%s %s %s\n", names[0], names[1], names[2]);
+
+    print("%s %s %s\n", summarize(Message.Quit), summarize(Message.Write("hello")),
+          summarize(Message.Rename(make_label("beta"))));
+
+    match (relay(1)) {
+        Result.Ok(text) => {
+            print("%s\n", text);
+        }
+        Result.Err(reason) => {
+            print("%s\n", reason);
+        }
+    }
+    match (relay(-1)) {
+        Result.Ok(text) => {
+            print("%s\n", text);
+        }
+        Result.Err(reason) => {
+            print("%s\n", reason);
+        }
+    }
+}
+
+fn main(): i32 {
+    let baseline: u64 = __tap_string_live_count();
+
+    // 聚合、数组、枚举、Result 全部走完生命周期后，计数回到基线。
+    exercise();
+    print("%lld\n", (__tap_string_live_count() - baseline) as i64);
+
+    return 0;
+}
+
+/** -- test
+- .stdout
+alpha/note:alpha
+one two three
+quit write:hello rename:beta
+value-ok!
+negative:index
+0
+- .exit
+0
+-- */

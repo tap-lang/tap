@@ -111,6 +111,14 @@ TAP_RUNTIME_API void __tap_string_to_upper_ascii(
     String *out, const String *value);
 TAP_RUNTIME_API void __tap_string_to_lower_ascii(
     String *out, const String *value);
+// 引用计数。String 是值类型，每次拷贝由 Codegen 显式 retain；存储位置销毁时 release，
+// 归零才真正 free。字符串字面量带只读头（refcount = STATIC），两个入口都是 no-op。
+// 参数按本文件顶部的 String ABI 约定传指针（Codegen 侧的调用点自动降级）。
+TAP_RUNTIME_API void __tap_string_retain(const String *value);
+TAP_RUNTIME_API void __tap_string_release(const String *value);
+// 当前仍然存活的 Runtime 字符串缓冲区数量。只用于诊断和测试：泄漏在 RSS 上要跑很久
+// 才看得出来，计数器能当场断言「作用域结束后回到基线」。
+TAP_RUNTIME_API uint64_t __tap_string_live_count(void);
 // 把标量格式化为 Runtime 管理的字符串。
 TAP_RUNTIME_API void __tap_format_i64(String *out, int64_t value);
 TAP_RUNTIME_API void __tap_format_u64(String *out, uint64_t value);
