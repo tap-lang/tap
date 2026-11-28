@@ -1,0 +1,14 @@
+fn main(): i32 {
+    let text: String = "abc";
+    print("%u\n", text[0]);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: String has no `[]` indexing: use 'text.byte_at(i)' for a byte or 'text.char_at(i)' for a character
+--> tests/compile-fail/types/string_indexing.tp:3:19
+-> 3      print("%u\n", text[0]);
+- .exit
+1
+-- */

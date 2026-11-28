@@ -1,0 +1,14 @@
+fn main(): i32 {
+    let value: String = "abcdef";
+    let index = value.find(1);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: method 'find' argument 1 must be a String value
+--> tests/compile-fail/types/string_method_argument_type.tp:3:17
+-> 3      let index = value.find(1);
+- .exit
+1
+-- */

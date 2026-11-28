@@ -1,0 +1,107 @@
+// 文本切分和组合。
+//
+// 单个字符串上的原语（len / byte_at / slice / char_at / char_slice / trim / find /
+// repeat / reverse / 大小写 / UTF-8 校验）由编译器内建成 String 方法，不在这里重复实现。
+// 这个模块只放**需要返回集合**的操作：切分产生 Vec<String>，组合把 Vec<String> 拼回去。
+import std.string_builder as builder;
+import std.string_builder.StringBuilder;
+import std.vec as vec;
+import std.vec.Vec;
+
+// 按 separator 切分 text，保留所有空段（"a,,b" → ["a", "", "b"]）。
+//
+// 匹配按字节进行，和 find / contains 的口径一致。separator 为空串时返回只含 text
+// 的单个元素 —— 按字节逐位切会把多字节字符拆成半个码点，这种「切」没有意义。
+pub fn split(text: String, separator: String): Vec<String> {
+    let parts: Vec<String> = vec.new();
+    if (separator.len() == 0) {
+        parts.push(text);
+        return parts;
+    }
+
+    let step: i64 = separator.len() as i64;
+    let rest: String = text;
+    while (true) {
+        let index: i64 = rest.find(separator);
+        if (index < 0) {
+            break;
+        }
+        parts.push(rest.slice(0, index));
+        let end: i64 = rest.len() as i64;
+        rest = rest.slice(index + step, end);
+    }
+    parts.push(rest);
+    return parts;
+}
+
+// 按行切分：以 "\n" 为分隔，并去掉每行结尾的 "\r"，所以 LF 和 CRLF 都能处理。
+//
+// 末尾的换行不产生额外的空行（"a\n" → ["a"]），和 str::lines 的行为一致；
+// 文本中间的空行仍然保留（"a\n\nb" → ["a", "", "b"]）。
+pub fn lines(text: String): Vec<String> {
+    let raw: Vec<String> = split(text, "\n");
+    let result: Vec<String> = vec.new();
+    let total: uint = raw.len();
+    let count: uint = total;
+    if (total > 0) {
+        let last: String = raw.get(total - 1);
+        if (last.len() == 0) {
+            count = total - 1;
+        }
+    }
+
+    let index: uint = 0;
+    while (index < count) {
+        let line: String = raw.get(index);
+        if (line.ends_with("\r")) {
+            let end: i64 = line.len() as i64;
+            result.push(line.slice(0, end - 1));
+        } else {
+            result.push(line);
+        }
+        index++;
+    }
+    return result;
+}
+
+// 用 separator 把 parts 拼起来；空 Vec 返回空串。
+pub fn join(parts: &Vec<String>, separator: String): String {
+    let output: StringBuilder = builder.new();
+    let index: uint = 0;
+    let total: uint = parts.len();
+    while (index < total) {
+        if (index > 0) {
+            output.append(separator);
+        }
+        let part: String = parts.get(index);
+        output.append(part);
+        index++;
+    }
+    return output.to_string();
+}
+
+// ASCII 空白：space、\t、\n、\r、\v、\f。和 trim 用的是同一套定义。
+fn is_space(byte: i32): bool {
+    return byte == 32 || byte == 9 || byte == 10 || byte == 13 || byte == 11 || byte == 12;
+}
+
+// 按连续的 ASCII 空白切分，并丢弃空段（"  a  b " → ["a", "b"]）。
+pub fn split_whitespace(text: String): Vec<String> {
+    let parts: Vec<String> = vec.new();
+    let length: i64 = text.len() as i64;
+    let offset: i64 = 0;
+    while (offset < length) {
+        while (offset < length && is_space(text.byte_at(offset) as i32)) {
+            offset++;
+        }
+        if (offset >= length) {
+            break;
+        }
+        let start: i64 = offset;
+        while (offset < length && !is_space(text.byte_at(offset) as i32)) {
+            offset++;
+        }
+        parts.push(text.slice(start, offset));
+    }
+    return parts;
+}

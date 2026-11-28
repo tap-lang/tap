@@ -1,0 +1,47 @@
+// UTF-8 校验与码点级访问：is_valid_utf8 / char_at / char_slice。
+//
+// 语言政策：len / byte_at / slice 是**字节**语义，char_count / char_at / char_slice
+// 是**码点**语义，is_valid_utf8 显式判断合法性。非法字节在码点视角里各算一个字符，
+// char_at 把它读成 U+FFFD（65533），所以任何字符串都不会让这几个方法越界或死循环。
+fn main(): i32 {
+    let text: String = "你好🙂abc";
+    print("%d %llu\n", text.is_valid_utf8(), text.char_count());
+    print("%u %u %u %u\n",
+          text.char_at(0), text.char_at(1), text.char_at(2), text.char_at(5));
+    print("[%s][%s]\n", text.char_at(0) as String, text.char_at(2) as String);
+    print("[%s] %llu\n", text.char_slice(1, 3), text.char_slice(1, 3).len());
+    print("[%s]\n", text.char_slice(4, 4));
+
+    // 空串、纯 ASCII、内嵌 NUL 都是合法 UTF-8。
+    print("%d %d %d\n", "".is_valid_utf8(), "abc".is_valid_utf8(), "a\x00b".is_valid_utf8());
+
+    // 非法输入：孤立续字节、过长编码、代理区、截断序列。
+    print("%d %llu\n", "a\xFFb".is_valid_utf8(), "a\xFFb".char_count());
+    print("%u %u\n", "a\xFFb".char_at(1), "a\xFFb".char_at(2));
+    print("%d %d %d\n",
+          "\xE0\x80\xAF".is_valid_utf8(),
+          "\xED\xA0\x80".is_valid_utf8(),
+          "\xE4\xBD".is_valid_utf8());
+    print("%llu\n", "\xE4\xBD".char_count());
+
+    // 码点边界切片不会切出半个字符。
+    print("[%s] %llu\n", "😀a".char_slice(0, 1), "😀a".char_slice(0, 1).len());
+    return 0;
+}
+
+/** -- test
+- .stdout
+1 6
+20320 22909 128578 99
+[你][🙂]
+[好🙂] 7
+[]
+1 1 1
+0 3
+65533 98
+0 0 0
+2
+[😀] 4
+- .exit
+0
+-- */

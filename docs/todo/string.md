@@ -53,29 +53,49 @@ String = { data: *u8, length: i64 }
 
 ### 2. Unicode 和 UTF-8
 
-当前已有 `char` 码点类型和按码点计数的 `.char_count()`，但索引和切片仍以原始字节为单位：
+**语言政策已定（2026-11-28）**：`String` 是「UTF-8 字节串」，字节语义和码点语义各有一组
+明确命名的 API，不混用：
 
-- 没有按码点读取或按码点切片。
-- 没有 UTF-8 合法性验证。
-- `slice()` 可以从一个多字节字符中间切开，产生无效 UTF-8。
-- 没有大小写转换、Unicode 分类、大小写无关比较或规范化。
-- 没有用户感知字符（grapheme cluster）处理。
+- 字节：`len()`、`byte_at()`、`slice()`、`find()` / `rfind()`（返回字节偏移）。
+- 码点：`char_count()`、`char_at()`、`char_slice()`、`reverse()`。
+- 合法性：`is_valid_utf8()`，按 Unicode 标准拒绝过长编码、代理区、超出 `U+10FFFF`
+  的码点和截断序列。
+- 非法字节的口径固定：码点视角里各算一个字符，`char_at()` 读成 `U+FFFD`，因此未校验
+  的输入也不会让这些方法越界或死循环。
 
-需要先明确语言政策：是只承诺“UTF-8 字节串”，还是由标准库提供严格的 UTF-8 文本操作。
-推荐先增加显式的 UTF-8 解码/验证 API，再增加码点级操作，避免让 `.len()` 的现有字节语义
-产生歧义。
+已完成（2026-11-28）：
+
+- ✅ 码点读取和码点切片。
+- ✅ UTF-8 合法性验证。
+- ✅ 按码点反转（`reverse` 不会拆散多字节序列）。
+- ✅ ASCII 大小写转换（`to_upper_ascii` / `to_lower_ascii`）。
+
+仍然存在：
+
+- `slice()` 仍可从多字节字符中间切开 —— 这是字节切片的既定语义，需要码点边界时用
+  `char_slice()`；`is_valid_utf8()` 可用于事后校验外部输入。
+- 没有 Unicode 空白识别、码点分类和大小写无关比较。
+- 没有 Unicode 规范化（NFC / NFD）。
+- 没有用户感知字符（grapheme cluster）处理，`reverse` 会打乱组合字符的字形簇顺序。
 
 ### 3. 常用字符串操作
 
-标准库目前没有以下基础 API：
+**已完成（2026-11-28）**。查找、清理和变换都是内建方法，清单见 `src/string_methods.c`：
 
-- 查找：`contains`、`find`、`rfind`、`starts_with`、`ends_with`。
-- 分割和组合：`split`、`join`、`lines`。
-- 清理和变换：`trim`、`trim_start`、`trim_end`、`replace`、`repeat`、`reverse`。
-- 字符串索引语法：目前只有 `.byte_at()`，没有 `text[index]`。
+- ✅ 查找：`contains`、`find`、`rfind`、`starts_with`、`ends_with`。
+- ✅ 清理：`trim`、`trim_start`、`trim_end`。
+- ✅ 变换：`replace`、`repeat`、`reverse`、`to_upper_ascii`、`to_lower_ascii`。
+- ✅ 分割和组合：`std.string` 的 `split`、`split_whitespace`、`lines`、`join`
+  （返回集合的操作放在标准库，避免 Runtime 里出现 Vec 依赖）。
+
+仍然没有：
+
+- 字符串索引语法：只有 `.byte_at()` / `.char_at()`，没有 `text[index]`。
 - 可变字节替换：只能通过 `ByteVec` 或 `StringBuilder` 间接完成。
 
-这些能力不一定需要修改底层 ABI，大多数可以先用 tap 标准库实现。
+新增一个内建方法现在只需要改三处：`src/string_methods.c` 的表、Runtime 里对应的
+`__tap_string_*` 实现、`runtime/include/tap_runtime.h` 的声明 —— Parser 的降级和 Codegen
+的参数个数 / 返回类型推断都从那张表取。
 
 ### 4. 字面量和转义
 
@@ -143,10 +163,10 @@ String = { data: *u8, length: i64 }
 ### 第一阶段：不改变现有 ABI
 
 1. 修正未知转义的处理，并补齐常用的 `\\r`、`\\b`、`\\f`、`\\0` 转义。 ✅ 已完成
-2. 增加 `contains`、`find`、`starts_with`、`ends_with`、`trim`、`split`、`join`、`replace`。
+2. 增加 `contains`、`find`、`starts_with`、`ends_with`、`trim`、`split`、`join`、`replace`。 ✅ 已完成（2026-11-28）
 3. 增加 `StringBuilder` 的整数、浮点和布尔追加接口。  ✅ 已完成
-4. 增加 UTF-8 校验和码点读取 API，明确 `.len()` 继续表示字节长度。
-5. 为越界和无效 UTF-8 增加回归测试及可恢复 API。
+4. 增加 UTF-8 校验和码点读取 API，明确 `.len()` 继续表示字节长度。 ✅ 已完成（2026-11-28）
+5. 为越界和无效 UTF-8 增加回归测试及可恢复 API。（回归测试已完成，可恢复 API 未做）
 
 ### 第二阶段：完善文本模型
 

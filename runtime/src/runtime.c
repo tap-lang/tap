@@ -332,6 +332,73 @@ uint8_t __tap_string_byte_at(const String *value, int64_t index) {
     return (uint8_t)(unsigned char)value->data[index];
 }
 
+// 解码 offset 处的一个 UTF-8 字符。
+//
+// 返回 1 表示字节序列合法，*codepoint_out 是解出来的码点，*size_out 是它占的字节数
+// （1..4）。返回 0 表示这一处不是合法序列：此时 *size_out 固定为 1，*codepoint_out
+// 记 U+FFFD，调用方按「一个字节算一个字符」继续前进，既不会越界也不会陷入死循环。
+//
+// 合法性判定和 Unicode 标准一致：拒绝过长编码（E0 80..9F、F0 80..8F）、UTF-16 代理区
+// （ED A0..BF）、超出 U+10FFFF 的码点（F4 90..BF）和孤立的续字节 / C0、C1、F5..FF。
+static int utf8_decode(
+    const unsigned char *bytes, size_t length, size_t offset,
+    uint32_t *codepoint_out, size_t *size_out) {
+    unsigned char first = bytes[offset];
+    size_t remaining = length - offset;
+
+    *codepoint_out = 0xFFFD;
+    *size_out = 1;
+
+    if (first < 0x80) {
+        *codepoint_out = first;
+        return 1;
+    }
+
+    if (first >= 0xC2 && first <= 0xDF) {
+        if (remaining < 2 || (bytes[offset + 1] & 0xC0) != 0x80) return 0;
+        *codepoint_out = ((uint32_t)(first & 0x1F) << 6) | (uint32_t)(bytes[offset + 1] & 0x3F);
+        *size_out = 2;
+        return 1;
+    }
+
+    if (first >= 0xE0 && first <= 0xEF) {
+        if (remaining < 3 ||
+            (bytes[offset + 1] & 0xC0) != 0x80 ||
+            (bytes[offset + 2] & 0xC0) != 0x80) {
+            return 0;
+        }
+        uint32_t codepoint = ((uint32_t)(first & 0x0F) << 12) |
+                             ((uint32_t)(bytes[offset + 1] & 0x3F) << 6) |
+                             (uint32_t)(bytes[offset + 2] & 0x3F);
+        // 0x800 以下说明是多字节的过长编码；0xD800..0xDFFF 是代理区，不能独立出现。
+        if (codepoint < 0x800 || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) return 0;
+        *codepoint_out = codepoint;
+        *size_out = 3;
+        return 1;
+    }
+
+    if (first >= 0xF0 && first <= 0xF4) {
+        if (remaining < 4 ||
+            (bytes[offset + 1] & 0xC0) != 0x80 ||
+            (bytes[offset + 2] & 0xC0) != 0x80 ||
+            (bytes[offset + 3] & 0xC0) != 0x80) {
+            return 0;
+        }
+        uint32_t codepoint = ((uint32_t)(first & 0x07) << 18) |
+                             ((uint32_t)(bytes[offset + 1] & 0x3F) << 12) |
+                             ((uint32_t)(bytes[offset + 2] & 0x3F) << 6) |
+                             (uint32_t)(bytes[offset + 3] & 0x3F);
+        // 0x10000 以下是过长编码；0x10FFFF 是 Unicode 的上界。
+        if (codepoint < 0x10000 || codepoint > 0x10FFFF) return 0;
+        *codepoint_out = codepoint;
+        *size_out = 4;
+        return 1;
+    }
+
+    // 孤立续字节、C0/C1 和 F5..FF 都是非法首字节。
+    return 0;
+}
+
 // 统计 UTF-8 码点数量。遇到格式错误的字节时把它当作一个独立字符，
 // 这样即使字符串来自未经校验的原始字节，也不会越界或陷入死循环。
 uint64_t __tap_string_char_count(const String *value) {
@@ -340,35 +407,10 @@ uint64_t __tap_string_char_count(const String *value) {
     size_t offset = 0;
     uint64_t count = 0;
     while (offset < length) {
-        unsigned char first = bytes[offset];
+        uint32_t codepoint = 0;
         size_t sequence_length = 1;
-        int valid = 1;
-        if (first >= 0xC2 && first <= 0xDF) {
-            sequence_length = 2;
-            valid = sequence_length <= length - offset &&
-                    bytes[offset + 1] >= 0x80 && bytes[offset + 1] <= 0xBF;
-        } else if (first >= 0xE0 && first <= 0xEF) {
-            sequence_length = 3;
-            valid = sequence_length <= length - offset &&
-                    bytes[offset + 1] >= 0x80 && bytes[offset + 1] <= 0xBF &&
-                    bytes[offset + 2] >= 0x80 && bytes[offset + 2] <= 0xBF;
-            // E0 80..9F is overlong; ED A0..BF encodes UTF-16 surrogates.
-            if (first == 0xE0 && valid) valid = bytes[offset + 1] >= 0xA0;
-            if (first == 0xED && valid) valid = bytes[offset + 1] <= 0x9F;
-        } else if (first >= 0xF0 && first <= 0xF4) {
-            sequence_length = 4;
-            valid = sequence_length <= length - offset &&
-                    bytes[offset + 1] >= 0x80 && bytes[offset + 1] <= 0xBF &&
-                    bytes[offset + 2] >= 0x80 && bytes[offset + 2] <= 0xBF &&
-                    bytes[offset + 3] >= 0x80 && bytes[offset + 3] <= 0xBF;
-            // F0 80..8F is overlong; F4 90..BF exceeds U+10FFFF.
-            if (first == 0xF0 && valid) valid = bytes[offset + 1] >= 0x90;
-            if (first == 0xF4 && valid) valid = bytes[offset + 1] <= 0x8F;
-        } else if (first >= 0x80) {
-            // Continuation bytes, C0/C1, and F5..FF are invalid standalone bytes.
-            valid = 0;
-        }
-        offset += valid ? sequence_length : 1;
+        utf8_decode(bytes, length, offset, &codepoint, &sequence_length);
+        offset += sequence_length;
         count++;
     }
     return count;
@@ -485,6 +527,235 @@ void __tap_string_replace(
     }
     result[result_length] = '\0';
     *out = string_view(result, result_length);
+}
+
+// 判断整个字符串是不是合法的 UTF-8。空串算合法。
+int32_t __tap_string_is_valid_utf8(const String *value) {
+    const unsigned char *bytes = (const unsigned char *)value->data;
+    size_t length = (size_t)value->length;
+    size_t offset = 0;
+    while (offset < length) {
+        uint32_t codepoint = 0;
+        size_t sequence_length = 1;
+        if (!utf8_decode(bytes, length, offset, &codepoint, &sequence_length)) return 0;
+        offset += sequence_length;
+    }
+    return 1;
+}
+
+// 按码点下标读取一个字符。合法序列返回码点，非法字节返回 U+FFFD（和 char_count
+// 把它们各算一个字符的口径一致）；下标越界时终止程序，和 byte_at 的行为对齐。
+uint32_t __tap_string_char_at(const String *value, int64_t index) {
+    if (index < 0) {
+        fprintf(stderr, "String char index out of bounds: index=%lld\n", (long long)index);
+        exit(1);
+    }
+    const unsigned char *bytes = (const unsigned char *)value->data;
+    size_t length = (size_t)value->length;
+    size_t offset = 0;
+    int64_t current = 0;
+    while (offset < length) {
+        uint32_t codepoint = 0;
+        size_t sequence_length = 1;
+        utf8_decode(bytes, length, offset, &codepoint, &sequence_length);
+        if (current == index) return codepoint;
+        offset += sequence_length;
+        current++;
+    }
+    fprintf(stderr,
+            "String char index out of bounds: index=%lld, length=%llu\n",
+            (long long)index, (unsigned long long)__tap_string_char_count(value));
+    exit(1);
+}
+
+// 按码点下标复制半开区间 [start, end)。start/end 是**码点**下标，不是字节偏移；
+// 越界（包括 end 超过 char_count）时终止程序，和 slice 的行为对齐。
+//
+// 边界落在合法字符上，所以结果不会出现半个多字节字符。原文里本来就有非法字节时，
+// 每个非法字节按一个字符处理，照样原样复制出去。
+void __tap_string_char_slice(
+    String *out, const String *value, int64_t start, int64_t end) {
+    const unsigned char *bytes = (const unsigned char *)value->data;
+    size_t length = (size_t)value->length;
+
+    if (start < 0 || end < start) {
+        fprintf(stderr,
+                "String char slice out of bounds: start=%lld, end=%lld\n",
+                (long long)start, (long long)end);
+        exit(1);
+    }
+
+    size_t offset = 0;
+    int64_t current = 0;
+    size_t byte_start = 0;
+    size_t byte_end = length;
+    int have_start = start == 0;
+    while (offset < length) {
+        if (current == start && !have_start) {
+            byte_start = offset;
+            have_start = 1;
+        }
+        if (current == end) {
+            byte_end = offset;
+            break;
+        }
+        uint32_t codepoint = 0;
+        size_t sequence_length = 1;
+        utf8_decode(bytes, length, offset, &codepoint, &sequence_length);
+        offset += sequence_length;
+        current++;
+    }
+    if (!have_start || current < end) {
+        fprintf(stderr,
+                "String char slice out of bounds: start=%lld, end=%lld, length=%llu\n",
+                (long long)start, (long long)end,
+                (unsigned long long)__tap_string_char_count(value));
+        exit(1);
+    }
+    *out = tap_allocate_string_copy(value->data + byte_start, byte_end - byte_start);
+}
+
+// 判断一个字节是否算「空白」：只认 ASCII 的 space、\t、\n、\r、\v、\f。
+// Unicode 空白（比如 U+3000 全角空格、U+00A0 不换行空格）不在这个范围内 ——
+// 要做 Unicode 级别的裁剪得先有码点分类表，这里刻意保持可预测的字节语义。
+static int is_ascii_space(unsigned char byte) {
+    return byte == ' ' || byte == '\t' || byte == '\n' ||
+           byte == '\r' || byte == '\v' || byte == '\f';
+}
+
+// 去掉首尾或单侧的 ASCII 空白；mode：0 = 两侧，1 = 只有开头，2 = 只有结尾。
+// 结果由 Runtime 持有到进程退出。
+void __tap_string_trim(String *out, const String *value, int32_t mode) {
+    const char *data = value->data;
+    size_t start = 0;
+    size_t end = (size_t)value->length;
+    if (mode == 0 || mode == 1) {
+        while (start < end && is_ascii_space((unsigned char)data[start])) start++;
+    }
+    if (mode == 0 || mode == 2) {
+        while (end > start && is_ascii_space((unsigned char)data[end - 1])) end--;
+    }
+    *out = tap_allocate_string_copy(data + start, end - start);
+}
+
+// 从 offset 开始查找 needle 第一次出现的位置；找不到返回 -1，needle 为空串时返回 offset。
+static int64_t string_find_from(
+    const String *value, const String *needle, size_t offset) {
+    size_t length = (size_t)value->length;
+    size_t needle_length = (size_t)needle->length;
+    if (needle_length == 0) return offset <= length ? (int64_t)offset : -1;
+    if (offset > length || needle_length > length - offset) return -1;
+    for (size_t i = offset; i + needle_length <= length; i++) {
+        if (memcmp(value->data + i, needle->data, needle_length) == 0) return (int64_t)i;
+    }
+    return -1;
+}
+
+// 返回 needle 第一次出现的**字节**偏移；找不到返回 -1。按字节匹配，不要求落在码点边界上。
+int64_t __tap_string_find(const String *value, const String *needle) {
+    return string_find_from(value, needle, 0);
+}
+
+// 返回 needle 最后一次出现的字节偏移；找不到返回 -1。空串按 Rust 的口径返回 length。
+int64_t __tap_string_rfind(const String *value, const String *needle) {
+    size_t length = (size_t)value->length;
+    size_t needle_length = (size_t)needle->length;
+    if (needle_length == 0) return (int64_t)length;
+    if (needle_length > length) return -1;
+    for (size_t i = length - needle_length + 1; i > 0; i--) {
+        size_t position = i - 1;
+        if (memcmp(value->data + position, needle->data, needle_length) == 0) {
+            return (int64_t)position;
+        }
+    }
+    return -1;
+}
+
+// 把字符串重复 count 次；count <= 0 时返回空串。结果由 Runtime 持有到进程退出。
+void __tap_string_repeat(String *out, const String *value, int64_t count) {
+    if (count <= 0 || value->length == 0) {
+        *out = empty_string();
+        return;
+    }
+    size_t unit = (size_t)value->length;
+    if ((uint64_t)count > SIZE_MAX / unit) {
+        fprintf(stderr, "repeated string is too long\n");
+        exit(1);
+    }
+    size_t length = unit * (size_t)count;
+    char *result = allocate_owned_string(length);
+    for (size_t index = 0; index < (size_t)count; index++) {
+        memcpy(result + index * unit, value->data, unit);
+    }
+    result[length] = '\0';
+    *out = string_view(result, length);
+}
+
+// 按**字符**反转：多字节字符整体搬到新位置，不会把 UTF-8 序列拆散。
+// 原文里的非法字节各占一个字符，按字节原样倒序复制。
+void __tap_string_reverse(String *out, const String *value) {
+    const unsigned char *bytes = (const unsigned char *)value->data;
+    size_t length = (size_t)value->length;
+    if (length == 0) {
+        *out = empty_string();
+        return;
+    }
+    char *result = allocate_owned_string(length);
+
+    // 正向走一遍记下每个字符的起始偏移，再倒序复制 —— 比在 UTF-8 里反向解码安全得多。
+    size_t *starts = malloc(sizeof(size_t) * (length + 1));
+    if (!starts) {
+        fprintf(stderr, "failed to allocate runtime string\n");
+        exit(1);
+    }
+    size_t count = 0;
+    size_t offset = 0;
+    while (offset < length) {
+        starts[count++] = offset;
+        uint32_t codepoint = 0;
+        size_t sequence_length = 1;
+        utf8_decode(bytes, length, offset, &codepoint, &sequence_length);
+        offset += sequence_length;
+    }
+    starts[count] = length;
+
+    size_t written = 0;
+    for (size_t index = count; index > 0; index--) {
+        size_t from = starts[index - 1];
+        size_t to = starts[index];
+        memcpy(result + written, bytes + from, to - from);
+        written += to - from;
+    }
+    free(starts);
+    result[length] = '\0';
+    *out = string_view(result, length);
+}
+
+// ASCII 大小写转换；upper 非 0 转大写，否则转小写。
+// 非 ASCII 字节原样保留 —— 完整的 Unicode 大小写映射需要逐码点的大小写表，标准库后续再补。
+static void string_ascii_case(String *out, const String *value, int upper) {
+    size_t length = (size_t)value->length;
+    char *result = allocate_owned_string(length);
+    for (size_t index = 0; index < length; index++) {
+        unsigned char byte = (unsigned char)value->data[index];
+        if (upper && byte >= 'a' && byte <= 'z') {
+            result[index] = (char)(byte - 'a' + 'A');
+        } else if (!upper && byte >= 'A' && byte <= 'Z') {
+            result[index] = (char)(byte - 'A' + 'a');
+        } else {
+            result[index] = (char)byte;
+        }
+    }
+    result[length] = '\0';
+    *out = string_view(result, length);
+}
+
+void __tap_string_to_upper_ascii(String *out, const String *value) {
+    string_ascii_case(out, value, 1);
+}
+
+void __tap_string_to_lower_ascii(String *out, const String *value) {
+    string_ascii_case(out, value, 0);
 }
 
 // 把有符号整数格式化为 Runtime 管理的十进制字符串。

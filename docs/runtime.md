@@ -76,8 +76,20 @@ void __tap_string_concat(String *out, const String *left, const String *right);
 | `__tap_string_concat(left, right): String` | 按字节拼接两个字符串；结果由 Runtime 跟踪 |
 | `__tap_string_copy_bytes(value, destination, length): i32` | 把字符串字节批量复制到已有缓冲区 |
 | `__tap_bytes_to_string(data, length): String` | 按给定长度复制字节并补尾部 NUL；允许内部 NUL |
+| `__tap_string_char_count(value): u64` | 统计 UTF-8 码点数；非法字节各算一个字符 |
+| `__tap_string_is_valid_utf8(value): i32` | 严格校验 UTF-8，拒绝过长编码、代理区和越界码点 |
+| `__tap_string_char_at(value, index): u32` | 按码点下标取字符；非法字节返回 `U+FFFD`，越界时终止程序 |
+| `__tap_string_char_slice(out, value, start, end): void` | 按码点下标复制区间；越界时终止程序 |
+| `__tap_string_contains/starts_with/ends_with(value, needle): i32` | 按字节判断子串关系 |
+| `__tap_string_find/rfind(value, needle): i64` | 子串首次 / 末次出现的字节偏移，找不到返回 `-1` |
+| `__tap_string_trim(out, value, mode): void` | 去掉 ASCII 空白：`0` 两侧、`1` 开头、`2` 结尾 |
+| `__tap_string_replace(out, value, from, to): void` | 把所有 `from` 替换为 `to`；`from` 为空串时返回副本 |
+| `__tap_string_repeat(out, value, count): void` | 重复 `count` 次；`count <= 0` 时返回空串 |
+| `__tap_string_reverse(out, value): void` | 按码点反转，不拆散多字节序列 |
+| `__tap_string_to_upper_ascii / to_lower_ascii(out, value): void` | ASCII 大小写转换，其他字节原样保留 |
 
-`slice` 和 `bytes_to_string` 结果由 Runtime 跟踪，进程退出时统一释放。
+`slice`、`bytes_to_string` 以及所有返回 `String` 的字符串入口，结果都由 Runtime 跟踪，
+进程退出时统一释放。
 普通程序不应直接调用这些符号。
 
 ## 数值格式化 ABI

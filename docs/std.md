@@ -198,7 +198,17 @@ fn main(): i32 {
 | `std.byte_vec` | `push/extend/get/set/clear` | 追加、读写和清空字节 |
 | `std.byte_vec` | `to_string(): String` | 复制有效字节为 Runtime 管理的字符串 |
 | `String` | `len()` | 返回 UTF-8 原始字节长度 |
+| `String` | `byte_at(index)` / `slice(start, end)` | 按字节读取和切片（`find` / `rfind` 也返回字节偏移） |
 | `String` | `char_count()` | 返回 UTF-8 字符（Unicode 码点）数量 |
+| `String` | `char_at(index)` / `char_slice(start, end)` | 按码点读取和切片，不会切出半个字符 |
+| `String` | `is_valid_utf8()` | 整个串是否为合法 UTF-8 |
+| `String` | `contains/starts_with/ends_with` | 子串判定，按字节匹配 |
+| `String` | `find(needle)` / `rfind(needle)` | 子串首次 / 末次出现的字节偏移，找不到为 `-1` |
+| `String` | `trim()` / `trim_start()` / `trim_end()` | 去掉 ASCII 空白 |
+| `String` | `replace(from, to)` / `repeat(count)` / `reverse()` | 替换、重复、按码点反转 |
+| `String` | `to_upper_ascii()` / `to_lower_ascii()` | ASCII 大小写转换，其他字节原样保留 |
+| `std.string` | `split(text, separator): Vec<String>` / `split_whitespace(text): Vec<String>` / `lines(text): Vec<String>` | 文本切分：保留空段的按分隔符切分、按空白切分、按行切分（支持 CRLF） |
+| `std.string` | `join(parts: &Vec<String>, separator: String): String` | 把若干段用分隔符拼回一个字符串 |
 | `std.string_builder` | `StringBuilder` | 基于 `ByteVec` 的可增量字符串构建器 |
 | `std.string_builder` | `append<T>/append_byte/clear(builder: &mut StringBuilder, ...)` | 追加字符串或可转换为字符串的值并复用容量 |
 | `std.string_builder` | `to_string(builder: &StringBuilder): String` / `len(builder: &StringBuilder): uint` | 获取与后续 Builder 修改无关的字符串快照、已写字节数 |
@@ -763,11 +773,23 @@ Runtime 的 C ABI 声明位于
 - `docs/std.md` 和必要时的 `docs/runtime.md`。
 - `tests/run-pass/stdlib/` 或对应失败测试。
 
+想新增的是 **`String` 上的内建方法**（`s.xxx()` 形式）时，路径不一样：
+
+1. 在 `src/string_methods.c` 的表里加一行（公开名、内部名、参数个数、返回类型）。
+2. 在 `runtime/src/runtime.c` 里实现 `__tap_string_*`，并在
+   `runtime/include/tap_runtime.h` 声明；String 出参走 `void f(String *out, ...)` 约定。
+3. 在 `src/codegen.c` 的 `generate_string_method` 里加对应的调用生成分支。
+4. 补 `tests/run-pass/types/` 和 `tests/compile-fail/types/` 用例。
+
+Parser 的降级和「忘了写括号」的诊断都从那张表取，不用再改 parser.c。
+
 ## Current Limits
 
 - 大部分标准库函数仍只覆盖 `i32` 相关能力；`std.parse` 使用 `i64` 和 `f64`。
-- `String` 已提供内建 `.len()`、`.byte_at()`、`.slice()`、内容比较和 `+` 拼接，动态构建可使用
-  `std.string_builder`，字符串与数值互转可使用 `std.parse`；尚无查找和 Unicode 码点级 API。
+- `String` 已提供内建的长度、字节/码点访问、切片、查找、`trim`、`repeat`、`reverse`、
+  UTF-8 校验、ASCII 大小写、内容比较和 `+` 拼接；切分与拼接在 `std.string`，动态构建用
+  `std.string_builder`，字符串与数值互转用 `std.parse`。仍缺 Unicode 空白识别、Unicode
+  大小写、规范化和 grapheme cluster 处理。
 - `std.parse` 只解析十进制，不识别十六进制、下划线分隔符或 `inf` / `nan`。
 - `format_f64` 通过 Runtime 调用 C 库的十进制转换（`__tap_format_f64`），是 `std.parse`
   里唯一不纯 tap 的函数：精确的十进制展开需要大整数算法。

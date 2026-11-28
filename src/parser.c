@@ -3,6 +3,7 @@
 #include "ast.h"
 #include "lexer.h"
 #include "helpers.h"
+#include "string_methods.h"
 
 // 辅助函数：打印token信息
 void print_token(Token *token) {
@@ -1747,24 +1748,10 @@ static ASTNode *parse_factor_inner(Parser *parser) {
             char *member_name = strdup(parser->current_token->lexeme);
             consume(parser, TOKEN_IDENTIFIER);
 
-            const char *internal_name = NULL;
-            if (strcmp(member_name, "len") == 0) {
-                internal_name = "__tap_builtin_string_len";
-            } else if (strcmp(member_name, "char_count") == 0) {
-                internal_name = "__tap_builtin_string_char_count";
-            } else if (strcmp(member_name, "byte_at") == 0) {
-                internal_name = "__tap_builtin_string_byte_at";
-            } else if (strcmp(member_name, "slice") == 0) {
-                internal_name = "__tap_builtin_string_slice";
-            } else if (strcmp(member_name, "contains") == 0) {
-                internal_name = "__tap_builtin_string_contains";
-            } else if (strcmp(member_name, "starts_with") == 0) {
-                internal_name = "__tap_builtin_string_starts_with";
-            } else if (strcmp(member_name, "ends_with") == 0) {
-                internal_name = "__tap_builtin_string_ends_with";
-            } else if (strcmp(member_name, "replace") == 0) {
-                internal_name = "__tap_builtin_string_replace";
-            }
+            // 字符串字面量 / 通用表达式上的内建方法：名字表在 string_methods.c，
+            // 只有跟着 `(` 才按内建方法解析，否则仍然是字段访问。
+            const StringMethodSpec *method = string_method_find(member_name);
+            const char *internal_name = method ? method->internal : NULL;
 
             if (internal_name && parser->current_token->type == TOKEN_LPAREN) {
                 consume(parser, TOKEN_LPAREN);

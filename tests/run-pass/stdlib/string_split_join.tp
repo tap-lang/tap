@@ -1,0 +1,60 @@
+// std.string：split / split_whitespace / lines / join。
+import std.string as text;
+import std.vec as vec;
+import std.vec.Vec;
+
+fn main(): i32 {
+    let parts: Vec<String> = text.split("a,bb,,c", ",");
+    print("%llu\n", parts.len());
+    let index: uint = 0;
+    while (index < parts.len()) {
+        print("[%s]\n", parts.get(index));
+        index++;
+    }
+    print("[%s]\n", text.join(&parts, "-"));
+
+    // 空分隔符不做逐字节切分：返回只含原串的单个元素。
+    let whole: Vec<String> = text.split("abc", "");
+    print("%llu [%s]\n", whole.len(), whole.get(0));
+
+    // 相邻分隔符之间是空段，前后的分隔符也各产生一个空段。
+    let edges: Vec<String> = text.split(",a,b,", ",");
+    print("%llu [%s][%s][%s][%s]\n",
+          edges.len(), edges.get(0), edges.get(1), edges.get(2), edges.get(3));
+
+    let words: Vec<String> = text.split_whitespace("  tap \t lang\n");
+    print("%llu [%s][%s]\n", words.len(), words.get(0), words.get(1));
+
+    let lines: Vec<String> = text.lines("one\r\ntwo\n\nthree");
+    print("%llu\n", lines.len());
+    print("[%s][%s][%s][%s]\n",
+          lines.get(0), lines.get(1), lines.get(2), lines.get(3));
+
+    // 末尾换行不产生额外空行；空文本没有任何行。
+    let trailing: Vec<String> = text.lines("a\n");
+    let none: Vec<String> = text.lines("");
+    print("%llu %llu\n", trailing.len(), none.len());
+
+    let empty: Vec<String> = vec.new();
+    print("[%s]\n", text.join(&empty, ","));
+    return 0;
+}
+
+/** -- test
+- .stdout
+4
+[a]
+[bb]
+[]
+[c]
+[a-bb--c]
+1 [abc]
+4 [][a][b][]
+2 [tap][lang]
+4
+[one][two][][three]
+1 0
+[]
+- .exit
+0
+-- */

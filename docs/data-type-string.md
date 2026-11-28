@@ -150,7 +150,121 @@ let part: String = value.slice(1, 4); // "ell"
 
 `start` 和 `end` 都是 UTF-8 字节偏移，必须满足 `0 <= start <= end <= value.len()`。
 边界非法时程序会输出错误并以状态 `1` 终止。为了保持有效 UTF-8，调用者应确保
-两个偏移都位于字符边界。切片结果由 Runtime 管理，在进程退出时统一释放。
+两个偏移都位于字符边界（或改用按码点工作的 `char_slice`）。切片结果由 Runtime 管理，
+在进程退出时统一释放。
+
+`String` **没有** `[]` 下标语法，`text[0]` 会报编译错误并提示改用
+`text.byte_at(0)`（字节）或 `text.char_at(0)`（码点）。
+
+## 码点访问
+
+`char_count()`、`char_at(index)` 和 `char_slice(start, end)` 按 **Unicode 码点**工作，
+和按字节工作的 `len()`、`byte_at()`、`slice()` 互为补充：
+
+```text
+let text: String = "你好🙂abc";
+print(text.char_count());       // 6
+print(text.char_at(1));         // 22909（U+597D「好」）
+print(text.char_slice(1, 3));   // "好🙂"
+```
+
+`char_at` 返回 `char`（32 位无符号码点），可以显式转成整数或 `String`：
+
+```text
+print(text.char_at(0) as u32);      // 20320
+print(text.char_at(0) as String);   // "你"
+assert(text.char_at(1) == '好');
+```
+
+下标从 0 开始按码点计数。负数或大于等于 `char_count()` 的下标会输出越界错误并以状态
+`1` 终止程序；`char_slice` 的边界规则和 `slice` 相同（`0 <= start <= end <= char_count()`），
+区别只在单位是码点。两个方法的边界都落在完整字符上，所以不会切出半个 UTF-8 序列。
+
+`len()` 仍然返回字节长度，`slice()` 仍然是字节切片 —— 这两者的语义没有变。
+
+## UTF-8 合法性
+
+`is_valid_utf8()` 按 Unicode 标准检查整个字符串：
+
+```text
+assert("你好".is_valid_utf8());
+assert(!("a\xFFb".is_valid_utf8()));
+```
+
+校验拒绝过长编码（`E0 80..9F`、`F0 80..8F`）、UTF-16 代理区（`ED A0..BF`）、超出
+U+10FFFF 的码点（`F4 90..BF`）以及截断的序列和孤立续字节。字符串字面量支持 `\xNN`
+字节转义，所以非法 UTF-8 是能构造出来的；从文件、网络读入的文本也应当先过一遍校验。
+
+码点视角的方法对非法字节有固定口径：每个非法字节各算一个字符，`char_count()` 计入 1，
+`char_at()` 把它读成 U+FFFD（65533）。这样未经校验的输入也不会让这些方法越界或死循环。
+
+## 查找子串
+
+`find(needle)` 和 `rfind(needle)` 返回**字节**偏移，找不到返回 `-1`：
+
+```text
+let text: String = "abcabc";
+print(text.find("bc"));   // 1
+print(text.rfind("bc"));  // 4
+print(text.find("z"));    // -1
+```
+
+空 `needle` 的约定和 Rust 一致：`find("")` 返回 `0`，`rfind("")` 返回 `len()`。匹配按
+字节进行，不要求落在码点边界上；只判断有没有出现时用 `contains()`。
+
+## 去除空白
+
+`trim()`、`trim_start()`、`trim_end()` 去掉 ASCII 空白（space、`\t`、`\n`、`\r`、
+`\v`、`\f`），返回新字符串：
+
+```text
+assert("  hi  ".trim() == "hi");
+assert("  hi  ".trim_start() == "hi  ");
+assert("  hi  ".trim_end() == "  hi");
+```
+
+全角空格 U+3000、不换行空格 U+00A0 等 Unicode 空白**不**在范围内：语言目前只承诺
+可预测的字节语义，Unicode 空白分类需要码点表，留给后续的标准库。
+
+## 重复与反转
+
+```text
+assert("ab".repeat(3) == "ababab");
+assert("ab".repeat(0) == "");
+assert("你好abc🙂".reverse() == "🙂cba好你");
+```
+
+`repeat` 的次数是整数，`<= 0` 时返回空串。`reverse` 按**码点**反转，不会拆散多字节
+序列；组合字符（combining mark）不保持字形簇顺序。
+
+## ASCII 大小写转换
+
+```text
+assert("Tap 2".to_upper_ascii() == "TAP 2");
+assert("Tap 2".to_lower_ascii() == "tap 2");
+```
+
+只转换 `A-Z` / `a-z`，其他字节原样保留。名字带 `_ascii` 后缀是刻意的：完整的 Unicode
+大小写映射（土耳其语 i、希腊语终结 sigma 这类特例）需要逐码点的大小写表，当前还没有。
+
+## 切分与拼接
+
+需要返回集合的操作在 `std.string` 里，不在内建方法中：
+
+```text
+import std.string as text;
+import std.vec.Vec;
+
+let parts: Vec<String> = text.split("a,bb,c", ",");
+print(parts.len());               // 3
+print(text.join(&parts, "-"));    // "a-bb-c"
+
+let words: Vec<String> = text.split_whitespace("  a \t b ");
+let lines: Vec<String> = text.lines("a\r\nb\n");
+```
+
+`split` 保留空段，`split_whitespace` 丢弃空段，`lines` 同时支持 LF / CRLF 且不把末尾
+换行算成额外空行。详见[标准库文档](std.md)。
 
 ## 内容比较
 
@@ -203,9 +317,12 @@ assert(result == 0, "result must be zero");
 
 ## 与标准库的关系
 
-`String` 是内建语言类型，无需导入模块即可使用。`.len()`、`.byte_at()` 和 `.slice()`
-都是内建方法，不属于标准库函数。字符串 `+` 同样是语言内建运算，不需要导入标准库；
-当前标准库尚未提供字符串查找 API，数值转换由 `std.parse` 提供。标准库的现状见
+`String` 是内建语言类型，无需导入模块即可使用。`len`、`byte_at`、`slice`、`char_at`、
+`char_slice`、`trim`、`find`、`repeat`、`is_valid_utf8` 等都是内建方法，不属于标准库
+函数；方法清单见 `src/string_methods.c`。字符串 `+` 同样是语言内建运算。
+
+需要返回集合的操作（`split`、`lines`、`join`、`split_whitespace`）在 `std.string`；
+数值转换由 `std.parse` 提供，增量拼接用 `std.string_builder`。标准库的现状见
 [标准库文档](std.md#current-limits)。
 
 ## 字符串拼接
@@ -307,10 +424,12 @@ let length: uint = strlen(text);
 当前语言和标准库尚未提供以下字符串能力：
 
 - 字符串插值；逐步构建字符串可使用 `std.string_builder`。
-- 码点下标和码点切片（字符数量可用 `.char_count()`）。
-- 可变字符串及字符替换。
+- Unicode 空白识别和码点分类（`trim` 只认 ASCII 空白）。
+- Unicode 大小写映射（只有 `to_upper_ascii` / `to_lower_ascii`）。
+- 用户感知字符（grapheme cluster）级别的下标和反转。
+- 可变字符串；替换需要 `ByteVec` 或 `StringBuilder`。
 - 显式释放单个动态字符串的 API。
-- 字符与 Unicode 码点级别的处理 API。
+- 可恢复的越界处理：`byte_at` / `slice` / `char_at` / `char_slice` 越界都会终止进程。
 
 ## 测试
 
@@ -330,6 +449,12 @@ let length: uint = strlen(text);
   全局 `c_string` 常量以及两种类型的大小。
 - [`tests/run-pass/stdlib/string_embedded_nul.tp`](../tests/run-pass/stdlib/string_embedded_nul.tp)：
   内嵌 NUL 的长度、字节访问、切片和拼接。
+- [`tests/run-pass/types/string_text_ops.tp`](../tests/run-pass/types/string_text_ops.tp)：
+  `trim` 系、`find` / `rfind`、`repeat`、ASCII 大小写和按字符反转。
+- [`tests/run-pass/types/string_utf8.tp`](../tests/run-pass/types/string_utf8.tp)：
+  `is_valid_utf8`、`char_at` / `char_slice`、非法字节、过长编码、代理区和截断序列。
+- [`tests/run-pass/stdlib/string_split_join.tp`](../tests/run-pass/stdlib/string_split_join.tp)：
+  `std.string` 的 `split` / `split_whitespace` / `lines` / `join`。
 
 可以只运行这些测试：
 

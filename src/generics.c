@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "helpers.h"
+#include "string_methods.h"
 #include "types.h"
 
 typedef struct TypeBinding {
@@ -1755,13 +1756,6 @@ static VarTypeNode *infer_array_literal_type(
     return create_array_type(element_type, length);
 }
 
-static const char *method_call_name(const FunctionCallNode *call,
-                                    const char *call_name);
-static int call_method_named(const FunctionCallNode *call, const char *name) {
-    const char *label = method_call_name(call, call->name);
-    return label && strcmp(label, name) == 0;
-}
-
 static VarTypeNode *process_call(GenericContext *context,
                                  FunctionCallNode *call,
                                  const VarTypeNode *expected) {
@@ -1790,22 +1784,13 @@ static VarTypeNode *process_call(GenericContext *context,
         free_ast((ASTNode *)ignored);
     }
     if (function && function->return_type) return tap_type_clone(function->return_type);
-    if (strcmp(call->name, "__tap_builtin_string_len") == 0 ||
-        call_method_named(call, "len")) {
-        return create_var_type(LITERAL_UINT);
+    // 内建字符串方法的返回类型来自 string_methods.c 的同一张表：内部名（`"abc".trim()`
+    // 由 Parser 降级的形态）和显式接收者（`s.trim()`）两种写法都要认。
+    const StringMethodSpec *string_method = string_method_find_internal(call->name);
+    if (!string_method && call->receiver) {
+        string_method = string_method_find(call->name);
     }
-    if (strcmp(call->name, "__tap_builtin_string_char_count") == 0 ||
-        call_method_named(call, "char_count")) {
-        return create_var_type(LITERAL_UINT);
-    }
-    if (strcmp(call->name, "__tap_builtin_string_byte_at") == 0 ||
-        call_method_named(call, "byte_at")) {
-        return create_var_type(LITERAL_U8);
-    }
-    if (strcmp(call->name, "__tap_builtin_string_slice") == 0 ||
-        call_method_named(call, "slice")) {
-        return create_var_type(LITERAL_STRING);
-    }
+    if (string_method) return create_var_type(string_method->return_type);
     return expected ? tap_type_clone(expected) : create_var_type(LITERAL_I32);
 }
 

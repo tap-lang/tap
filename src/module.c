@@ -1,5 +1,6 @@
 #include "module.h"
 #include "helpers.h"
+#include "string_methods.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -2007,20 +2008,14 @@ static int rewrite_statement_list(
 // 整串点名字，按常规的「模块.函数」解析会报「module 'mods.conf' has no function
 // 'NAME.len'」，而它其实是「常量 NAME 上调 len()」。
 static int is_string_builtin_method(const char *name) {
-    return strcmp(name, "len") == 0 || strcmp(name, "byte_at") == 0 ||
-           strcmp(name, "slice") == 0 || strcmp(name, "char_count") == 0;
+    return string_method_find(name) != NULL;
 }
 
 static int rewrite_call(
     ProgramNode *program, FunctionCallNode *call,
     LoadedModule *current_module, ImportBinding *bindings) {
     // 内建字符串方法不是模块函数，不参与模块导出名称重写。
-    if (strcmp(call->name, "__tap_builtin_string_len") == 0 ||
-        strcmp(call->name, "__tap_builtin_string_char_count") == 0 ||
-        strcmp(call->name, "__tap_builtin_string_byte_at") == 0 ||
-        strcmp(call->name, "__tap_builtin_string_slice") == 0) {
-        return 0;
-    }
+    if (string_method_find_internal(call->name)) return 0;
 
     // 枚举成员构造 `E.B(...)`：E 是本模块私有枚举时前缀要跟着改名。改完就是
     // 模块内部符号，不需要再走别名解析。

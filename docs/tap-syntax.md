@@ -468,19 +468,32 @@ let r = apply(&double, 5);   // 10
 
 ```tap
 let s = "hello";
-s.len()            // 字节长度，uint
-s.char_count()     // Unicode 码点数
-s.byte_at(0)       // 取单字节，u8
-s.slice(1, 3)      // 子串（按字节下标，左闭右开）
-s.contains("ell")  // bool
+s.len()               // 字节长度，uint
+s.char_count()        // Unicode 码点数
+s.byte_at(0)          // 取单字节，u8
+s.slice(1, 3)         // 子串（按字节下标，左闭右开）
+s.char_at(0)          // 码点，char
+s.char_slice(1, 3)    // 按码点下标取子串
+s.is_valid_utf8()     // 整个串是否合法 UTF-8
+s.contains("ell")     // bool
 s.starts_with("he")
 s.ends_with("lo")
+s.find("l")           // 字节偏移，找不到为 -1
+s.rfind("l")
 s.replace("l", "L")
-"a" + "b"          // 拼接，结果是新 String
-"s" == "t"         // 按内容比较
+s.trim()              // 去掉两端 ASCII 空白，另有 trim_start / trim_end
+s.repeat(2)           // "hellohello"
+s.reverse()           // 按码点反转
+s.to_upper_ascii()    // 只转换 A-Z / a-z
+s.to_lower_ascii()
+"a" + "b"             // 拼接，结果是新 String
+"s" == "t"            // 按内容比较
 ```
 
-这些是编译器内建方法（不是 std 里的函数），只对 `String` 生效。
+这些是编译器内建方法（不是 std 里的函数），只对 `String` 生效；清单和参数个数在
+`src/string_methods.c`。`len` / `byte_at` / `slice` / `find` 都是**字节**语义，
+`char_count` / `char_at` / `char_slice` / `reverse` 是**码点**语义。
+切分与拼接这类返回集合的操作在 `std.string`（`split` / `split_whitespace` / `lines` / `join`）。
 
 ## 7. 模块与可见性
 

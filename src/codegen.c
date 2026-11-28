@@ -1,5 +1,6 @@
 #include "codegen.h"
 #include "format.h"
+#include "string_methods.h"
 #include "helpers.h"
 #include "types.h"
 
@@ -722,82 +723,20 @@ static VarDeclNode *find_global_constant(CodeGenContext *context, const char *na
     return NULL;
 }
 
-typedef enum {
-    STRING_METHOD_NONE,
-    STRING_METHOD_LEN,
-    STRING_METHOD_CHAR_COUNT,
-    STRING_METHOD_BYTE_AT,
-    STRING_METHOD_SLICE,
-    STRING_METHOD_CONTAINS,
-    STRING_METHOD_STARTS_WITH,
-    STRING_METHOD_ENDS_WITH,
-    STRING_METHOD_REPLACE
-} StringMethodKind;
-
-static const char *string_method_name(StringMethodKind method) {
-    switch (method) {
-        case STRING_METHOD_LEN: return "len";
-        case STRING_METHOD_CHAR_COUNT: return "char_count";
-        case STRING_METHOD_BYTE_AT: return "byte_at";
-        case STRING_METHOD_SLICE: return "slice";
-        case STRING_METHOD_CONTAINS: return "contains";
-        case STRING_METHOD_STARTS_WITH: return "starts_with";
-        case STRING_METHOD_ENDS_WITH: return "ends_with";
-        case STRING_METHOD_REPLACE: return "replace";
-        default: return "";
-    }
-}
-
 // 非标识符接收者由 Parser 降低为保留的内部调用名称。
 static StringMethodKind internal_string_method(const FunctionCallNode *call) {
-    if (strcmp(call->name, "__tap_builtin_string_len") == 0) {
-        return STRING_METHOD_LEN;
-    }
-    if (strcmp(call->name, "__tap_builtin_string_char_count") == 0) {
-        return STRING_METHOD_CHAR_COUNT;
-    }
-    if (strcmp(call->name, "__tap_builtin_string_byte_at") == 0) {
-        return STRING_METHOD_BYTE_AT;
-    }
-    if (strcmp(call->name, "__tap_builtin_string_slice") == 0) {
-        return STRING_METHOD_SLICE;
-    }
-    if (strcmp(call->name, "__tap_builtin_string_contains") == 0) {
-        return STRING_METHOD_CONTAINS;
-    }
-    if (strcmp(call->name, "__tap_builtin_string_starts_with") == 0) {
-        return STRING_METHOD_STARTS_WITH;
-    }
-    if (strcmp(call->name, "__tap_builtin_string_ends_with") == 0) {
-        return STRING_METHOD_ENDS_WITH;
-    }
-    if (strcmp(call->name, "__tap_builtin_string_replace") == 0) {
-        return STRING_METHOD_REPLACE;
-    }
-    return STRING_METHOD_NONE;
+    const StringMethodSpec *spec = string_method_find_internal(call->name);
+    return spec ? spec->kind : STRING_METHOD_NONE;
 }
 
-// 标识符接收者沿用限定调用表示，同时返回点号前的变量名范围。
+// 标识符接收者沿用限定调用表示：接收者是独立节点，`call->name` 就是方法名。
 //
 // 接收者本身可以带点：`conf.NAME.len()` 里 `conf.NAME` 是限定常量名，模块私有的还会
-// 变成 `__tap_module_0.NAME`。所以按**最后一个**点切分，不能假设只有一个点。
+// 变成 `__tap_module_0.NAME`。方法名是 parser 单独解析出来的，不受这层影响。
 static StringMethodKind named_string_method(const FunctionCallNode *call) {
-    // 方法名就是 `call->name`：接收者是独立节点，名字里不再带接收者。
-    const char *method_name = call->name;
     if (!call->receiver) return STRING_METHOD_NONE;
-
-    StringMethodKind method = STRING_METHOD_NONE;
-    if (strcmp(method_name, "len") == 0) method = STRING_METHOD_LEN;
-    else if (strcmp(method_name, "char_count") == 0) method = STRING_METHOD_CHAR_COUNT;
-    else if (strcmp(method_name, "byte_at") == 0) method = STRING_METHOD_BYTE_AT;
-    else if (strcmp(method_name, "slice") == 0) method = STRING_METHOD_SLICE;
-    else if (strcmp(method_name, "contains") == 0) method = STRING_METHOD_CONTAINS;
-    else if (strcmp(method_name, "starts_with") == 0) method = STRING_METHOD_STARTS_WITH;
-    else if (strcmp(method_name, "ends_with") == 0) method = STRING_METHOD_ENDS_WITH;
-    else if (strcmp(method_name, "replace") == 0) method = STRING_METHOD_REPLACE;
-    if (method == STRING_METHOD_NONE) return method;
-
-    return method;
+    const StringMethodSpec *spec = string_method_find(call->name);
+    return spec ? spec->kind : STRING_METHOD_NONE;
 }
 
 // 返回函数的标量返回类型；未声明返回类型即**无返回值**（LITERAL_VOID）。
@@ -1341,6 +1280,15 @@ static int expression_assignable_to(CodeGenContext *context, ASTNode *expression
                                    expression_type(context, expression));
 }
 
+// String 没有 `[]` 下标语法。`s[0]` 以前只报「不是数组或指针」，答非所问；
+// 这里直接给出两个替代写法（按字节 / 按码点），用户不用查文档。
+static TAP_NORETURN void report_string_indexing(const ASTNode *node, const char *name) {
+    report_error(node,
+                 "String has no `[]` indexing: use '%s.byte_at(i)' for a byte or "
+                 "'%s.char_at(i)' for a character", // 中文：String 没有下标语法
+                 name, name);
+}
+
 // 解析标识符或连续下标表达式最终指向的数组/指针元素类型。
 static const VarTypeNode *indexed_value_type(CodeGenContext *context, ASTNode *expression) {
     if (expression && expression->type == NODE_IDENTIFIER) {
@@ -1355,6 +1303,9 @@ static const VarTypeNode *indexed_value_type(CodeGenContext *context, ASTNode *e
             return symbol->declared_type->element_type;
         }
         if (!symbol->array_type) {
+            if (symbol->type == LITERAL_STRING) {
+                report_string_indexing((const ASTNode *)expression, name);
+            }
             report_error((const ASTNode *)expression, "variable '%s' is not an array or pointer", name); // 中文：变量不是数组或指针
         }
         return symbol->array_type;
@@ -1397,6 +1348,9 @@ static const VarTypeNode *indexed_value_type(CodeGenContext *context, ASTNode *e
         // `Symbol`，`get<T>()` 的 `return` 就报 type mismatch —— 和当初 IDENTIFIER
         // 分支栽的是同一个坑，只是换了个入口。
         if (field_type->is_pointer || field_type->is_array) return field_type;
+        if (field_type->type == LITERAL_STRING) {
+            report_string_indexing((const ASTNode *)expression, "value");
+        }
         report_error((const ASTNode *)expression, "field is not an array or pointer"); // 中文：字段不是数组或指针
         return field_type;
     }
@@ -1614,17 +1568,10 @@ static VarTypeNode *expression_full_type(CodeGenContext *context, ASTNode *expre
     return type;
 }
 
-// 字符串内建方法的公开名字。清单要和 parser.c 后缀链里那串 strcmp 保持一致 ——
+// 字符串内建方法的公开名字。清单和 string_methods.c 是同一份表 ——
 // 这里只用来把「忘了写括号」的字段访问翻译成人话，不参与语义。
 static int is_string_method_name(const char *name) {
-    static const char *const names[] = {
-        "len", "char_count", "byte_at", "slice",
-        "contains", "starts_with", "ends_with", "replace",
-    };
-    for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
-        if (strcmp(name, names[index]) == 0) return 1;
-    }
-    return 0;
+    return string_method_find(name) != NULL;
 }
 
 // 字段访问失败的诊断。调用点约定：只有在**确定**这次访问拿不到类型时才调。
@@ -1679,6 +1626,32 @@ static VarTypeNode *infer_expression_var_type(
     return copy_high_level_type(expression_full_type(context, expression));
 }
 
+// `s[i]` 里 s 是 String 时提前给出带位置的诊断：这种写法没有下标语法，
+// 必须在推断元素类型之前拦下来，否则报出来的是「不是数组或指针」而且拿不到位置。
+static void reject_string_index_target(
+    CodeGenContext *context, const ASTNode *blame, ASTNode *target) {
+    if (!target) return;
+    if (target->type == NODE_IDENTIFIER) {
+        const char *name = ((IdentifierNode *)target)->name;
+        Symbol *symbol = find_symbol(context, name);
+        // `String` 数组 / 指针的 symbol->type 也是 LITERAL_STRING（元素类型），
+        // 必须把容器形态排除掉，否则 `values[1]`（[String; 2]）会被误判。
+        if (symbol && symbol->type == LITERAL_STRING && !symbol->array_type &&
+            !(symbol->declared_type && (symbol->declared_type->is_pointer ||
+                                        symbol->declared_type->is_array ||
+                                        symbol->declared_type->is_reference))) {
+            report_string_indexing(blame, name);
+        }
+        return;
+    }
+    // 字段链、下标、调用结果这类接收者给不出名字，用完整类型判断，提示里统一叫 value。
+    VarTypeNode *type = expression_full_type(context, target);
+    int is_string = type && type->type == LITERAL_STRING &&
+                    !type->is_array && !type->is_pointer && !type->is_reference;
+    free_ast((ASTNode *)type);
+    if (is_string) report_string_indexing(blame, "value");
+}
+
 // 推断表达式在当前上下文中的标量类型。
 static enum LiteralType expression_type(CodeGenContext *context, ASTNode *expression) {
     if (!expression) return default_integer_type();
@@ -1719,6 +1692,8 @@ static enum LiteralType expression_type(CodeGenContext *context, ASTNode *expres
             return symbol ? symbol->type : default_integer_type();
         }
         case NODE_INDEX_EXPRESSION: {
+            reject_string_index_target(
+                context, expression, ((IndexExpressionNode *)expression)->array);
             const VarTypeNode *type = indexed_value_type(context, expression);
             if (type->is_array) {
                 report_error((const ASTNode *)expression, "multidimensional arrays must be indexed to a scalar element"); // 中文：多维数组必须索引到标量元素
@@ -1760,15 +1735,8 @@ static enum LiteralType expression_type(CodeGenContext *context, ASTNode *expres
             if (method == STRING_METHOD_NONE) {
                 method = named_string_method(call);
             }
-            if (!function) {
-                if (method == STRING_METHOD_LEN) return LITERAL_UINT;
-                if (method == STRING_METHOD_CHAR_COUNT) return LITERAL_UINT;
-                if (method == STRING_METHOD_BYTE_AT) return LITERAL_U8;
-                if (method == STRING_METHOD_SLICE) return LITERAL_STRING;
-                if (method == STRING_METHOD_CONTAINS) return LITERAL_BOOL;
-                if (method == STRING_METHOD_STARTS_WITH) return LITERAL_BOOL;
-                if (method == STRING_METHOD_ENDS_WITH) return LITERAL_BOOL;
-                if (method == STRING_METHOD_REPLACE) return LITERAL_STRING;
+            if (!function && method != STRING_METHOD_NONE) {
+                return string_method_return_type(method);
             }
             return function_return_type(function);
         }
@@ -2195,6 +2163,9 @@ static LLVMValueRef generate_index_address(
     const VarTypeNode *array_type = NULL;
     int is_pointer_index = 0;
 
+    reject_string_index_target(
+        context, (const ASTNode *)index_expression, index_expression->array);
+
     // 第一层下标从数组存储或指针值开始；后续下标从子数组地址继续。
     if (index_expression->array &&
         index_expression->array->type == NODE_IDENTIFIER) {
@@ -2229,6 +2200,9 @@ static LLVMValueRef generate_index_address(
             array_address = symbol->value;
             array_type = symbol->array_type;
         } else {
+            if (symbol->type == LITERAL_STRING) {
+                report_string_indexing((const ASTNode *)index_expression, name);
+            }
             report_error((const ASTNode *)index_expression, "variable '%s' is not an array or pointer", name); // 中文：变量不是数组或指针
         }
     } else if (index_expression->array &&
@@ -2241,6 +2215,9 @@ static LLVMValueRef generate_index_address(
                 array_address, "loaded_nested_pointer");
             is_pointer_index = 1;
         } else if (!array_type->is_array) {
+            if (array_type->type == LITERAL_STRING) {
+                report_string_indexing((const ASTNode *)index_expression, "value");
+            }
             report_error((const ASTNode *)index_expression, "index target is not an array or pointer"); // 中文：索引目标不是数组或指针
         }
     } else if (index_expression->array &&
@@ -2276,6 +2253,9 @@ static LLVMValueRef generate_index_address(
                 is_pointer_index = 1;
             }
         } else if (array_type && !array_type->is_array) {
+            if (array_type->type == LITERAL_STRING) {
+                report_string_indexing((const ASTNode *)index_expression, "value");
+            }
             report_error((const ASTNode *)index_expression,
                          "index target is not an array or pointer"); // 中文：索引目标不是数组或指针
         }
@@ -3193,15 +3173,7 @@ static LLVMValueRef generate_string_string_argument(
 // 生成内建字符串方法。
 static LLVMValueRef generate_string_method(
     CodeGenContext *context, FunctionCallNode *call, StringMethodKind method) {
-    unsigned expected_count = method == STRING_METHOD_LEN
-        ? 0
-        : method == STRING_METHOD_CHAR_COUNT ? 0
-        : method == STRING_METHOD_BYTE_AT ? 1
-        : method == STRING_METHOD_SLICE ? 2
-        : method == STRING_METHOD_CONTAINS ? 1
-        : method == STRING_METHOD_STARTS_WITH ? 1
-        : method == STRING_METHOD_ENDS_WITH ? 1
-        : method == STRING_METHOD_REPLACE ? 2 : 2;
+    unsigned expected_count = string_method_argument_count(method);
     ASTNode *arguments = NULL;
     LLVMValueRef receiver = generate_string_receiver(
         context, call, method, expected_count, &arguments);
@@ -3262,15 +3234,114 @@ static LLVMValueRef generate_string_method(
             call_arguments, parameter_types, 3);
     }
 
-    LLVMTypeRef parameter_types[3] = {string_type, index_type, index_type};
-    LLVMValueRef start = generate_string_integer_argument(
-        context, call, arguments, 1);
-    LLVMValueRef end = generate_string_integer_argument(
-        context, call, arguments->next, 2);
-    LLVMValueRef call_arguments[3] = {receiver, start, end};
-    return call_runtime_function(
-        context, "__tap_string_slice", string_type,
-        call_arguments, parameter_types, 3);
+    // is_valid_utf8: (String) -> bool
+    if (method == STRING_METHOD_IS_VALID_UTF8) {
+        LLVMTypeRef parameter_types[1] = {string_type};
+        LLVMValueRef result = call_runtime_function(
+            context, "__tap_string_is_valid_utf8", get_llvm_type(context, LITERAL_I32),
+            &receiver, parameter_types, 1);
+        return LLVMBuildTrunc(context->builder, result,
+                              get_llvm_type(context, LITERAL_BOOL), "utf8_result");
+    }
+
+    // char_at: (String, i64) -> char，下标按码点计。
+    if (method == STRING_METHOD_CHAR_AT) {
+        LLVMTypeRef parameter_types[2] = {string_type, index_type};
+        LLVMValueRef call_arguments[2] = {
+            receiver,
+            generate_string_integer_argument(context, call, arguments, 1)
+        };
+        return call_runtime_function(
+            context, "__tap_string_char_at", get_llvm_type(context, LITERAL_CHAR),
+            call_arguments, parameter_types, 2);
+    }
+
+    // find / rfind: (String, String) -> i64，找不到返回 -1。
+    if (method == STRING_METHOD_FIND || method == STRING_METHOD_RFIND) {
+        const char *runtime_name = method == STRING_METHOD_FIND
+            ? "__tap_string_find" : "__tap_string_rfind";
+        LLVMTypeRef parameter_types[2] = {string_type, string_type};
+        LLVMValueRef call_arguments[2] = {
+            receiver,
+            generate_string_string_argument(context, call, arguments, 1)
+        };
+        return call_runtime_function(
+            context, runtime_name, index_type, call_arguments, parameter_types, 2);
+    }
+
+    // trim 系：三种裁剪方式共用一个 Runtime 入口，模式编成常量（0 两侧 / 1 开头 / 2 结尾）。
+    if (method == STRING_METHOD_TRIM ||
+        method == STRING_METHOD_TRIM_START ||
+        method == STRING_METHOD_TRIM_END) {
+        int mode = method == STRING_METHOD_TRIM ? 0
+                 : method == STRING_METHOD_TRIM_START ? 1 : 2;
+        LLVMTypeRef int32_type = get_llvm_type(context, LITERAL_I32);
+        LLVMTypeRef parameter_types[2] = {string_type, int32_type};
+        LLVMValueRef call_arguments[2] = {
+            receiver,
+            LLVMConstInt(int32_type, (unsigned long long)mode, 0)
+        };
+        return call_runtime_function(
+            context, "__tap_string_trim", string_type,
+            call_arguments, parameter_types, 2);
+    }
+
+    // repeat: (String, i64) -> String
+    if (method == STRING_METHOD_REPEAT) {
+        LLVMTypeRef parameter_types[2] = {string_type, index_type};
+        LLVMValueRef call_arguments[2] = {
+            receiver,
+            generate_string_integer_argument(context, call, arguments, 1)
+        };
+        return call_runtime_function(
+            context, "__tap_string_repeat", string_type,
+            call_arguments, parameter_types, 2);
+    }
+
+    // char_slice: (String, i64, i64) -> String，两个下标都按码点计。
+    if (method == STRING_METHOD_CHAR_SLICE) {
+        LLVMTypeRef parameter_types[3] = {string_type, index_type, index_type};
+        LLVMValueRef start = generate_string_integer_argument(
+            context, call, arguments, 1);
+        LLVMValueRef end = generate_string_integer_argument(
+            context, call, arguments->next, 2);
+        LLVMValueRef call_arguments[3] = {receiver, start, end};
+        return call_runtime_function(
+            context, "__tap_string_char_slice", string_type,
+            call_arguments, parameter_types, 3);
+    }
+
+    // reverse / to_upper_ascii / to_lower_ascii: (String) -> String
+    if (method == STRING_METHOD_REVERSE ||
+        method == STRING_METHOD_TO_UPPER_ASCII ||
+        method == STRING_METHOD_TO_LOWER_ASCII) {
+        const char *runtime_name =
+            method == STRING_METHOD_REVERSE ? "__tap_string_reverse" :
+            method == STRING_METHOD_TO_UPPER_ASCII ? "__tap_string_to_upper_ascii" :
+            "__tap_string_to_lower_ascii";
+        LLVMTypeRef parameter_types[1] = {string_type};
+        return call_runtime_function(
+            context, runtime_name, string_type, &receiver, parameter_types, 1);
+    }
+
+    // slice: (String, i64, i64) -> String，下标按字节计。
+    if (method == STRING_METHOD_SLICE) {
+        LLVMTypeRef parameter_types[3] = {string_type, index_type, index_type};
+        LLVMValueRef start = generate_string_integer_argument(
+            context, call, arguments, 1);
+        LLVMValueRef end = generate_string_integer_argument(
+            context, call, arguments->next, 2);
+        LLVMValueRef call_arguments[3] = {receiver, start, end};
+        return call_runtime_function(
+            context, "__tap_string_slice", string_type,
+            call_arguments, parameter_types, 3);
+    }
+
+    // 表里加了新方法却忘了在这里接分支时，宁可报错也不能默默按 slice 生成代码。
+    report_error_at(call->filename, call->line, call->column,
+                    "internal error: string method '%s' has no code generation",
+                    string_method_name(method));
+    return NULL;
 }
 
 // 接收者在诊断里的名字：标识符直接用名字（和以前的报错一致），其余给一句「表达式」。

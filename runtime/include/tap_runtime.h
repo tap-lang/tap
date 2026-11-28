@@ -86,6 +86,31 @@ TAP_RUNTIME_API int32_t __tap_string_ends_with(
 // from 为空串时返回 value 的副本（不无限插入）。
 TAP_RUNTIME_API void __tap_string_replace(
     String *out, const String *value, const String *from, const String *to);
+// 判断整个字符串是否为合法 UTF-8；空串返回 1。
+TAP_RUNTIME_API int32_t __tap_string_is_valid_utf8(const String *value);
+// 按码点下标读取一个字符；非法字节返回 U+FFFD，下标越界时终止程序。
+TAP_RUNTIME_API uint32_t __tap_string_char_at(const String *value, int64_t index);
+// 按码点下标复制 [start, end) 区间；越界时终止程序。
+TAP_RUNTIME_API void __tap_string_char_slice(
+    String *out, const String *value, int64_t start, int64_t end);
+// 去掉 ASCII 空白：mode 0 = 两侧，1 = 只有开头，2 = 只有结尾。
+TAP_RUNTIME_API void __tap_string_trim(
+    String *out, const String *value, int32_t mode);
+// 按字节查找子串，返回字节偏移；找不到返回 -1。空 needle：find 返回 0，rfind 返回长度。
+TAP_RUNTIME_API int64_t __tap_string_find(
+    const String *value, const String *needle);
+TAP_RUNTIME_API int64_t __tap_string_rfind(
+    const String *value, const String *needle);
+// 重复 count 次；count <= 0 时返回空串。
+TAP_RUNTIME_API void __tap_string_repeat(
+    String *out, const String *value, int64_t count);
+// 按字符（码点）反转，不会拆散多字节序列。
+TAP_RUNTIME_API void __tap_string_reverse(String *out, const String *value);
+// ASCII 大小写转换，非 ASCII 字节原样保留。
+TAP_RUNTIME_API void __tap_string_to_upper_ascii(
+    String *out, const String *value);
+TAP_RUNTIME_API void __tap_string_to_lower_ascii(
+    String *out, const String *value);
 // 把标量格式化为 Runtime 管理的字符串。
 TAP_RUNTIME_API void __tap_format_i64(String *out, int64_t value);
 TAP_RUNTIME_API void __tap_format_u64(String *out, uint64_t value);

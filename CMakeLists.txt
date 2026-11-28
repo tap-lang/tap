@@ -87,6 +87,7 @@ add_executable(tap
     src/token.c
     src/codegen.c
     src/format.c
+    src/string_methods.c
     src/run.c
     src/version.c
 )
