@@ -23,12 +23,12 @@ fn main(): i32 {
     vec.push(&mut v, 2);
     vec.push(&mut v, 3);
 
+    // v 已经搬进 ok 的载荷，之后不能再 free（借用检查会报 use of moved value）。
     let ok: Result<Vec<i32>, String> = Result<Vec<i32>, String>.Ok(v);
     print("ok=%u\n", payload_len(ok, 0));
 
     let bad: Result<Vec<i32>, String> = Result<Vec<i32>, String>.Err("boom");
     print("bad=%u\n", payload_len(bad, 99));
-    vec.free(v);
     return 0;
 }
 

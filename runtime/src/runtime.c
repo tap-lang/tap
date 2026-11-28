@@ -1138,20 +1138,55 @@ void __tap_format_f32(String *out, float value) {
     *out = tap_allocate_string_copy(buffer, length);
 }
 
+// 当前仍然存活的堆块数量，供测试断言「作用域结束后回到基线」。
+//
+// 只统计经由 __tap_malloc / __tap_realloc / __tap_free 的块 —— 也就是 tap 侧
+// `memory.malloc` 那条路（Vec / ByteVec / StringBuilder 的缓冲区）。Runtime 内部
+// 的临时缓冲区不进这个计数，所以断言不会被无关分配干扰。
+static uint64_t tap_live_allocations = 0;
+
 // 分配堆内存；size 为 0 时仍申请 1 字节，避免不同 C 库对 malloc(0) 的差异。
 void *__tap_malloc(size_t size) {
-    return malloc(size == 0 ? 1 : size);
+    void *pointer = malloc(size == 0 ? 1 : size);
+    if (pointer) tap_live_allocations++;
+    return pointer;
 }
 
 // 调整堆内存大小；size 为 0 时仍保留 1 字节，调用者可用返回 NULL 判断失败。
 void *__tap_realloc(void *pointer, size_t size) {
-    return realloc(pointer, size == 0 ? 1 : size);
+    void *result = realloc(pointer, size == 0 ? 1 : size);
+    // realloc(NULL, n) 等价于 malloc：从「没有块」变成「有一个块」。
+    if (result && !pointer) tap_live_allocations++;
+    return result;
 }
 
 // 释放由 tap Runtime 分配的堆内存；NULL 指针安全无操作，返回 0 方便 tap 调用。
 int32_t __tap_free(void *pointer) {
+    if (pointer) {
+        if (tap_live_allocations > 0) tap_live_allocations--;
+    }
     free(pointer);
     return 0;
+}
+
+// 当前活跃的堆块数。只用于诊断和测试：泄漏要跑很久才在 RSS 上显现，
+// 计数器能让「每个作用域都释放干净」当场断言。
+uint64_t __tap_live_alloc_count(void) {
+    return tap_live_allocations;
+}
+
+// 当前还开着的目录 / 套接字数量。目录和套接字各自有独立的生命周期，堆块计数看不
+// 出来（Dir 的句柄是 Runtime 私有的 calloc，Socket 只是一枚 fd），所以单独计数，
+// 供测试断言「离开作用域之后真的关掉了」。
+static uint64_t tap_live_directories = 0;
+static uint64_t tap_live_sockets = 0;
+
+uint64_t __tap_live_dir_count(void) {
+    return tap_live_directories;
+}
+
+uint64_t __tap_live_socket_count(void) {
+    return tap_live_sockets;
 }
 
 int32_t __tap_read_key(void) {
@@ -1629,6 +1664,7 @@ void *__tap_dir_open(const String *path) {
         qsort(directory->names, (size_t)directory->count, sizeof(char *),
               compare_directory_names);
     }
+    tap_live_directories++;
     return directory;
 }
 
@@ -1650,6 +1686,7 @@ int32_t __tap_dir_is_open(void *handle) {
 // 关闭目录句柄并释放条目名；成功返回 0。
 int32_t __tap_dir_close(void *handle) {
     if (!handle) return -1;
+    if (tap_live_directories > 0) tap_live_directories--;
     free_directory((TapDirectory *)handle, 1);
     return 0;
 }
@@ -1844,10 +1881,13 @@ int64_t __tap_socket_create(void) {
     if (ensure_winsock() != 0) return -1;
     SOCKET handle = socket(AF_INET, SOCK_STREAM, 0);
     if (handle == INVALID_SOCKET) return -1;
+    tap_live_sockets++;
     return (int64_t)handle;
 #else
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    return fd < 0 ? -1 : (int64_t)fd;
+    if (fd < 0) return -1;
+    tap_live_sockets++;
+    return (int64_t)fd;
 #endif
 }
 
@@ -1934,6 +1974,7 @@ int64_t __tap_socket_send_text(int64_t handle, const String *data) {
 
 int32_t __tap_socket_close(int64_t handle) {
     if (handle < 0) return -1;
+    if (tap_live_sockets > 0) tap_live_sockets--;
 #ifdef _WIN32
     return closesocket((SOCKET)handle) == 0 ? 0 : -1;
 #else

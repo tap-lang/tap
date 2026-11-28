@@ -1,8 +1,12 @@
 // 流式文件读写。底层句柄由 Runtime 持有，这里只做一层薄包装。
 //
-// 两件必须知道的事：
-//   - `File` 是值类型（结构体传参是拷贝），所以 `close()` 之后调用方手里的副本
-//     仍然持有旧句柄。关掉就不要再用了，目前没有析构也没有 defer。
+// 三件必须知道的事：
+//   - `File` / `Dir` 是 `owned` 类型：按值传参等于把句柄交出去，原变量之后不能再用。
+//     只想看一眼就传 `&file`（`is_open` / `read` / `write` / `read_all` 都收借用）。
+//   - `close` / `close_dir` 收 `&mut`，关完顺手把句柄置空 —— 关闭后的 File 是一个
+//     明确的空句柄，`is_open` 返回 false，重复 close 也安全。
+//   - 不写 close 也不会漏：`File` / `Dir` 离开作用域时由编译器调用析构（`close` /
+//     `drop`），见 docs/borrow.md 的「离开作用域自动析构」。
 //   - mode 与 C 的 `fopen` 一致，**务必带 b**（`"rb"` / `"wb"` / `"ab"`）。
 //     少了 b，Windows 上会把 `\n` 翻译成 `\r\n`。
 import std.string_builder.{self as sb, StringBuilder};
@@ -13,6 +17,7 @@ extern fn __tap_dir_open(path: String): *i8;
 extern fn __tap_dir_next(handle: *i8): String;
 extern fn __tap_dir_is_open(handle: *i8): i32;
 extern fn __tap_dir_close(handle: *i8): i32;
+extern fn __tap_live_dir_count(): uint;
 extern fn __tap_path_is_directory(path: String): i32;
 extern fn __tap_make_directory(path: String): i32;
 extern fn __tap_symlink(target: String, link_path: String): i32;
@@ -29,7 +34,7 @@ extern fn __tap_file_eof(handle: *i8): i32;
 extern fn __tap_file_remove(path: String): i32;
 
 // 已打开的文件。`handle` 是不透明指针，不要直接读写它。
-pub struct File {
+pub struct File owned {
     handle: *i8,
 }
 
@@ -39,28 +44,34 @@ pub fn open(path: String, mode: String): File {
 }
 
 // 是否持有有效句柄。打开失败、或已经关闭过的句柄都返回 false。
-pub fn is_open(file: File): bool {
+pub fn is_open(file: &File): bool {
     return __tap_file_is_open(file.handle) != 0;
 }
 
 // 读取最多 count 个字节，返回读到的内容。
 // 已到末尾或读取失败都返回空字符串，用 eof 区分这两种情况。
-pub fn read(file: File, count: uint): String {
+pub fn read(file: &File, count: uint): String {
     return __tap_file_read(file.handle, count);
 }
 
 // 写入 data 的全部字节，返回实际写入的字节数；失败返回 -1。
-pub fn write(file: File, data: String): i64 {
+pub fn write(file: &File, data: String): i64 {
     return __tap_file_write(file.handle, data);
 }
 
 // 关闭文件，成功返回 0；句柄无效或关闭失败返回 -1。
-pub fn close(file: File): i32 {
-    return __tap_file_close(file.handle);
+//
+// 接收 `&mut File` 并顺手把句柄置空：关闭之后这个 File 就是一个明确的「空句柄」，
+// `is_open` 会返回 false，重复 close 也安全。以前按值接收、关完调用方手里还留着
+// 旧句柄，看起来仍然开着 —— 那是所有 double close 事故的源头。
+pub fn close(file: &mut File): i32 {
+    let result: i32 = __tap_file_close(file.handle);
+    file.handle = null;
+    return result;
 }
 
 // 是否已经读到文件末尾。
-pub fn eof(file: File): bool {
+pub fn eof(file: &File): bool {
     return __tap_file_eof(file.handle) != 0;
 }
 
@@ -73,33 +84,33 @@ pub fn remove(path: String): i32 {
 // 适合已知不会太大的文件；大文件请用 open + 分次 read。
 pub fn read_text(path: String): Result<String, String> {
     let file: File = open(path, "rb");
-    if (!is_open(file)) {
+    if (!is_open(&file)) {
         return Result<String, String>.Err("cannot open file");
     }
-    let text: String = read_all(file);
-    close(file);
+    let text: String = read_all(&file);
+    close(&mut file);
     return Result<String, String>.Ok(text);
 }
 
 // 把字符串写入文件（覆盖已有内容），返回写入的字节数；打不开时返回 -1。
 pub fn write_text(path: String, data: String): i64 {
     let file: File = open(path, "wb");
-    if (!is_open(file)) {
+    if (!is_open(&file)) {
         return -1;
     }
-    let written: i64 = write(file, data);
-    close(file);
+    let written: i64 = write(&file, data);
+    close(&mut file);
     return written;
 }
 
 // 追加到文件末尾，返回写入的字节数；打不开时返回 -1。
 pub fn append_text(path: String, data: String): i64 {
     let file: File = open(path, "ab");
-    if (!is_open(file)) {
+    if (!is_open(&file)) {
         return -1;
     }
-    let written: i64 = write(file, data);
-    close(file);
+    let written: i64 = write(&file, data);
+    close(&mut file);
     return written;
 }
 
@@ -107,15 +118,15 @@ pub fn append_text(path: String, data: String): i64 {
 // 整个文件读写和 exists 都只是流式接口的组合，没有再新增 Runtime ABI。
 pub fn exists(path: String): bool {
     let file: File = open(path, "rb");
-    if (!is_open(file)) {
+    if (!is_open(&file)) {
         return false;
     }
-    close(file);
+    close(&mut file);
     return true;
 }
 
 // 已打开的目录。`handle` 是不透明指针，不要直接读写它。
-pub struct Dir {
+pub struct Dir owned {
     handle: *i8,
 }
 
@@ -125,19 +136,38 @@ pub fn open_dir(path: String): Dir {
 }
 
 // 是否持有有效句柄。
-pub fn is_dir_open(directory: Dir): bool {
+pub fn is_dir_open(directory: &Dir): bool {
     return __tap_dir_is_open(directory.handle) != 0;
 }
 
 // 取下一条目名；已到末尾返回空字符串（文件名不可能是空串，所以能这样区分）。
 // 名字由 Runtime 持有，关闭目录后失效。
-pub fn next_entry(directory: Dir): String {
+pub fn next_entry(directory: &mut Dir): String {
     return __tap_dir_next(directory.handle);
 }
 
 // 关闭目录，成功返回 0；句柄无效返回 -1。
-pub fn close_dir(directory: Dir): i32 {
-    return __tap_dir_close(directory.handle);
+//
+// 和 close 一样把句柄置空，关闭后的 Dir 不会再被误当成还开着。
+pub fn close_dir(directory: &mut Dir): i32 {
+    let result: i32 = __tap_dir_close(directory.handle);
+    directory.handle = null;
+    return result;
+}
+
+// 析构入口：`Dir` 离开作用域时由编译器调用。
+//
+// 自动析构只按名字找 `drop` / `free` / `close` 三个函数（见 src/codegen.c 的
+// drop_glue_names），所以这里必须叫 `drop` 而不能直接复用 `close_dir` 这个名字。
+// 少了它，`let d = open_dir(path);` 不写 close 就漏一个目录句柄 —— 编译器看不出
+// 任何异常，只能靠 live_dir_count 这类计数发现。
+pub fn drop(directory: &mut Dir): i32 {
+    return close_dir(directory);
+}
+
+// 当前还开着的目录数量。只给测试做泄漏断言用。
+pub fn live_dir_count(): uint {
+    return __tap_live_dir_count();
 }
 
 // path 是不是目录；不存在或不是目录都返回 false。
@@ -176,27 +206,27 @@ pub fn make_writable(path: String): i32 {
 // 返回的 Vec 在堆上，**调用方用完要自己 vec.free**。
 pub fn read_dir(path: String): Result<Vec<String>, String> {
     let directory: Dir = open_dir(path);
-    if (!is_dir_open(directory)) {
+    if (!is_dir_open(&directory)) {
         return Result<Vec<String>, String>.Err("cannot open directory");
     }
 
     let names: Vec<String> = vec.new();
     let running: bool = true;
     while (running) {
-        let name: String = next_entry(directory);
+        let name: String = next_entry(&mut directory);
         if (name.len() == 0) {
             running = false;
         } else {
             names.push(name);
         }
     }
-    close_dir(directory);
+    close_dir(&mut directory);
     return Result<Vec<String>, String>.Ok(names);
 }
 
 // 读到文件末尾为止，把全部内容拼成一个字符串返回。
 // 适合已知不会太大的文件；大文件请分次 read。
-pub fn read_all(file: File): String {
+pub fn read_all(file: &File): String {
     let builder: StringBuilder = sb.new();
     let running: bool = true;
     while (running) {

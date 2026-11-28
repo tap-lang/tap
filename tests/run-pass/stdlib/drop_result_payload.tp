@@ -1,0 +1,61 @@
+// Result 里放的是 owned 句柄时，离开作用域只能析构**激活变体**的载荷。
+//
+// 降级后的枚举是「tag + 所有变体载荷展平」，未激活变体的字段是零值占位。以前析构
+// 会把所有字段都走一遍，于是 Err 值里那个零值的 Socket（`fd == 0`）被当成有效 fd
+// 关掉 —— 悄悄把 stdin 关了，程序后面读输入就莫名失败。
+//
+// 现在析构按 tag 分支，只碰激活变体的字段。两段断言：
+//   1. Ok 载荷：Result 变量离开作用域时 socket 真的被关掉（计数回到基线）；
+//   2. Err 载荷：作用域结束后 fd 数量不变（stdin 还开着）。
+import std.fs;
+import std.net as net;
+import std.net.Socket;
+import std.vec as vec;
+import std.vec.Vec;
+
+fn fd_count(): uint {
+    let listing: Result<Vec<String>, String> = fs.read_dir("/proc/self/fd");
+    let entries: Vec<String> = match (listing) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => vec.new<String>(),
+    };
+    return entries.len();
+}
+
+// 拿一个「确定没人监听」的端口：先绑一个，取到端口号，再关掉。
+fn closed_port(): u16 {
+    let probe: Socket = unwrap(net.listen_on("127.0.0.1", 0, 8));
+    let port: u16 = net.local_port(&probe);
+    net.close_socket(&mut probe);
+    return port;
+}
+
+fn main(): i32 {
+    let sockets_before: uint = net.live_socket_count();
+    if (1 > 0) {
+        // 不 match、不 close：让作用域结束时的析构接管。
+        let server: Result<Socket, String> = net.listen_on("127.0.0.1", 0, 8);
+    }
+    print("ok_payload=%lld\n",
+          net.live_socket_count() as i64 - sockets_before as i64);
+
+    let port: u16 = closed_port();
+    let fds_before: uint = fd_count();
+    if (1 > 0) {
+        // 这条 connect 必然失败：Ok 变体的 Socket 字段是零值占位。
+        let refused: Result<Socket, String> = net.connect_to("127.0.0.1", port);
+    }
+    print("stdin_kept=%d\n", fd_count() == fds_before);
+    return 0;
+}
+
+/** -- test
+- .skip-on
+darwin
+windows
+- .stdout
+ok_payload=0
+stdin_kept=1
+- .exit
+0
+-- */

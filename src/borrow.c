@@ -7,6 +7,20 @@
 #include "helpers.h"
 #include "types.h"
 
+// 借用路径的最大长度。路径是按字段/下标逐段拼出来的，正常代码很难超过这个长度；
+// 真超了就退化成「整个对象」，方向是保守的。
+#define BORROW_PATH_MAX 128
+
+// 一段「已经被搬走」的字段路径。
+//
+// 移动的粒度是路径而不是整个变量：`let items = value.items;` 只搬走 items，之后
+// `value.keys` 还能用，但读整个 `value` 就不行（里面有个洞）。路径格式和借用记录
+// 一致：空串表示整个值，`/items` 表示那个字段。
+typedef struct MovedPath {
+    char path[BORROW_PATH_MAX];
+    struct MovedPath *next;
+} MovedPath;
+
 // 借用检查用的符号表。
 //
 // 和 Sema / Codegen 的符号表都不同：这里关心的不是类型，而是**寿命**（storage_rank）
@@ -28,12 +42,14 @@ typedef struct BorrowSymbol {
     // 把引用藏进字段之后，类型里看不出任何「谁借了谁」，只能靠这个标记跟着 `let` /
     // 赋值传播。目前只有 `return` 用它 —— 返回值是借用唯一能离开本帧的出口。
     int holds_local_borrow;
+    // 值里哪些部分是空的（move 语义）。
+    //
+    // 只有非 Copy 类型（`owned` 结构体及其聚合）会往里记：`let b = a;`、按值传参、
+    // `return a;` 之后，那段存储里的资源已经归别人了，再读就是读悬垂数据。重新赋值
+    // 会把对应的路径（及其子路径）清掉 —— 那块存储又有东西了。
+    MovedPath *moved;
     struct BorrowSymbol *next;
 } BorrowSymbol;
-
-// 借用路径的最大长度。路径是按字段/下标逐段拼出来的，正常代码很难超过这个长度；
-// 真超了就退化成「整个对象」，方向是保守的。
-#define BORROW_PATH_MAX 128
 
 // 一条借用记录。
 //
@@ -83,6 +99,12 @@ typedef struct {
     int statement_index;
     int nll_enabled;      // 0 表示本函数退回纯词法语义
     LastUseEntry *last_uses;
+    // 当前这条路径是不是已经交出去了（`return` / `break` / `continue`）。
+    //
+    // 只给 move 检查用：一条分支以 return 结束时，它「搬走了什么」不该影响另一条
+    // 分支和汇合后的代码 —— 那条路根本不会走到后面。没有这个标记，
+    // `if (x) { return parts; } ... return parts;` 会被误判成「parts 已经搬走」。
+    int path_terminated;
 } BorrowContext;
 
 // 一个可寻址表达式的解析结果。
@@ -109,6 +131,12 @@ typedef struct {
 
 static void walk_expression(BorrowContext *context, ASTNode *expression);
 static void walk_statement_list(BorrowContext *context, ASTNode *statement);
+
+// move 状态（实现在文件后半段，借用检查的几个早期函数要用）。
+static int moved_path_covers(const MovedPath *paths, const char *path);
+static int moved_path_inside(const MovedPath *paths, const char *path);
+static void moved_path_free(MovedPath *paths);
+static void moved_path_clear_under(MovedPath **paths, const char *path);
 
 static BorrowSymbol *find_symbol(BorrowContext *context, const char *name) {
     for (BorrowSymbol *symbol = context->symbols; symbol; symbol = symbol->next) {
@@ -152,6 +180,7 @@ static BorrowSymbol *insert_symbol(BorrowContext *context, const char *name,
     symbol->reference_mutable = reference_mutable;
     symbol->type = type;
     symbol->holds_local_borrow = 0;
+    symbol->moved = NULL;
     symbol->next = context->symbols;
     context->symbols = symbol;
     return symbol;
@@ -183,6 +212,7 @@ static void pop_symbols_to(BorrowContext *context, BorrowSymbol *mark, int rank)
 
     while (context->symbols != mark) {
         BorrowSymbol *next = context->symbols->next;
+        moved_path_free(context->symbols->moved);
         free(context->symbols);
         context->symbols = next;
     }
@@ -871,6 +901,20 @@ static void check_method_receiver_borrow(BorrowContext *context,
 static void check_plain_use(BorrowContext *context, BorrowSymbol *symbol,
                             const char *path, const ASTNode *diagnostic_node) {
     if (!symbol) return;
+    // 读一个已经搬走的值比借用冲突更根本：那块存储已经空了。
+    if (symbol->moved) {
+        if (moved_path_covers(symbol->moved, path)) {
+            report_error_soft(diagnostic_node, "use of moved value '%s'",
+                              symbol->name); // 中文：值已被搬走，不能再使用
+            return;
+        }
+        if (moved_path_inside(symbol->moved, path)) {
+            report_error_soft(diagnostic_node,
+                              "use of partially moved value '%s'", symbol->name);
+            // 中文：值的一部分已被搬走，不能整体使用
+            return;
+        }
+    }
     int has_mutable = 0;
     // 临时借用也算：`f(&mut x, x)` 里第二个实参读的就是被独占借走的 x。
     collect_overlapping_borrows(context, symbol, path, 1, 1, &has_mutable, NULL);
@@ -926,6 +970,217 @@ static void check_write_target(BorrowContext *context, const LValueInfo *info,
                           target); // 中文：变量已被借用，不能赋值
     }
 }
+
+// ---------------------------------------------------------------------------
+// move 语义：非 Copy 的值按值使用就是「搬走」
+// ---------------------------------------------------------------------------
+//
+// 借用检查管的是「引用会不会悬垂」，这一节管的是「值还在不在原地」。两者是同一个
+// 问题的两面：`let b = a;` 之后 a 里的缓冲区已经归 b 了，再从 a 读出来就是读悬垂
+// 数据 —— 以前编译器允许，运行时就是 double free（`Vec` 的值拷贝 + 两次 free）。
+//
+// 判定按类型走（`tap_type_is_copy`）：标量、指针、借用、String、只由这些拼成的
+// 结构体都是 Copy，怎么复制都没事；`owned` 结构体及其聚合是 Move。
+//
+// 粒度是**字段路径**：搬走 `value.items` 之后 `value.keys` 还能用，读整个 `value`
+// 不行（里面有个洞）。路径格式和借用记录一致，空串表示整个值。
+
+static int lvalue_is_move_source(BorrowContext *context, const LValueInfo *info) {
+    if (!info->base || !info->type) return 0;
+    return !tap_type_is_copy(context->program, info->type);
+}
+
+// 路径 M 是不是覆盖了 P（M 是 P 的前缀，含相等）：读 P 会读到 M 那块空洞。
+static int moved_path_covers(const MovedPath *paths, const char *path) {
+    for (const MovedPath *entry = paths; entry; entry = entry->next) {
+        if (path_is_prefix(path, entry->path)) return 1;
+    }
+    return 0;
+}
+
+// P 是不是覆盖了某个已搬走的部分（P 是 M 的前缀）：读整个聚合，而里面缺了一块。
+static int moved_path_inside(const MovedPath *paths, const char *path) {
+    for (const MovedPath *entry = paths; entry; entry = entry->next) {
+        if (path_is_prefix(entry->path, path)) return 1;
+    }
+    return 0;
+}
+
+static MovedPath *moved_path_clone(const MovedPath *paths) {
+    MovedPath *head = NULL;
+    MovedPath **tail = &head;
+    for (const MovedPath *entry = paths; entry; entry = entry->next) {
+        MovedPath *copy = (MovedPath *)malloc(sizeof(*copy));
+        if (!copy) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+        memcpy(copy->path, entry->path, sizeof(copy->path));
+        copy->next = NULL;
+        *tail = copy;
+        tail = &copy->next;
+    }
+    return head;
+}
+
+static void moved_path_free(MovedPath *paths) {
+    while (paths) {
+        MovedPath *next = paths->next;
+        free(paths);
+        paths = next;
+    }
+}
+
+static void moved_path_add(MovedPath **paths, const char *path) {
+    for (MovedPath *entry = *paths; entry; entry = entry->next) {
+        if (strcmp(entry->path, path) == 0) return;
+    }
+    MovedPath *entry = (MovedPath *)malloc(sizeof(*entry));
+    if (!entry) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    size_t length = strlen(path);
+    if (length >= sizeof(entry->path)) length = sizeof(entry->path) - 1;
+    memcpy(entry->path, path, length);
+    entry->path[length] = '\0';
+    entry->next = *paths;
+    *paths = entry;
+}
+
+// 重新赋值/写入之后，把这块存储（以及它下面的子路径）标回「有值」。
+static void moved_path_clear_under(MovedPath **paths, const char *path) {
+    MovedPath **link = paths;
+    while (*link) {
+        MovedPath *entry = *link;
+        // entry 在 path 这块存储里（path 是 entry 的前缀）→ 已经重新写过了。
+        if (path_is_prefix(entry->path, path)) {
+            *link = entry->next;
+            free(entry);
+            continue;
+        }
+        link = &entry->next;
+    }
+}
+
+// 读一个可能已经搬走的左值。三种情况分开报：读到空洞、读到整体里缺一块、
+// 完全不缺。
+static void check_moved_use(const LValueInfo *info, const ASTNode *diagnostic_node) {
+    if (!info->base || !info->base->moved) return;
+    if (moved_path_covers(info->base->moved, info->path)) {
+        report_error_soft(diagnostic_node, "use of moved value '%s'",
+                          info->base->name); // 中文：值已被搬走，不能再使用
+        return;
+    }
+    if (moved_path_inside(info->base->moved, info->path)) {
+        // 整个聚合里缺了一块：剩下那部分还能逐字段读，但不能整体用。
+        report_error_soft(diagnostic_node,
+                          "use of partially moved value '%s'", info->base->name);
+        // 中文：值的一部分已被搬走，不能整体使用
+    }
+}
+
+// 把 `source` 这个位置的值搬走。不是左值（临时值、函数返回值、字面量）就什么都不做：
+// 临时值本来就不属于任何变量。
+//
+// 搬之前要确认两件事：那块存储还有值（没被搬过），而且没有被借出去 ——
+// `let r = &mut v; let b = v;` 会让 r 指向已经被搬空的位置。
+static void record_move(BorrowContext *context, ASTNode *source) {
+    if (!source) return;
+    LValueInfo info;
+    resolve_lvalue(context, source, &info);
+    if (!lvalue_is_move_source(context, &info)) return;
+
+    BorrowSymbol *base = info.base;
+    // 已经搬走了。**不在这里报错**：搬走的那个位置在同一句里先被当作表达式
+    // 走过一遍（check_plain_use），错误已经报在那儿了，再报一次就是两条。
+    // 已经搬走了、或者这块存储里缺了一块：同一句里的读取检查（check_plain_use）
+    // 已经报过了，这里不再重复。
+    if (moved_path_covers(base->moved, info.path)) return;
+    if (moved_path_inside(base->moved, info.path)) return;
+
+    int has_mutable = 0;
+    int has_shared = 0;
+    // 搬走比写入更彻底：**任何**还活着的借用（共享的也算）都会悬垂。
+    collect_overlapping_borrows(context, base, info.path, 0, 1,
+                                &has_mutable, &has_shared);
+    if (has_mutable || has_shared) {
+        char target[256];
+        describe_borrow_target(base, info.path, target, sizeof(target));
+        report_error_soft(source,
+                          "cannot move out of '%s' because it is borrowed",
+                          target); // 中文：值被借用期间不能搬走
+        return;
+    }
+
+    moved_path_add(&base->moved, info.path);
+}
+
+// 控制流汇合时的「已搬走」状态快照。
+//
+// 一条分支搬走、另一条没搬，汇合后一律按「已搬走」处理 —— 保守方向：宁可要求
+// 重新赋值，也不能让悬垂值从没走的那条路逃出去。
+typedef struct MoveSnapshot {
+    BorrowSymbol *symbol;
+    MovedPath *paths;
+    struct MoveSnapshot *next;
+} MoveSnapshot;
+
+static MoveSnapshot *snapshot_moves(BorrowContext *context) {
+    MoveSnapshot *head = NULL;
+    for (BorrowSymbol *symbol = context->symbols; symbol; symbol = symbol->next) {
+        MoveSnapshot *entry = (MoveSnapshot *)malloc(sizeof(*entry));
+        if (!entry) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+        entry->symbol = symbol;
+        entry->paths = moved_path_clone(symbol->moved);
+        entry->next = head;
+        head = entry;
+    }
+    return head;
+}
+
+static void restore_moves(MoveSnapshot *snapshot) {
+    for (MoveSnapshot *entry = snapshot; entry; entry = entry->next) {
+        moved_path_free(entry->symbol->moved);
+        entry->symbol->moved = moved_path_clone(entry->paths);
+    }
+}
+
+// 把快照里记录的状态并进当前状态（并集）。
+static void merge_moves(MoveSnapshot *snapshot) {
+    for (MoveSnapshot *entry = snapshot; entry; entry = entry->next) {
+        for (MovedPath *path = entry->paths; path; path = path->next) {
+            moved_path_add(&entry->symbol->moved, path->path);
+        }
+    }
+}
+
+// 把 source 快照的路径并进 target 快照（快照之间求并集）。
+static void merge_snapshot_into(MoveSnapshot *target, MoveSnapshot *source) {
+    for (MoveSnapshot *entry = source; entry; entry = entry->next) {
+        for (MoveSnapshot *slot = target; slot; slot = slot->next) {
+            if (slot->symbol != entry->symbol) continue;
+            for (MovedPath *path = entry->paths; path; path = path->next) {
+                moved_path_add(&slot->paths, path->path);
+            }
+            break;
+        }
+    }
+}
+
+static void free_moves(MoveSnapshot *snapshot) {
+    while (snapshot) {
+        MoveSnapshot *next = snapshot->next;
+        moved_path_free(snapshot->paths);
+        free(snapshot);
+        snapshot = next;
+    }
+}
+
+
 
 // 结构体 / 数组字面量把引用藏进字段之后，类型里就没有任何「谁借了谁」的信息了：
 // `Holder` 和 `i32` 在类型系统里是两个毫不相干的类型，调用方无从判断。所以这里补
@@ -1503,6 +1758,10 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
         case NODE_REFERENCE: {
             ReferenceNode *reference = (ReferenceNode *)expression;
             // 目标不做普通使用检查：`&x` 里对 x 的「读取」正是借用本身。
+            // 但搬走的槽位连地址都不能取 —— 那里已经没有值了。
+            LValueInfo target_info;
+            resolve_lvalue(context, reference->target, &target_info);
+            check_moved_use(&target_info, expression);
             check_borrow_conflict(context, reference->target,
                                   reference->is_mutable, 0, expression);
             break;
@@ -1522,7 +1781,48 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
                  argument = argument->next) {
                 walk_expression(context, argument);
             }
+            // 接收者本身也可能已经搬走：`v.len()` 读的就是 v 那块存储。
+            if (call->receiver) {
+                LValueInfo receiver_info;
+                resolve_lvalue(context, call->receiver, &receiver_info);
+                check_moved_use(&receiver_info, expression);
+            }
             check_method_receiver_borrow(context, expression);
+
+            // 按值传参就是搬走：形参不是引用、类型又不是 Copy 时，实参那边的值
+            // 从此归被调函数所有。方法调用的接收者对应第 0 个形参。
+            LValueInfo receiver;
+            FunctionNode *function =
+                resolve_called_function(context, call, &receiver);
+            if (function) {
+                unsigned index = 0;
+                const VarTypeNode *self_type =
+                    function_parameter_type(function, 0);
+                if (call->receiver && self_type) {
+                    if (!self_type->is_reference &&
+                        !tap_type_is_copy(context->program, self_type)) {
+                        record_move(context, call->receiver);
+                    }
+                    index = 1;
+                }
+                ASTNode *argument = call->arguments;
+                for (; argument; argument = argument->next, index++) {
+                    const VarTypeNode *parameter =
+                        function_parameter_type(function, index);
+                    if (!parameter || parameter->is_reference) continue;
+                    if (tap_type_is_copy(context->program, parameter)) continue;
+                    record_move(context, argument);
+                }
+            } else if (is_enum_variant_construction(context, call)) {
+                // 枚举载荷构造：实参原样存进构造出来的枚举值，等价于按值传参。
+                // 构造不是函数，没有形参类型可查，所以保守地按「非 Copy 就搬走」。
+                // 少了这一步 `Holder.Item(v)` 之后还能再用 v，运行时就是两份都认为
+                // 自己拥有同一块缓冲区 —— 典型的 double free。
+                for (ASTNode *argument = call->arguments; argument;
+                     argument = argument->next) {
+                    record_move(context, argument);
+                }
+            }
             break;
         }
 
@@ -1559,7 +1859,10 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
         case NODE_STRUCT_LITERAL: {
             StructLiteralNode *literal = (StructLiteralNode *)expression;
             for (ASTNode *node = literal->fields; node; node = node->next) {
-                walk_expression(context, ((StructInitFieldNode *)node)->expression);
+                StructInitFieldNode *field = (StructInitFieldNode *)node;
+                walk_expression(context, field->expression);
+                // 字段是用值拼出来的：非 Copy 的实参被搬进新结构体。
+                record_move(context, field->expression);
             }
             break;
         }
@@ -1568,6 +1871,7 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
             ArrayLiteralNode *array = (ArrayLiteralNode *)expression;
             for (ASTNode *node = array->elements; node; node = node->next) {
                 walk_expression(context, node);
+                record_move(context, node);
             }
             break;
         }
@@ -1579,8 +1883,19 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
         case NODE_MATCH_STATEMENT: {
             MatchStatementNode *match_node = (MatchStatementNode *)expression;
             walk_expression(context, match_node->expression);
+            // match 按值匹配：被匹配的值整个搬进分支，之后原变量不再可用。
+            record_move(context, match_node->expression);
+
+            // 每个分支都可能搬走外面的变量，退出 match 时按「所有分支的并集」算。
+            // 分支之间互相独立：一条路搬走、另一条没搬，不能因为走完前一条就把后一条
+            // 误判成悬垂 —— 所以每条分支都从 match 之前的状态重新开始。
+            MoveSnapshot *before = snapshot_moves(context);
+            MoveSnapshot *merged = snapshot_moves(context);
             for (ASTNode *node = match_node->arms; node; node = node->next) {
                 MatchArmNode *arm = (MatchArmNode *)node;
+                restore_moves(before);
+                context->path_terminated = 0;
+
                 BorrowSymbol *mark = context->symbols;
                 int rank = context->rank;
                 context->rank = rank + 1;
@@ -1594,7 +1909,16 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
                 walk_expression(context, arm->value);
                 pop_symbols_to(context, mark, context->rank);
                 context->rank = rank;
+
+                if (!context->path_terminated) {
+                    MoveSnapshot *arm_state = snapshot_moves(context);
+                    merge_snapshot_into(merged, arm_state);
+                    free_moves(arm_state);
+                }
             }
+            restore_moves(merged);
+            free_moves(before);
+            free_moves(merged);
             break;
         }
 
@@ -1612,6 +1936,8 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
         case NODE_VAR_DECL: {
             VarDeclNode *declaration = (VarDeclNode *)statement;
             walk_expression(context, declaration->expression);
+            // `let b = a;` 对非 Copy 类型就是搬家：a 之后不能再用了。
+            record_move(context, declaration->expression);
             // 这里之后的记录才是这条 let 建立的持久借用，用来给 NLL 收窄失效点。
             BorrowRecord *borrow_mark = context->borrows;
             // 值里是否藏着本帧的借用（`let h = Holder{src:&local}`）。return 时要用。
@@ -1677,6 +2003,8 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
         case NODE_ASSIGNMENT: {
             AssignmentNode *assignment = (AssignmentNode *)statement;
             walk_expression(context, assignment->expression);
+            // 右边是按值搬过来的：`a = b;` 之后 b 空了。
+            record_move(context, assignment->expression);
             // 这条语句之后新增的借用记录属于这次赋值，NLL 收窄时只动它们。
             BorrowRecord *borrow_mark = context->borrows;
 
@@ -1687,6 +2015,11 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
             // 寿命与别名登记仍然按「整个引用变量」做：`r = &other` 改的是 r 这个槽，
             // 它指向哪里是类型层面的事，和字段路径无关。
             BorrowSymbol *target = info.base;
+            // 整个槽重新赋值 = 槽里又有值了，之前「已搬走」的状态要清掉。
+            if (target) {
+                moved_path_free(target->moved);
+                target->moved = NULL;
+            }
             // 整体重新赋值会换掉值里藏的借用，标记要跟着走（`h = Holder{src:&y}`）。
             if (target) {
                 target->holds_local_borrow = expression_holds_local_borrow(
@@ -1736,6 +2069,9 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
                 walk_expression(context, assignment->target->object);
             }
             walk_expression(context, assignment->expression);
+            record_move(context, assignment->expression);
+            // 写回去之后这块存储又有值了，之前「搬空了」的标记跟着清掉。
+            if (info.base) moved_path_clear_under(&info.base->moved, info.path);
             break;
         }
 
@@ -1748,6 +2084,8 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
             // 会对同一个错误报两条（「不能赋值」+「不能使用」）。
             walk_expression(context, assignment->target->index);
             walk_expression(context, assignment->expression);
+            record_move(context, assignment->expression);
+            if (info.base) moved_path_clear_under(&info.base->moved, info.path);
             break;
         }
 
@@ -1755,24 +2093,48 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
             IfStatementNode *if_node = (IfStatementNode *)statement;
             walk_expression(context, if_node->condition);
 
+            // 两条分支的「已搬走」状态要分别算，汇合时取并集。
+            MoveSnapshot *before = snapshot_moves(context);
+            int was_terminated = context->path_terminated;
+            context->path_terminated = 0;
+
             int rank = context->rank;
             BorrowSymbol *mark = context->symbols;
             context->rank = rank + 1;
             walk_statement_list(context, if_node->consequence);
             pop_symbols_to(context, mark, context->rank);
+            MoveSnapshot *after_consequence = snapshot_moves(context);
+            int consequence_terminated = context->path_terminated;
 
+            // 回到进入 if 之前的状态，再走另一条分支。
+            restore_moves(before);
+            context->path_terminated = 0;
             if (if_node->alternative) {
                 mark = context->symbols;
                 context->rank = rank + 1;
                 walk_statement_list(context, if_node->alternative);
                 pop_symbols_to(context, mark, context->rank);
             }
+            int alternative_terminated = context->path_terminated && if_node->alternative;
+
+            // 现在拿到的是「else 分支结束时」的状态；把 then 分支的结果并进来。
+            // 以 return 结束的分支不参与合并 —— 它那条路不会走到这后面。
+            if (!consequence_terminated) merge_moves(after_consequence);
+            // 两条路都交出去了，后面的代码不可达，状态也就不重要了。
+            context->path_terminated =
+                was_terminated || (consequence_terminated && alternative_terminated);
+
+            free_moves(before);
+            free_moves(after_consequence);
             context->rank = rank;
             break;
         }
 
         case NODE_FOR_STATEMENT: {
             ForStatementNode *for_node = (ForStatementNode *)statement;
+            MoveSnapshot *before = snapshot_moves(context);
+            int was_terminated = context->path_terminated;
+            context->path_terminated = 0;
             int rank = context->rank;
             BorrowSymbol *mark = context->symbols;
             context->rank = rank + 1;
@@ -1781,13 +2143,26 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
             walk_statement_list(context, for_node->update);
             walk_statement_list(context, for_node->body);
             pop_symbols_to(context, mark, context->rank);
+            // 循环体可能一次都不执行，所以退出循环后的状态 = 进入前 ∪ 执行后。
+            merge_moves(before);
+            free_moves(before);
+            // 循环体里的 break / return 只结束循环，不结束函数。
+            context->path_terminated = was_terminated;
             context->rank = rank;
             break;
         }
 
+        case NODE_BREAK_STATEMENT:
+        case NODE_CONTINUE_STATEMENT:
+            // 循环体剩下的部分不可达；搬走状态的合并同样要考虑这一点。
+            context->path_terminated = 1;
+            break;
+
         case NODE_RETURN: {
             ASTNode *expression = ((ReturnNode *)statement)->expression;
             walk_expression(context, expression);
+            // 返回值按值交给调用方，本地这一份就没了。
+            record_move(context, expression);
             int pointee_rank = -1;
             if (reference_rank_of(context, expression, &pointee_rank)) {
                 if (pointee_rank >= 0) {
@@ -1813,6 +2188,7 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
                     "the returned value borrows something that lives in this function");
                 // 中文：返回的值里藏着指向本函数局部存储的借用
             }
+            context->path_terminated = 1;
             break;
         }
 
@@ -1870,6 +2246,7 @@ static void check_function(BorrowContext *context, FunctionNode *function) {
     context->symbols = NULL;
     context->borrows = NULL;
     context->rank = 0;
+    context->path_terminated = 0;
     // NLL 的活跃性分析：必须在正式遍历之前跑完（正式遍历看不到后面的使用）。
     prepare_nll(context, function);
 
@@ -1907,6 +2284,7 @@ int check_borrows(ProgramNode *program) {
     context.borrows = NULL;
     context.rank = 0;
     context.statement_index = 0;
+    context.path_terminated = 0;
     context.nll_enabled = 0;
     context.last_uses = NULL;
 

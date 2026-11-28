@@ -15,22 +15,22 @@ import std.net.Socket;
 
 fn main(): i32 {
     let server: Socket = unwrap(net.listen_on("127.0.0.1", 18080, 8));
-    print("listening on 127.0.0.1:%d, Ctrl-C to stop\n", net.local_port(server));
+    print("listening on 127.0.0.1:%d, Ctrl-C to stop\n", net.local_port(&server));
 
     while (true) {
-        let client: Socket = unwrap(net.accept_from(server));
+        let client: Socket = unwrap(net.accept_from(&server));
 
         let buffer: [u8; 1024] = [0; 1024];
-        let count: i64 = net.receive(client, &buffer[0], 1024);
+        let count: i64 = net.receive(&client, &buffer[0], 1024);
         if (count > 0) {
             // 原样发回去：内容里可能有 NUL，不能当字符串处理，所以用 send_bytes。
-            net.send_bytes(client, &buffer[0], count);
+            net.send_bytes(&client, &buffer[0], count);
             print("echoed %lld bytes\n", count);
         } else {
             print("peer closed\n");
         }
 
-        client = net.close_socket(client);
+        net.close_socket(&mut client);
     }
 
     return 0;

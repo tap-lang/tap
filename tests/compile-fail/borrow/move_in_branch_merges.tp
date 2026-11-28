@@ -1,0 +1,23 @@
+// 只在一条分支里搬走，汇合后同样不能再读 —— 那条路走完，值已经不在槽里了。
+struct Buffer owned {
+    data: *i32,
+    length: uint,
+}
+
+fn main(): i32 {
+    let a: Buffer = Buffer { data: null, length: 3 };
+    let flag: i32 = 1;
+    if (flag == 1) {
+        let b: Buffer = a;
+        print("%llu\n", b.length);
+    }
+    print("%llu\n", a.length);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: use of moved value 'a'
+- .exit
+1
+-- */

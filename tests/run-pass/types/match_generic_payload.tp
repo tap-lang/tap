@@ -23,15 +23,19 @@ fn describe(h: Holder) {
     }
 }
 
-fn main(): i32 {
+fn make_vec(first: i32, second: i32): Vec<i32> {
     let v: Vec<i32> = vec.new();
-    vec.push(&mut v, 7);
-    vec.push(&mut v, 8);
+    vec.push(&mut v, first);
+    vec.push(&mut v, second);
+    return v;
+}
 
-    describe(Holder.Item(v));
-    describe(Holder.Pair(v, 9));
+fn main(): i32 {
+    // 枚举构造把值搬进载荷，所以每次都要新的 Vec（复用同一个变量现在会被
+    // 借用检查拦下：`use of moved value`）。
+    describe(Holder.Item(make_vec(7, 8)));
+    describe(Holder.Pair(make_vec(7, 8), 9));
     describe(Holder.Empty);
-    vec.free(v);
     return 0;
 }
 

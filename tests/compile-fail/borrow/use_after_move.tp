@@ -1,0 +1,23 @@
+// 迁移语义：`owned` 结构体按值使用就是把值搬走。
+//
+// `let b = a;` 之后 a 的数据已经归 b 了（堆缓冲区、句柄都只有一份），再从 a 读
+// 就是读悬垂数据。以前编译器允许，运行时表现为 double free 或者读到别人的内存。
+struct Buffer owned {
+    data: *i32,
+    length: uint,
+}
+
+fn main(): i32 {
+    let a: Buffer = Buffer { data: null, length: 3 };
+    let b: Buffer = a;
+    print("%llu\n", a.length);
+    print("%llu\n", b.length);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: use of moved value 'a'
+- .exit
+1
+-- */

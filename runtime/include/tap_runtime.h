@@ -119,6 +119,13 @@ TAP_RUNTIME_API void __tap_string_release(const String *value);
 // 当前仍然存活的 Runtime 字符串缓冲区数量。只用于诊断和测试：泄漏在 RSS 上要跑很久
 // 才看得出来，计数器能当场断言「作用域结束后回到基线」。
 TAP_RUNTIME_API uint64_t __tap_string_live_count(void);
+// 当前仍然存活的堆块数量（只统计 __tap_malloc / __tap_realloc / __tap_free 这条路，
+// 也就是 tap 侧 memory.malloc 分配的缓冲区）。同样是给测试做泄漏断言用的。
+TAP_RUNTIME_API uint64_t __tap_live_alloc_count(void);
+// 当前还开着的目录 / 套接字数量。堆块计数看不出这两类资源（Dir 的句柄是 Runtime 私有
+// 结构，Socket 只是一枚 fd），所以各自单独计数给测试断言用。
+TAP_RUNTIME_API uint64_t __tap_live_dir_count(void);
+TAP_RUNTIME_API uint64_t __tap_live_socket_count(void);
 // 把标量格式化为 Runtime 管理的字符串。
 TAP_RUNTIME_API void __tap_format_i64(String *out, int64_t value);
 TAP_RUNTIME_API void __tap_format_u64(String *out, uint64_t value);

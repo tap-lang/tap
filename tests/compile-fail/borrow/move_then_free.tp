@@ -1,0 +1,23 @@
+// move 语义拦下的经典 double free：把 Vec 复制给另一个变量，再两份都 free。
+//
+// 以前这是**能编译通过**的：`let b = a;` 只是把 {data,len,cap} 逐字节复制，
+// 两份都指向同一块缓冲区。第一次 free 已经把缓冲区还给分配器，第二次 free
+// 就是 `free(): double free detected`。
+import std.vec as vec;
+import std.vec.Vec;
+
+fn main(): i32 {
+    let a: Vec<i32> = vec.new();
+    a.push(1);
+    let b: Vec<i32> = a;
+    vec.free(a);
+    vec.free(b);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: use of moved value 'a'
+- .exit
+1
+-- */

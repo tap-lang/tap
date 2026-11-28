@@ -1,0 +1,29 @@
+// 枚举载荷构造会把实参搬进去，等价于按值传参。
+//
+// 以前借用检查只对「有函数可查的调用」记录搬走，`E.Item(v)` 这种构造不是函数，
+// 实参的搬走状态没人记：同一个 v 写两次能编过，运行时两个枚举值都攥着同一块
+// 缓冲区，析构两次 —— double free。Codegen 那边一直是按搬走处理的，所以这种程序
+// 在打开自动析构之后才炸出来。
+import std.vec as vec;
+import std.vec.Vec;
+
+enum Holder {
+    Item(Vec<i32>),
+}
+
+fn main(): i32 {
+    let v: Vec<i32> = vec.new<i32>();
+    vec.push(&mut v, 1);
+
+    let first: Holder = Holder.Item(v);
+    // 已经搬走了，v 不能再进第二个载荷。
+    let second: Holder = Holder.Item(v);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: use of moved value 'v'
+- .exit
+1
+-- */

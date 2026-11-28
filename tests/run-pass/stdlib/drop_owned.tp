@@ -1,0 +1,53 @@
+// owned 类型离开作用域时自动释放：不需要手写 free / close。
+//
+// File 这组最有说服力：stdio 的缓冲区只在 fclose 时刷出去，所以「不显式 close
+// 也能读到完整内容」直接证明了自动关闭真的发生了。Vec 这组用 Runtime 的活跃
+// 块计数断言：每次作用域退出都回到基线。
+import std.vec as vec;
+import std.vec.Vec;
+import std.fs as fs;
+import std.fs.File;
+import std.memory as memory;
+
+fn main(): i32 {
+    let path: String = "std_drop_owned.tmp";
+
+    // File：打开、写入、不关闭 —— 块结束时自动 close 并冲刷缓冲区。
+    if (1 > 0) {
+        let out: File = fs.open(path, "wb");
+        fs.write(&out, "auto closed");
+    }
+    let loaded: Result<String, String> = fs.read_text(path);
+    let text: String = unwrap_or(loaded, "");
+    print("content=%s\n", text);
+    fs.remove(path);
+
+    // Vec：作用域退出自动释放内部缓冲区。
+    let baseline: uint = memory.live_alloc_count();
+    if (1 > 0) {
+        let v: Vec<i32> = vec.new();
+        v.push(1);
+        v.push(2);
+        print("vec len=%llu\n", v.len());
+    }
+    print("live after scope=%llu\n", memory.live_alloc_count() - baseline);
+
+    // 循环：每轮新建的 Vec 都在本轮末尾释放，不随迭代次数累积。
+    for (let i: i32 = 0; i < 8; i++) {
+        let v: Vec<i32> = vec.new();
+        v.push(i);
+        v.push(i + 1);
+    }
+    print("live after loop=%llu\n", memory.live_alloc_count() - baseline);
+    return 0;
+}
+
+/** -- test
+- .stdout
+content=auto closed
+vec len=2
+live after scope=0
+live after loop=0
+- .exit
+0
+-- */

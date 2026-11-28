@@ -27,31 +27,31 @@ fn main(): i32 {
 
     // 3. 真实回环连接：listen -> connect -> accept -> send -> receive。
     let server: Socket = unwrap(net.listen_on("127.0.0.1", 0, 8));
-    print("server_open=%d\n", net.is_open(server));
+    print("server_open=%d\n", net.is_open(&server));
 
-    let port: u16 = net.local_port(server);
+    let port: u16 = net.local_port(&server);
     print("port_bound=%d\n", port > 0);
 
     // 同一个端口不能绑两次，第二个 listen_on 应当报错。
     print("port_taken=%d\n", is_err(net.listen_on("127.0.0.1", port, 8)));
 
     let client: Socket = unwrap(net.connect_to("127.0.0.1", port));
-    print("client_open=%d\n", net.is_open(client));
+    print("client_open=%d\n", net.is_open(&client));
 
-    let peer: Socket = unwrap(net.accept_from(server));
-    print("peer_open=%d\n", net.is_open(peer));
+    let peer: Socket = unwrap(net.accept_from(&server));
+    print("peer_open=%d\n", net.is_open(&peer));
 
-    print("sent=%lld\n", net.send_text(client, "ping"));
+    print("sent=%lld\n", net.send_text(&client, "ping"));
 
     let buffer: [u8; 64] = [0; 64];
-    let received: i64 = net.receive(peer, &buffer[0], 64);
+    let received: i64 = net.receive(&peer, &buffer[0], 64);
     print("received=%lld\n", received);
     print("body=%c%c%c%c\n", buffer[0], buffer[1], buffer[2], buffer[3]);
 
     // 反向再走一遍，确认两个方向都能收。
-    print("reply_sent=%lld\n", net.send_text(peer, "pong"));
+    print("reply_sent=%lld\n", net.send_text(&peer, "pong"));
     let back: [u8; 64] = [0; 64];
-    print("reply_received=%lld\n", net.receive(client, &back[0], 64));
+    print("reply_received=%lld\n", net.receive(&client, &back[0], 64));
     print("reply_body=%c%c%c%c\n", back[0], back[1], back[2], back[3]);
 
     // 3b. 裸字节收发：含 NUL 的二进制内容也要能原样过去，不经字符串转换。
@@ -61,21 +61,21 @@ fn main(): i32 {
     binary[2] = 98;     // 'b'
     binary[3] = 255;
     binary[4] = 99;     // 'c'
-    print("bin_sent=%lld\n", net.send_bytes(client, &binary[0], 5));
+    print("bin_sent=%lld\n", net.send_bytes(&client, &binary[0], 5));
     let echo: [u8; 64] = [0; 64];
-    let echo_count: i64 = net.receive(peer, &echo[0], 64);
+    let echo_count: i64 = net.receive(&peer, &echo[0], 64);
     print("bin_received=%lld\n", echo_count);
     print("bin_bytes=%d %d %d %d %d\n", echo[0], echo[1], echo[2], echo[3], echo[4]);
 
-    // 4. 关闭：必须把返回值赋回去，旧副本才会失效。
-    client = net.close_socket(client);
-    peer = net.close_socket(peer);
-    server = net.close_socket(server);
-    print("closed=%d %d %d\n", net.is_open(client), net.is_open(peer), net.is_open(server));
-    print("closed_receive=%lld\n", net.receive(peer, &buffer[0], 64));
-    print("closed_send=%lld\n", net.send_text(client, "x"));
-    print("closed_again=%d\n", net.is_open(net.close_socket(server)));
-    print("closed_port=%d\n", net.local_port(server));
+    // 4. 关闭：原地把 fd 置成 -1，之后 is_open / receive 都安全地返回失败。
+    net.close_socket(&mut client);
+    net.close_socket(&mut peer);
+    net.close_socket(&mut server);
+    print("closed=%d %d %d\n", net.is_open(&client), net.is_open(&peer), net.is_open(&server));
+    print("closed_receive=%lld\n", net.receive(&peer, &buffer[0], 64));
+    print("closed_send=%lld\n", net.send_text(&client, "x"));
+    print("closed_again=%d\n", net.is_open(&server));
+    print("closed_port=%d\n", net.local_port(&server));
 
     // 5. 连不上的端口和非法地址都应当返回 Err，而不是崩溃。
     print("refused=%d\n", is_err(net.connect_to("127.0.0.1", 1)));

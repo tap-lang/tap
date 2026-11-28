@@ -7,11 +7,13 @@ import std.vec.Vec;
 
 fn main(): i32 {
     let result: Result<Vec<String>, String> = fs.read_dir("tests/fixtures/dir_sample");
-    print("is_ok=%d\n", is_ok(result));
+    // Result 是按值传递的：is_ok 会把它整个拿走，所以这里只能 match 一次拿到
+    // 成功值和「是否成功」两件事。
     let names: Vec<String> = match (result) {
         Result.Ok(inner) => inner,
         Result.Err(reason) => vec.new<String>(),
     };
+    print("is_ok=%d\n", names.len() > 0);
     print("count=%u\n", names.len());
     for (let i: uint = 0; i < names.len(); i++) {
         print("%s\n", names.get(i));
@@ -30,17 +32,17 @@ fn main(): i32 {
 
     // 流式版本
     let directory: Dir = fs.open_dir("tests/fixtures/dir_sample");
-    print("open=%d\n", fs.is_dir_open(directory));
+    print("open=%d\n", fs.is_dir_open(&directory));
     let running: bool = true;
     while (running) {
-        let name: String = fs.next_entry(directory);
+        let name: String = fs.next_entry(&mut directory);
         if (name.len() == 0) {
             running = false;
         } else {
             print("stream %s\n", name);
         }
     }
-    print("close=%d\n", fs.close_dir(directory));
+    print("close=%d\n", fs.close_dir(&mut directory));
     return 0;
 }
 

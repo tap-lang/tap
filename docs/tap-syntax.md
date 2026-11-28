@@ -174,7 +174,16 @@ fn identity<T>(value: T): T {
 fn describe<T: Show>(value: T): String {   // 带 trait 约束
     return value.show();
 }
+
+fn copy_out<T: Copy>(values: &Vec<T>, index: uint): T {   // 内建的 Copy 约束
+    return values.get(index);
+}
 ```
+
+`Copy` 是内建约束（不是 trait 声明）：标量、指针、借用、`String`、只由 Copy 字段拼成的
+聚合满足它，`owned` 结构体不满足。标准库用它把「按值拷贝」的接口限制在安全的类型上 ——
+`Vec.get<T: Copy>` 就是这样：owned 元素要按值拷出来会变成两份都拥有同一块资源，
+编译期直接报错，指向 `get_ref`。
 
 `extern fn` 只有签名、没有函数体，结尾是分号。变参 `...` 只能出现在这种 C 声明里，
 或者原样转发给另一个变参函数：
@@ -191,7 +200,7 @@ fn log(fmt: c_string, ...): i32 {   // 普通函数的变参只能转发，不�
 ### 4.2 struct
 
 ```text
-['pub'] 'struct' 名字 ['<' 类型参数 '>'] '{' 字段 {',' 字段} [','] '}'
+['pub'] 'struct' 名字 ['<' 类型参数 '>'] ['owned'] '{' 字段 {',' 字段} [','] '}'
 字段 := 标识符 ':' 类型
 ```
 
@@ -204,6 +213,17 @@ struct Point {
 
 - 至少一个字段；**不支持默认字段值**、不支持字段省略初始化。
 - struct 是值类型：赋值、传参、返回都是拷贝。
+- 名字后面写 `owned` 表示这个类型**拥有堆资源**（缓冲区、文件句柄……），于是它不是
+  拷贝类型而是**移动类型**：按值使用等于搬走，原变量之后不能再用。详见
+  [借用文档的「移动语义」](borrow.md#移动语义owned-类型)。
+
+```tap
+pub struct Vec<T> owned {
+    data: *T,
+    len: uint,
+    cap: uint,
+}
+```
 
 ### 4.3 enum
 
@@ -518,6 +538,8 @@ fn main(): i32 {
 
 1. **函数无前置声明**：直接调用后面定义的函数即可，编译器自己收齐。
 2. **值语义**：struct、数组、`String` 赋值/传参都是拷贝；要避免拷贝就传 `&T`。
+   `owned` 结构体（`Vec`、`File`、`Socket`……）例外：它们按值传参是**搬走**，
+   之后原变量不能再用。
 3. **借用检查**：`&T` 共享借用、`&mut T` 独占借用，同一作用域内二者不能同时存在；
    需要修改时函数签名要写 `&mut T`，调用处写 `&mut value`。借用检查在编译期完成（NLL 风格）。
 4. **`?` 传播**：只能用在返回 `Result<T, E>` 的函数里，`Option` 式的空值不适用。

@@ -32,6 +32,7 @@ extern fn __tap_socket_recv(handle: i64, buffer: *u8, length: uint): i64;
 extern fn __tap_socket_send(handle: i64, buffer: *u8, length: uint): i64;
 extern fn __tap_socket_send_text(handle: i64, data: String): i64;
 extern fn __tap_socket_close(handle: i64): i32;
+extern fn __tap_live_socket_count(): uint;
 
 // 地址族：IPv4。sockaddr_in 里 family 字段的值，两平台一致。
 pub const AF_INET: i32 = 2;
@@ -43,7 +44,7 @@ pub const SOCK_STREAM: i32 = 1;
 pub const ADDRESS_LENGTH: u32 = 16;
 
 // 一个套接字。`fd` 小于 0 表示已关闭或者创建失败，不要直接读写它。
-pub struct Socket {
+pub struct Socket owned {
     fd: i64,
 }
 
@@ -94,11 +95,21 @@ pub fn parse_ipv4(host: String): Result<[u8; 4], String> {
 // htons 返回的 u16 要靠「内存布局」才是网络序，而 tap 的整数是数值语义，再从数值里拆
 // 字节就得先知道宿主机端序了；直接按数值拆反而端序无关。
 pub fn build_address(host: String, port: u16): Result<[u8; 16], String> {
+    // 用 match 而不是 is_err + unwrap：Result 是按值传递的，先问一次「成功吗」
+    // 就把值交出去了，后面取不出来。match 一次拿到底。
     let parsed: Result<[u8; 4], String> = parse_ipv4(host);
-    if (is_err(parsed)) {
-        return Result<[u8; 16], String>.Err("invalid IPv4 address");
+    let host_bytes: [u8; 4] = [0; 4];
+    match (parsed) {
+        Result.Ok(bytes) => {
+            host_bytes[0] = bytes[0];
+            host_bytes[1] = bytes[1];
+            host_bytes[2] = bytes[2];
+            host_bytes[3] = bytes[3];
+        }
+        Result.Err(reason) => {
+            return Result<[u8; 16], String>.Err("invalid IPv4 address");
+        }
     }
-    let host_bytes: [u8; 4] = unwrap(parsed);
 
     let address: [u8; 16] = [0; 16];
     address[0] = AF_INET;
@@ -112,7 +123,7 @@ pub fn build_address(host: String, port: u16): Result<[u8; 16], String> {
 }
 
 // 是否持有有效句柄。创建失败、或者 close_socket 返回的那个句柄都返回 false。
-pub fn is_open(socket: Socket): bool {
+pub fn is_open(socket: &Socket): bool {
     return socket.fd >= 0;
 }
 
@@ -123,10 +134,17 @@ pub fn is_open(socket: Socket): bool {
 // 地址非法、端口被占用或权限不足时返回 Err。
 pub fn listen_on(host: String, port: u16, backlog: i32): Result<Socket, String> {
     let built: Result<[u8; 16], String> = build_address(host, port);
-    if (is_err(built)) {
-        return Result<Socket, String>.Err("invalid IPv4 address");
+    let address: [u8; 16] = [0; 16];
+    match (built) {
+        Result.Ok(bytes) => {
+            for (let i: uint = 0; i < 16; i++) {
+                address[i] = bytes[i];
+            }
+        }
+        Result.Err(reason) => {
+            return Result<Socket, String>.Err("invalid IPv4 address");
+        }
     }
-    let address: [u8; 16] = unwrap(built);
 
     let fd: i64 = __tap_socket_create();
     if (fd < 0) {
@@ -148,10 +166,17 @@ pub fn listen_on(host: String, port: u16, backlog: i32): Result<Socket, String> 
 // 注意这是阻塞连接：对方不回应会一直等，而且不像 C 那样有超时选项。
 pub fn connect_to(host: String, port: u16): Result<Socket, String> {
     let built: Result<[u8; 16], String> = build_address(host, port);
-    if (is_err(built)) {
-        return Result<Socket, String>.Err("invalid IPv4 address");
+    let address: [u8; 16] = [0; 16];
+    match (built) {
+        Result.Ok(bytes) => {
+            for (let i: uint = 0; i < 16; i++) {
+                address[i] = bytes[i];
+            }
+        }
+        Result.Err(reason) => {
+            return Result<Socket, String>.Err("invalid IPv4 address");
+        }
     }
-    let address: [u8; 16] = unwrap(built);
 
     let fd: i64 = __tap_socket_create();
     if (fd < 0) {
@@ -168,7 +193,7 @@ pub fn connect_to(host: String, port: u16): Result<Socket, String> {
 // 传入的句柄已关闭、或者底层 accept 失败时返回 Err。
 //
 // 对端地址这里不返回，所以底层也不需要接收它的缓冲区。
-pub fn accept_from(server: Socket): Result<Socket, String> {
+pub fn accept_from(server: &Socket): Result<Socket, String> {
     if (!is_open(server)) {
         return Result<Socket, String>.Err("socket is closed");
     }
@@ -181,7 +206,7 @@ pub fn accept_from(server: Socket): Result<Socket, String> {
 
 // 返回套接字实际绑定的端口；句柄无效或查询失败时返回 0。
 // 服务器绑定端口 0 之后靠它取回内核分配的端口。
-pub fn local_port(socket: Socket): u16 {
+pub fn local_port(socket: &Socket): u16 {
     if (!is_open(socket)) {
         return 0;
     }
@@ -199,7 +224,7 @@ pub fn local_port(socket: Socket): u16 {
 // 阻塞直到有数据或连接结束，缓冲区由调用方提供，本函数不分配内存。
 //
 // 收到的字节不会被当成字符串处理，所以内容里含 NUL 也不会出事——逐字节读 buffer 即可。
-pub fn receive(socket: Socket, buffer: *u8, capacity: uint): i64 {
+pub fn receive(socket: &Socket, buffer: *u8, capacity: uint): i64 {
     if (!is_open(socket)) {
         return -1;
     }
@@ -210,7 +235,7 @@ pub fn receive(socket: Socket, buffer: *u8, capacity: uint): i64 {
 //
 // 一次 send 不保证把数据发完，返回小于 data.len() 时调用方要自己接着发剩下的部分
 // （tap 还没有指针算术，切不出「后半段字符串」，所以这里没有提供自动重发的 send_all）。
-pub fn send_text(socket: Socket, data: String): i64 {
+pub fn send_text(socket: &Socket, data: String): i64 {
     if (!is_open(socket)) {
         return -1;
     }
@@ -221,24 +246,39 @@ pub fn send_text(socket: Socket, data: String): i64 {
 //
 // 和 receive 配对：收到的是裸字节，直接丢回 send_bytes 就能原样回显，内容里含 NUL
 // 也没问题——send_text 只收字符串，发不出这种数据。
-pub fn send_bytes(socket: Socket, buffer: *u8, length: uint): i64 {
+pub fn send_bytes(socket: &Socket, buffer: *u8, length: uint): i64 {
     if (!is_open(socket)) {
         return -1;
     }
     return __tap_socket_send(socket.fd, buffer, length);
 }
 
-// 关闭套接字，返回关闭后的句柄（fd 变成 -1）。
+// 关闭套接字，成功返回 0；对已经关闭的句柄重复调用是安全的。
 //
-// 因为 Socket 是值类型，关闭的效果只能通过返回值传出去，所以用法是：
-//     socket = net.close_socket(socket);
-// 忘了赋值的话，手里的旧副本仍然带着原来的 fd，is_open 会误判成还开着；
-// 而那个 fd 可能已经被系统分配给了别的连接，继续用就是操作别人的连接。
+// 接收 `&mut Socket` 并把 fd 置成 -1：关闭之后 is_open 立刻返回 false，手里这个
+// 变量不可能再被误用成一个「还开着」的句柄。
 //
-// 对已经关闭的句柄重复调用是安全的，不会有副作用。
-pub fn close_socket(socket: Socket): Socket {
-    if (is_open(socket)) {
+// 老写法是 `socket = net.close_socket(socket)` —— 按值收、返回新句柄。忘赋值就
+// 会留着旧 fd 继续用，而那个 fd 可能已经分配给别的连接了。改成原地写回之后，
+// 这层「记得赋回」的约定不再需要。
+pub fn close_socket(socket: &mut Socket): i32 {
+    if (socket.fd >= 0) {
         __tap_socket_close(socket.fd);
     }
-    return Socket { fd: -1 };
+    socket.fd = -1;
+    return 0;
+}
+
+// 析构入口：`Socket` 离开作用域时由编译器调用。
+//
+// 自动析构只按名字找 `drop` / `free` / `close`（见 src/codegen.c 的 drop_glue_names），
+// 所以这里必须叫 `drop` —— 叫 `close_socket` 编译器就认不出来，不写 close 的套接字
+// 每个都漏一枚 fd。
+pub fn drop(socket: &mut Socket): i32 {
+    return close_socket(socket);
+}
+
+// 当前还开着的套接字数量。只给测试做泄漏断言用。
+pub fn live_socket_count(): uint {
+    return __tap_live_socket_count();
 }

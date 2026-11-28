@@ -262,10 +262,11 @@ libc 的 `exit`**，因为那会占住 LLVM 模块里的 `exit` 符号，和 Pre
 | `__tap_file_eof(handle): i32` | 是否已到末尾；句柄无效返回 `0` |
 | `__tap_file_remove(path): i32` | 删除文件；成功返回 `0` |
 
-**登记表是必需的，不是可选的优化**：tap 的 struct 是值类型，`close()` 拿到的是副本，无法把
-调用方手里的句柄置空；而 `fclose` 之后指针值不变，再读写就是 use-after-close。Runtime 记录
-当前打开的句柄（上限 64，超出时 `open` 失败），把已关闭的句柄判定为无效，于是误用只会得到
-空结果或 `-1`，而不是崩溃。
+**登记表是兜底，不是主防线**：`std.fs.close` 收 `&mut File`，关完把 `handle` 置成 null，
+所以在 tap 侧关闭后的句柄本来就是空的。但裸指针可以绕过这层写回（`File` 是 `owned`，
+`let f2 = f;` 会被编译器拦住，`*i8` 之类的原始指针却不行），而 `fclose` 之后指针值不变，
+再读写就是 use-after-close。Runtime 因此记录当前打开的句柄（上限 64，超出时 `open` 失败），
+把已关闭的句柄判定为无效，于是误用只会得到空结果或 `-1`，而不是崩溃。
 
 ## 进程与管道 ABI
 
@@ -356,6 +357,9 @@ Runtime 还提供堆内存管理函数，供后续指针类型、可变数组或
 | `__tap_malloc(size): *T` | 分配堆内存；`size == 0` 时按 1 字节处理 |
 | `__tap_realloc(pointer, size): *T` | 调整堆内存大小；`size == 0` 时按 1 字节处理 |
 | `__tap_free(pointer): i32` | 释放堆内存；`NULL` 指针安全无操作；返回 `0` |
+| `__tap_live_alloc_count(): u64` | 当前存活的堆块数量，仅供诊断和测试（`memory.live_alloc_count()`） |
+| `__tap_live_dir_count(): u64` | 当前还开着的目录数量，仅供诊断和测试（`fs.live_dir_count()`） |
+| `__tap_live_socket_count(): u64` | 当前还开着的套接字数量，仅供诊断和测试（`net.live_socket_count()`） |
 
 这些函数由 `std.memory` 封装，底层 ABI 声明不需要出现在普通程序或其他容器模块中。
 需要直接管理堆内存时使用 `memory.malloc/realloc/free`；业务代码仍应优先使用

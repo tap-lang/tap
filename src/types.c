@@ -186,3 +186,118 @@ int tap_split_qualified_name(const char *name, char **base_out,
     *field_out = dot + 1;
     return 1;
 }
+
+// ---------------------------------------------------------------------------
+// 值语义：拷贝还是移动
+// ---------------------------------------------------------------------------
+//
+// tap 的类型分成两类：
+//
+//   * **Copy**：赋值 / 传参只是逐字节复制，两份互不影响（标量、指针、引用、
+//     定长数组、String、只由 Copy 字段拼成的结构体）；
+//   * **Move**（`owned`）：值里握着堆资源，复制一份就是两个主人，释放时必然
+//     double free。这类值按值使用等于**搬走**，原变量之后不再可用。
+//
+// 判定必须递归：结构体只要有一个 `owned` 字段（或者 String 之外的资源）就整体
+// 是 Move；引用和指针不再往下看 —— 它们指向的东西不归这个值所有。
+//
+// 深度上限只防呆：自引用类型必须经过指针，而指针是递归终点，所以正常类型不会
+// 触到它。真触到了按 Copy 处理（保守方向：不拦人）。
+#define TAP_TYPE_DEPTH_LIMIT 32
+
+static int type_is_copy_depth(ProgramNode *program, const VarTypeNode *type,
+                              int depth) {
+    if (!type || depth > TAP_TYPE_DEPTH_LIMIT) return 1;
+    // 指针 / 借用 / 函数指针都是「句柄」，复制句柄合法；借用的别名与寿命由借用
+    // 检查负责，和值的所有权是两件事。
+    if (type->is_pointer || type->is_reference || type->is_function_pointer) {
+        return 1;
+    }
+    if (type->is_array) {
+        return type_is_copy_depth(program, type->element_type, depth + 1);
+    }
+    // String 是引用计数的不可变值：赋值只是把计数 +1，两边都能用。
+    if (type->type == LITERAL_STRING) return 1;
+    // 具名类型：泛型实参（`Vec`）和载荷枚举（`Result`）的降级结构体都可能把名字
+    // 放在 struct_name 或 enum_name 上，两个都认，否则 `Vec<i32>` 会被当成标量。
+    const char *named = type->struct_name ? type->struct_name : type->enum_name;
+    if (named) {
+        StructNode *structure = tap_find_struct(program, named);
+        if (structure) {
+            if (structure->is_owned) return 0;
+            for (ASTNode *node = structure->fields; node; node = node->next) {
+                if (!type_is_copy_depth(program,
+                                        ((StructFieldNode *)node)->field_type,
+                                        depth + 1)) {
+                    return 0;
+                }
+            }
+            return 1;
+        }
+        EnumNode *enumeration = tap_find_enum(program, named);
+        if (!enumeration) return 1;
+        for (ASTNode *node = enumeration->variants; node; node = node->next) {
+            EnumVariantNode *variant = (EnumVariantNode *)node;
+            for (ASTNode *payload = variant->payload_types; payload;
+                 payload = payload->next) {
+                if (!type_is_copy_depth(program, (VarTypeNode *)payload,
+                                        depth + 1)) {
+                    return 0;
+                }
+            }
+        }
+        return 1;
+    }
+    return 1; // 标量
+}
+
+static int type_needs_drop_depth(ProgramNode *program, const VarTypeNode *type,
+                                 int depth) {
+    if (!type || depth > TAP_TYPE_DEPTH_LIMIT) return 0;
+    if (type->is_pointer || type->is_reference || type->is_function_pointer) {
+        return 0;
+    }
+    if (type->is_array) {
+        return type_needs_drop_depth(program, type->element_type, depth + 1);
+    }
+    // String 的释放是引用计数。它自己可拷贝，但确实需要在离开作用域时 release
+    // 一份引用 —— 这两件事不矛盾。
+    if (type->type == LITERAL_STRING) return 1;
+    const char *named = type->struct_name ? type->struct_name : type->enum_name;
+    if (named) {
+        StructNode *structure = tap_find_struct(program, named);
+        if (structure) {
+            if (structure->is_owned) return 1;
+            for (ASTNode *node = structure->fields; node; node = node->next) {
+                if (type_needs_drop_depth(program,
+                                          ((StructFieldNode *)node)->field_type,
+                                          depth + 1)) {
+                    return 1;
+                }
+            }
+            return 0;
+        }
+        EnumNode *enumeration = tap_find_enum(program, named);
+        if (!enumeration) return 0;
+        for (ASTNode *node = enumeration->variants; node; node = node->next) {
+            EnumVariantNode *variant = (EnumVariantNode *)node;
+            for (ASTNode *payload = variant->payload_types; payload;
+                 payload = payload->next) {
+                if (type_needs_drop_depth(program, (VarTypeNode *)payload,
+                                          depth + 1)) {
+                    return 1;
+                }
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+int tap_type_is_copy(ProgramNode *program, const VarTypeNode *type) {
+    return type_is_copy_depth(program, type, 0);
+}
+
+int tap_type_needs_drop(ProgramNode *program, const VarTypeNode *type) {
+    return type_needs_drop_depth(program, type, 0);
+}

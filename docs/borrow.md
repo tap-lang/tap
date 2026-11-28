@@ -357,6 +357,157 @@ fn bad_array(values: &i32): &i32 {
 同样地，`&values.data[0]`（`data` 是 `*T`）算作函数外 —— 元素在堆上，`Vec` 活着
 就一直有效。
 
+## 移动语义：`owned` 类型
+
+借用检查回答「引用会不会悬垂」，移动检查回答另一个问题：**值还在不在原地**。
+
+```text
+let a: Vec<i32> = vec.new();
+a.push(1);
+let b: Vec<i32> = a;     // a 的值搬进 b
+print("%llu\n", a.len());   // error: use of moved value 'a'
+```
+
+以前 `let b = a;` 只是把 `{data, len, cap}` 逐字节复制一份，两个变量指向同一块
+缓冲区；两份都 `free` 就是 `double free`，只留一份又不知道哪份才算数。现在这类值
+按值使用等于**搬走**：搬完之后原变量空了，再用就是编译错误。
+
+### 哪些类型会被搬走
+
+结构体可以在名字后面（泛型参数之后）写 `owned`，声明「这个类型拥有堆上的资源」：
+
+```text
+pub struct Vec<T> owned {
+    data: *T,
+    len: uint,
+    cap: uint,
+}
+```
+
+判定是递归的（见 `src/types.c` 的 `tap_type_is_copy`）：
+
+| 类型 | 语义 | 说明 |
+| --- | --- | --- |
+| 标量、`*T`、`&T`、`&mut T`、函数指针 | Copy | 复制句柄不产生第二个主人 |
+| `String` | Copy | 引用计数：复制只是把计数 +1 |
+| 定长数组 `[T; N]` | 跟元素走 | 元素是 Move 就整体 Move |
+| `owned` 结构体 | Move | 显式声明拥有资源 |
+| 含 `owned` 字段的结构体 / 枚举 | Move | 有一个字段是 Move 就整体 Move（`StringBuilder` 里的 `ByteVec` 就是这样） |
+| 其余结构体 / 枚举 | Copy | 只由 Copy 字段拼成 |
+
+标准库里的 `Vec` / `ByteVec` / `StringBuilder` / `File` / `Dir` / `Socket` 都是
+`owned`。它们的读操作收 `&T`（看一眼不动所有权），关闭 / 释放收 `&mut T`（原地
+把句柄置空）或者按值收（彻底吃掉）。
+
+### 哪些动作算搬走
+
+| 位置 | 例子 | 搬走的是 |
+| --- | --- | --- |
+| `let` 绑定 | `let b = a;` | 右值里的变量 |
+| 赋值 | `a = b;` | 右值里的变量（左值槽重新变成「有值」） |
+| 按值传参 | `consume(v)` / `v.consume()` | 实参 / 接收者 |
+| 按值返回 | `return v;` | 返回的变量 |
+| `match` 的匹配值 | `match (v) { ... }` | 被匹配的变量 |
+
+搬走之后再读、取地址、调方法、或者再搬一次，都会报 `use of moved value`。
+**重新赋值可以恢复**：
+
+```text
+let a: Vec<i32> = vec.new();
+let b: Vec<i32> = a;    // a 空了
+a = vec.new();          // 槽里又有值了
+a.push(1);              // 合法
+```
+
+### 搬走期间不能有活的借用
+
+搬走会把存储里的指针交给别人，所有指向它的引用都会悬垂，所以借用还活着时不能搬：
+
+```text
+let a: Buffer = Buffer { data: null, length: 3 };
+let view: &Buffer = &a;
+let b: Buffer = a;          // error: cannot move out of 'a' because it is borrowed
+```
+
+这条比写入更严格：写入只和 `&mut` 冲突，搬走和**任何**借用都冲突 —— 共享借用的
+调用方也握着一个即将失效的地址。
+
+### 控制流汇合
+
+- **分支取并集**：一条路搬走了、另一条没搬，汇合后按「已搬走」处理。宁可要求重新
+  赋值，也不让悬垂值从没走的那条路溜出去。
+- **以 `return` / `break` / `continue` 结束的分支不参与合并**：那条路不会走到汇合点，
+  所以 `if (x) { return parts; } ... return parts;` 是合法的。
+- **循环体**：循环可能一次都不执行，所以退出循环后的状态 = 进入前 ∪ 执行后。在循环里
+  搬走一个循环外声明的变量，循环之后再用就会报错。
+
+### 粒度是字段路径
+
+搬走 `value.items` 之后，`value.keys` 照常能用，但读整个 `value` 就不行了 ——
+里面缺了一块：
+
+```text
+let items: Vec<Json> = value.items;      // 只搬走 items
+let keys: Vec<String> = value.keys;      // 合法：兄弟字段还在
+print("%d\n", value.kind);              // 合法：标量字段没被动过
+let copy: Json = value;                  // error: use of partially moved value 'value'
+```
+
+重新写回那个字段（`value.items = vec.new();`）就把这块存储标回「有值」，可以继续
+整体使用。
+
+`match` 的载荷绑定是新的变量，不受被匹配值的搬走状态影响。
+- `is_ok` / `is_err` / `unwrap` 都**按值**收 `Result`（和 Rust 的 `unwrap(self)`
+  一致），所以「先 `is_ok` 再 `unwrap`」会报搬走 —— 用 `match` 一次拿到底，或者
+  先 `let value = ...` 再传 `&value`。
+
+### 离开作用域自动析构
+
+搬到新主人手里的资源不会自己消失，所以 `owned` 类型退出作用域时，Codegen 会调用它
+自己的析构函数（按名字找 `drop` → `free` → `close`）：
+
+| 类型 | 析构函数 | 做什么 |
+| --- | --- | --- |
+| `Vec<T>` / `ByteVec` | `free`（按值收） | 还缓冲区（**不**逐元素析构） |
+| `StringBuilder` | `free` | 还内部的 `ByteVec` |
+| `File` | `close`（`&mut`） | 关句柄并置空，重复关闭安全 |
+| `Dir` | `drop` → `close_dir`（`&mut`） | 关目录句柄并置空 |
+| `Socket` | `drop` → `close_socket`（`&mut`） | 关 fd 并置 -1 |
+
+名字必须是 `drop` / `free` / `close` 三者之一 —— 查找就是按这三个名字做的。`Dir` 和
+`Socket` 真正的关闭函数叫 `close_dir` / `close_socket`，所以 std 里各补了一个 `drop`
+转发；少了这层转发，不写显式 close 就每个都漏一个句柄（`Dir` 漏 Runtime 私有的目录
+结构，`Socket` 漏一枚 fd），而且编译期看不出任何异常。
+
+配套规则：
+
+- **搬走的值不再析构**：`vec.free(v)` 之后 `v` 是空壳，作用域退出时不会再 free 一次。
+- **String 走引用计数**：`String` 是 Copy，离开作用域只 release 一份引用，和 owned
+  析构是两条独立的路；聚合里的 String 字段被递归 release。
+- **覆写旧值先析构旧值**：`v = vec.new();` 的前一行相当于 `vec.free(v)`。
+- **`break` / `continue` 先析构**：跳转前把循环体里已声明的变量还掉，否则每跳一次漏一块。
+- **`return` 与 `?` 都先析构**：`?` 的失败路径和 `return` 走同一套收尾，所以
+  `let buffer = vec.new(); let text = f()?;` 在失败时不会漏掉 buffer。
+- **`match` 的载荷绑定是新主人**：绑走的是句柄类载荷时，由绑定在分支结束时释放；
+  被匹配变量只剩空壳 —— 跳过它的 owned 析构、只放 String 引用，否则两边各释放一次。
+- **枚举构造按搬走处理**：`E.Item(v)` 之后 `v` 不能再用了（`use of moved value`），
+  载荷里只留一份所有权。
+- **枚举按 tag 析构**：`Result<File, String>` 这类值离开作用域时只析构**激活变体**的
+  载荷。降级后的枚举是「tag + 所有变体载荷展平」，未激活变体的字段是零值占位 —— 一律
+  遍历会把零值当真句柄：`Socket.fd == 0` 看着是个有效 fd，一关就把 stdin 关了。
+- **字段搬走按变量粒度处理**：`let items = value.items;` 之后整个 `value` 不再析构，
+  兄弟字段的资源会漏一次（泄漏优于重复释放）。
+
+### 还没做的
+
+- **`Vec.free` 不递归析构元素**：`Vec<Vec<T>>` 外层 free 只还自己的缓冲区。
+- **带 String 的 owned 载荷**：`Vec<String>`、含 String 字段的自定义结构当作 `match`
+  载荷时，绑定只接管 String 之外的部分（String 引用仍归被匹配值），句柄那部分会漏
+  一次。原因是复制字段时没有 retain，两边都放会多减一次引用计数。
+- **字段覆盖旧值不释放**：`p.field = 新值` 不析构旧值（字段可能还没初始化过）。
+- **drop 标记**：Rust 用 drop flag 处理「某个分支里才初始化」的变量，这里按「可能
+  未初始化就跳过」+「泄漏优于重复释放」取舍。
+
 ## 借用的寿命到「最后一次使用」为止（NLL）
 
 `&mut x` 绑定到变量之后，独占 `x` 到**这个引用最后一次被使用**的那条语句为止，

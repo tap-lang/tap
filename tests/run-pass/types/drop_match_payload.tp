@@ -1,0 +1,35 @@
+// match 把载荷搬出来之后，被匹配变量手里的那份就是空壳：不能再析构一次。
+//
+// 以前 `Result<Vec<i32>, String>` 走完 match 会出现两份都认为自己拥有同一个 Vec
+// 缓冲区的副本 —— 作用域退出时 free 两次。现在 Codegen 会把被匹配变量标成
+// 「owned 部分已搬走」：跳过它自己的析构，只放掉 String 引用。
+import std.vec as vec;
+import std.vec.Vec;
+
+fn pick(flag: bool): Result<Vec<i32>, String> {
+    if (flag) {
+        let values: Vec<i32> = vec.new<i32>();
+        vec.push(&mut values, 5);
+        return Result<Vec<i32>, String>.Ok(values);
+    }
+    return Result<Vec<i32>, String>.Err("empty");
+}
+
+fn main(): i32 {
+    let result: Result<Vec<i32>, String> = pick(true);
+    let values: Vec<i32> = match (result) {
+        Result.Ok(payload) => payload,
+        Result.Err(reason) => vec.new<i32>(),
+    };
+    print("len=%u\n", values.len());
+    print("first=%d\n", values.get(0));
+    return 0;
+}
+
+/** -- test
+- .stdout
+len=1
+first=5
+- .exit
+0
+-- */

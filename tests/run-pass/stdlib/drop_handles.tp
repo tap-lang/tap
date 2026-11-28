@@ -1,0 +1,60 @@
+// Dir / Socket 离开作用域时自动关闭。
+//
+// 这两个类型的关闭函数原本叫 `close_dir` / `close_socket`，不在自动析构的名字白名单
+// （drop / free / close）里，所以不写显式 close 就每个都漏一个句柄：Dir 漏 Runtime
+// 私有的目录结构，Socket 漏一枚 fd。std 里补了 `drop` 转发之后由编译器接管。
+//
+// 断言方式是 Runtime 的存活计数：循环里只 open 不 close，退出循环后计数必须回到基线。
+import std.fs as fs;
+import std.fs.Dir;
+import std.net as net;
+import std.net.Socket;
+
+fn main(): i32 {
+    let dir_base: uint = fs.live_dir_count();
+    for (let i: i32 = 0; i < 20; i++) {
+        let directory: Dir = fs.open_dir("tests/fixtures/dir_sample");
+        if (!fs.is_dir_open(&directory)) {
+            print("dir_open_failed\n");
+            return 1;
+        }
+    }
+    print("dirs=%lld\n", fs.live_dir_count() as i64 - dir_base as i64);
+
+    let socket_base: uint = net.live_socket_count();
+    for (let i: i32 = 0; i < 20; i++) {
+        let server: Socket = unwrap(net.listen_on("127.0.0.1", 0, 8));
+        if (!net.is_open(&server)) {
+            print("socket_open_failed\n");
+            return 1;
+        }
+    }
+    print("sockets=%lld\n", net.live_socket_count() as i64 - socket_base as i64);
+
+    // 显式关闭之后再进作用域，不应该被析构第二次（close 之后句柄是空的）。
+    let server: Socket = unwrap(net.listen_on("127.0.0.1", 0, 8));
+    net.close_socket(&mut server);
+    print("after_manual_close=%d\n", net.is_open(&server));
+
+    // 句柄作为 match 载荷：留在分支里用完就关，不搬出去也不该漏。
+    let matched_base: uint = net.live_socket_count();
+    for (let i: i32 = 0; i < 20; i++) {
+        let port: u16 = match (net.listen_on("127.0.0.1", 0, 8)) {
+            Result.Ok(bound) => net.local_port(&bound),
+            Result.Err(reason) => 0 as u16,
+        };
+    }
+    print("matched_sockets=%lld\n",
+          net.live_socket_count() as i64 - matched_base as i64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+dirs=0
+sockets=0
+after_manual_close=0
+matched_sockets=0
+- .exit
+0
+-- */

@@ -7,7 +7,7 @@ extern fn __tap_string_copy_bytes(value: String, destination: *u8, length: uint)
 // 使用堆内存保存可变长度字节；len 是有效长度，cap 是已分配容量。
 //
 // 和 `std.vec.Vec` 一样：读操作接收 `&ByteVec`，写操作接收 `&mut ByteVec`。
-pub struct ByteVec {
+pub struct ByteVec owned {
     data: *u8,
     len: uint,
     cap: uint,

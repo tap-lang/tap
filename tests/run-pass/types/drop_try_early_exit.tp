@@ -1,0 +1,40 @@
+// `?` 的失败路径等同于提前 return，必须先清理本帧的局部变量。
+//
+// 以前 Err 分支直接 `ret` 回调用者，绕过了 emit_function_exit_cleanup：`let buffer =
+// vec.new();  let text = f()?;` 里 buffer 的缓冲区每失败一次就漏一份。普通 `return`
+// 一直是干净的，所以这个问题只在带 `?` 的函数里出现。
+import std.vec as vec;
+import std.vec.Vec;
+import std.memory as memory;
+import std.fs;
+
+fn fail_fast(): Result<i32, String> {
+    let buffer: Vec<i32> = vec.new<i32>();
+    vec.push(&mut buffer, 1);
+    vec.push(&mut buffer, 2);
+    // 这个路径必然失败：? 直接把 Err 交回调用者，buffer 要跟着释放。
+    let text: String = fs.read_text("/nonexistent-tap-test-path")?;
+    return Result<i32, String>.Ok(0);
+}
+
+fn main(): i32 {
+    let base: uint = memory.live_alloc_count();
+    let errors: i32 = 0;
+    for (let i: i32 = 0; i < 100; i++) {
+        let result: Result<i32, String> = fail_fast();
+        if (is_err(result)) {
+            errors = errors + 1;
+        }
+    }
+    print("errors=%d\n", errors);
+    print("leak=%lld\n", memory.live_alloc_count() as i64 - base as i64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+errors=100
+leak=0
+- .exit
+0
+-- */

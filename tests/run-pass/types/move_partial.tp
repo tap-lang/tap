@@ -1,0 +1,39 @@
+// 部分移动：owned 聚合的字段可以逐个搬走，搬走的那个字段失效，其他字段照常。
+//
+// 粒度是字段路径而不是整个变量 —— 否则 `let items = value.items; let keys =
+// value.keys;` 这种「把一个结构体拆成几份拿走」的写法就没法写了。
+import std.vec as vec;
+import std.vec.Vec;
+
+struct Pair owned {
+    left: Vec<i32>,
+    right: Vec<i32>,
+}
+
+fn drain(values: Vec<i32>): i64 {
+    let sum: i64 = 0;
+    for (let i: uint = 0; i < values.len(); i++) {
+        sum = sum + values.get(i) as i64;
+    }
+    vec.free(values);
+    return sum;
+}
+
+fn main(): i32 {
+    let pair: Pair = Pair { left: vec.new<i32>(), right: vec.new<i32>() };
+    pair.left.push(3);
+    pair.right.push(4);
+
+    // 两个字段分别搬走，互不影响。
+    let left: Vec<i32> = pair.left;
+    let right: Vec<i32> = pair.right;
+    print("left=%lld right=%lld\n", drain(left), drain(right));
+    return 0;
+}
+
+/** -- test
+- .stdout
+left=3 right=4
+- .exit
+0
+-- */

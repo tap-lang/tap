@@ -45,6 +45,18 @@ EnumNode *tap_find_enum(ProgramNode *program, const char *name);
 StructFieldNode *tap_find_struct_field(StructNode *structure, const char *name,
                                        unsigned *index_out);
 
+// 这个类型能不能按 Copy 语义使用（赋值 / 传参 / 返回都只是复制）。
+//
+// 1 表示 Copy；0 表示 Move —— 值里握着堆资源（`owned` 结构体，或者含 `owned`
+// 字段的聚合），按值使用等于把值搬走。Borrow 检查据此拒绝「用已经搬走的变量」。
+int tap_type_is_copy(ProgramNode *program, const VarTypeNode *type);
+
+// 这个类型离开作用域时有没有东西要释放。
+//
+// 1 表示有：String（引用计数 release）、`owned` 结构体，以及含这类字段的聚合。
+// Codegen 的 drop glue 只对返回 1 的类型展开，避免给纯标量发空指令。
+int tap_type_needs_drop(ProgramNode *program, const VarTypeNode *type);
+
 // 把 `base.field` 形式的限定名按**最后一个**点拆开，成功返回 1。
 //
 // 按最后一个点切是这里的核心约定：模块私有枚举被改名成 `__tap_module_0.E.B`

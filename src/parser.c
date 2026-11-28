@@ -812,6 +812,14 @@ static StructNode *parse_struct(Parser *parser) {
         consume(parser, TOKEN_GREATER_THAN);
     }
 
+    // `owned` 是上下文关键字：只出现在结构体名（含泛型参数）之后、`{` 之前。
+    // 单独一个关键字会污染标识符空间，而这里不可能有歧义 —— 后面只能跟 `{`。
+    if (parser->current_token->type == TOKEN_IDENTIFIER &&
+        strcmp(parser->current_token->lexeme, "owned") == 0) {
+        struct_node->is_owned = 1;
+        consume(parser, TOKEN_IDENTIFIER);
+    }
+
     consume(parser, TOKEN_LBRACE);
     if (parser->current_token->type == TOKEN_RBRACE) {
         parser_error(parser, "struct must declare at least one field"); // 中文：结构体必须至少声明一个字段

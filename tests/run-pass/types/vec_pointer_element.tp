@@ -13,7 +13,7 @@ struct Symbol {
     value: i32,
 }
 
-fn lookup(table: Vec<*Symbol>, name: String): i32 {
+fn lookup(table: &Vec<*Symbol>, name: String): i32 {
     for (let i: i64 = 0; i < table.len(); i = i + 1) {
         let entry: *Symbol = table.get(i);
         if (entry.name == name) {
@@ -36,9 +36,9 @@ fn main(): i32 {
     b.value = 22;
     table.push(b);
 
-    print("alpha: %d\n", lookup(table, "alpha"));
-    print("beta: %d\n", lookup(table, "beta"));
-    print("missing: %d\n", lookup(table, "gamma"));
+    print("alpha: %d\n", lookup(&table, "alpha"));
+    print("beta: %d\n", lookup(&table, "beta"));
+    print("missing: %d\n", lookup(&table, "gamma"));
     return 0;
 }
 

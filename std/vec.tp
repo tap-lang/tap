@@ -5,7 +5,7 @@ import std.memory as memory;
 // 读操作接收 `&Vec<T>`，写操作接收 `&mut Vec<T>`：
 //   - 写操作不再「整体读出来、改完、整体写回」，省掉一次结构体拷贝；
 //   - 更重要的是借用检查能拦住「拿着元素引用去 push」—— 扩容会让那个引用悬垂。
-pub struct Vec<T> {
+pub struct Vec<T> owned {
     data: *T,
     len: uint,
     cap: uint,
@@ -63,7 +63,11 @@ pub fn push<T>(vec: &mut Vec<T>, value: T) {
 }
 
 // 返回指定索引的元素（按值拷贝）；索引越界时终止程序。
-pub fn get<T>(vec: &Vec<T>, index: uint): T {
+//
+// `T: Copy` 是硬约束：owned 类型（Vec / File / Socket ...）按值拷出来会得到两份都
+// 认为自己拥有同一块资源的副本，离开作用域时就是 double free。要在循环里读 owned
+// 元素，用 get_ref 拿引用。
+pub fn get<T: Copy>(vec: &Vec<T>, index: uint): T {
     assert(index < vec.len, "Vec index out of bounds");
     return vec.data[index];
 }

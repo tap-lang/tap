@@ -25,15 +25,32 @@ typedef struct Symbol {
     const VarTypeNode *declared_type; // 符号借用 AST 中的完整声明类型
     const VarTypeNode *array_type; // 数组符号借用 AST 中的递归类型
     int is_const;
-    // 槽里是否已经放过一个「归这个变量所有」的 String 值。没有初始化的声明
+    // 槽里是否已经放过一个「归这个变量所有」的值。没有初始化的声明
     // （`let s: String;`）在赋值之前是 0，释放时必须跳过，否则读的是未初始化的栈内存。
     int owns_value;
+    // 这个变量的值是否已经被搬走（按值传参 / 赋给别的变量 / return）。
+    //
+    // Codegen 不像 borrow.c 那样做完整的数据流，只按生成顺序打标记：分支里搬走的
+    // 变量在汇合点仍算「已搬走」，另一条分支上就会漏一次释放 —— 方向选在
+    // 「泄漏优于重复释放」。没有这个标记，`vec.free(v)` 之后作用域退出的自动析构
+    // 会把同一块缓冲区 free 两遍。
+    int moved_away;
+    // 只有 owned 那部分被搬走了，String 引用还归自己。
+    //
+    // `match (result) { Ok(v) => ... }` 把载荷拷进分支绑定，被匹配变量手里那份就成了
+    // 空壳：它的 owned 字段（Vec 的缓冲区、文件句柄）已经归绑定/结果所有，再析构就是
+    // double free；但同一条类型里的 String 载荷仍各自持有一份引用，漏掉就泄漏。
+    // 析构时按这个标记跳过「自己的析构函数」，只递归释放 String。
+    int moved_owned;
     struct Symbol *next;
 } Symbol;
 
 typedef struct LoopContext {
     LLVMBasicBlockRef continue_block;
     LLVMBasicBlockRef break_block;
+    // 进入循环体时的符号表位置。break / continue 会跳过块末尾的析构点，
+    // 所以跳转前要按这个分界把循环体内的变量先释放掉。
+    struct Symbol *symbol_mark;
     struct LoopContext *parent;
 } LoopContext;
 

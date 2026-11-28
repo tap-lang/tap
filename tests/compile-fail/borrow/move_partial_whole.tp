@@ -1,0 +1,26 @@
+// 搬走一个字段之后，整个结构体就是「缺了一块」：还能逐字段用剩下的部分，
+// 但不能整体搬走或者整体读 —— 那会把空洞一起带出去。
+import std.vec as vec;
+import std.vec.Vec;
+
+struct Pair owned {
+    left: Vec<i32>,
+    right: Vec<i32>,
+}
+
+fn main(): i32 {
+    let pair: Pair = Pair { left: vec.new<i32>(), right: vec.new<i32>() };
+    let left: Vec<i32> = pair.left;
+    let moved: Pair = pair;
+    vec.free(left);
+    vec.free(moved.left);
+    vec.free(moved.right);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: use of partially moved value 'pair'
+- .exit
+1
+-- */

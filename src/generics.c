@@ -20,12 +20,26 @@ typedef struct TypeSymbol {
     struct TypeSymbol *next;
 } TypeSymbol;
 
+// 程序里出现过的 owned 结构体实例（`Vec$i32` 这种）。
+//
+// 泛型实例的析构函数（`free$i32`）平时只由源码里的 `vec.free(v)` 这类调用点触发单态化。
+// 自动析构是 Codegen 在作用域退出点插入的调用，**没有源码调用点** —— 不在这里单独登记，
+// Codegen 就会遇到「Vec<i32> 需要析构、但 free$i32 不存在」，只能静默跳过（泄漏）。
+typedef struct OwnedInstance {
+    StructNode *template;       // 模板声明（`Vec<T>`）
+    ASTNode *type_arguments;    // 深拷贝的实参链表，用来重建 T 的绑定
+    struct OwnedInstance *next;
+} OwnedInstance;
+
 typedef struct {
     ProgramNode *program;
     TypeSymbol *symbols;
+    OwnedInstance *owned_instances;
 } GenericContext;
 
 static char *type_key(const VarTypeNode *type);
+// 诊断里的类型写法（`Vec<i32>`、`*i8`、`[i32; 4]`）。
+static char *describe_type(const VarTypeNode *type);
 // 完整类型的深拷贝和等价判断统一在 types.c：单态化和 codegen 必须共用同一份，
 // 否则两边对「同一类型」可能给出不同答案。
 
@@ -674,6 +688,7 @@ static char *instantiate_struct(
     // 载荷枚举降级生成的结构体要保留来源枚举名，实例化后靠它映射回枚举声明。
     copy->is_tagged_enum = template->is_tagged_enum;
     copy->is_pub = template->is_pub;
+    copy->is_owned = template->is_owned;
     if (template->tagged_enum_name) {
         copy->tagged_enum_name = strdup(template->tagged_enum_name);
         if (!copy->tagged_enum_name) {
@@ -704,6 +719,30 @@ static char *instantiate_struct(
     }
     free_bindings(bindings);
     return name;
+}
+
+// 登记一个需要自动析构的泛型 owned 实例。
+//
+// 只登记 owned 模板：普通结构体没有析构函数，登记了也只是白跑一趟查找。
+// 实参深拷贝一份 —— 调用方的类型节点可能是临时表达式类型，物化结束后就释放了。
+static void record_owned_instance(GenericContext *context, StructNode *template,
+                                  ASTNode *type_arguments) {
+    if (!context || !template || !template->is_owned) return;
+    OwnedInstance *instance =
+        (OwnedInstance *)calloc(1, sizeof(OwnedInstance));
+    if (!instance) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    instance->template = template;
+    ASTNode **tail = &instance->type_arguments;
+    for (ASTNode *argument = type_arguments; argument; argument = argument->next) {
+        ASTNode *copy = (ASTNode *)tap_type_clone((VarTypeNode *)argument);
+        *tail = copy;
+        tail = &copy->next;
+    }
+    instance->next = context->owned_instances;
+    context->owned_instances = instance;
 }
 
 // 把 Vec<i32> 形式的类型引用改写为后端可直接使用的具体结构体名。
@@ -763,6 +802,7 @@ static void materialize_type(GenericContext *context, VarTypeNode *type) {
 
     char *concrete_name = instantiate_struct(
         context, structure, type->type_arguments);
+    record_owned_instance(context, structure, type->type_arguments);
     free(type->enum_name);
     free(type->struct_name);
     type->enum_name = NULL;
@@ -1169,6 +1209,19 @@ static void check_type_bounds(
         for (ASTNode *bound = type_param->type_bounds; bound; bound = bound->next) {
             const char *trait_name = ((VarTypeNode *)bound)->struct_name;
             if (!trait_name) continue;
+            // 内建的 `Copy` 约束不是真的 trait 声明，直接问类型判定：标量、指针、
+            // 借用、String、纯 Copy 聚合算 Copy，`owned` 结构体（及含 owned 字段的
+            // 聚合）不算。用在 `Vec.get<T: Copy>` 上，按值拷贝 owned 元素就会在调用点
+            // 被拦下 —— 那一刻两份副本都以为自己拥有同一块资源，运行时是 double free。
+            if (strcmp(trait_name, "Copy") == 0) {
+                if (tap_type_is_copy(context->program, actual)) continue;
+                char *display_type = describe_type(actual);
+                report_error_at(call->filename, call->line, call->column,
+                                "type '%s' is not Copy and cannot be copied out of a borrowed place; take a reference instead (for example Vec.get_ref)",
+                                display_type); // 中文：owned 类型不能按值拷贝出来
+                free(display_type);
+                continue;
+            }
             if (type_name &&
                 type_implements_trait(context->program, trait_name, type_name)) {
                 continue;
@@ -2183,6 +2236,91 @@ static void remove_struct_templates(ProgramNode *program) {
 }
 
 // 在 LLVM 代码生成前实例化所有被调用的泛型函数。
+// owned 结构体的析构函数名，按优先级尝试。
+//
+// 三个名字都是 std 里既有的约定：Vec / ByteVec / StringBuilder 用 `free`（按值收，
+// 调用即代表用完了），File / Dir / Socket 用 `close`（`&mut` 收，关完把句柄置空，
+// 重复关闭安全）。`drop` 是留给新写的 owned 类型的推荐名。
+static const char *const owned_drop_names[] = {"drop", "free", "close"};
+
+// 在程序里找某个 owned 结构体模板的析构函数模板。
+static FunctionNode *find_owned_drop_template(ProgramNode *program,
+                                             StructNode *structure) {
+    if (!program || !structure) return NULL;
+    unsigned name_count = sizeof(owned_drop_names) / sizeof(*owned_drop_names);
+    for (unsigned index = 0; index < name_count; index++) {
+        for (ASTNode *node = program->functions; node; node = node->next) {
+            FunctionNode *function = (FunctionNode *)node;
+            if (function->is_extern || !function->param_types) continue;
+            if (!function_base_matches(function->name, owned_drop_names[index])) {
+                continue;
+            }
+            const VarTypeNode *receiver =
+                receiver_core_type((VarTypeNode *)function->param_types);
+            // 单态化之前泛型具名类型的名字还挂在 enum_name 上（模板里写的 `Vec<T>`
+            // 就是 enum_name="Vec"），materialize_type 之后才搬到 struct_name —— 两边都认。
+            const char *named = receiver
+                ? (receiver->struct_name ? receiver->struct_name
+                                         : receiver->enum_name)
+                : NULL;
+            if (named && strcmp(named, structure->name) == 0) {
+                return function;
+            }
+        }
+    }
+    return NULL;
+}
+
+// 为每个用到的 owned 实例实例化它的析构函数。
+//
+// 和 `specialize_call` 干的是同一件事，区别只在触发源：那边是源码里的调用点，这边是
+// 「这个类型出现过」。少了这一步，Codegen 在作用域退出点就找不到 `free$i32`，
+// 只能静默跳过 —— 编译器答应过要释放的东西没释放，是最难查的一类泄漏。
+static void specialize_owned_drops(GenericContext *context) {
+    // 实例化出来的函数体可能引入新的 owned 实例，链表会在遍历中变长：按索引推进，
+    // 每轮都重新数一次长度，直到处理完所有登记项。
+    for (unsigned done = 0;; done++) {
+        unsigned total = 0;
+        for (OwnedInstance *instance = context->owned_instances; instance;
+             instance = instance->next) {
+            total++;
+        }
+        if (done >= total) break;
+
+        OwnedInstance *instance = context->owned_instances;
+        for (unsigned index = 0; index < done && instance; index++) {
+            instance = instance->next;
+        }
+        if (!instance) break;
+
+        FunctionNode *drop = find_owned_drop_template(
+            context->program, instance->template);
+        // 非泛型析构函数已经在程序里了，不需要实例化。
+        if (!drop || !drop->type_params) continue;
+
+        TypeBinding *bindings = NULL;
+        ASTNode *parameter = instance->template->type_params;
+        ASTNode *argument = instance->type_arguments;
+        while (parameter && argument) {
+            bind_type(&bindings, ((IdentifierNode *)parameter)->name,
+                      (VarTypeNode *)argument);
+            parameter = parameter->next;
+            argument = argument->next;
+        }
+        char *name = specialized_name(drop, bindings);
+        if (!find_function(context->program, name)) {
+            FunctionNode *specialized = instantiate_function(drop, bindings, name);
+            materialize_function(context, specialized);
+            add_function(context->program, specialized);
+            // 析构函数体里通常还带着泛型调用（`free` 里调 `memory.free<T>`），
+            // 光实例化签名不够，整个函数体也要跑一遍特化。
+            process_function(context, specialized);
+        }
+        free(name);
+        free_bindings(bindings);
+    }
+}
+
 int specialize_generics(ProgramNode *program) {
     GenericContext context = {.program = program, .symbols = NULL};
     for (ASTNode *node = program ? program->functions : NULL;
@@ -2211,7 +2349,15 @@ int specialize_generics(ProgramNode *program) {
         FunctionNode *function = (FunctionNode *)node;
         if (!function->type_params) materialize_function(&context, function);
     }
+    // 自动析构的调用点不在源码里，得在删模板之前补一趟「owned 实例 → 析构函数实例」。
+    specialize_owned_drops(&context);
     free_symbols(context.symbols);
+    while (context.owned_instances) {
+        OwnedInstance *next = context.owned_instances->next;
+        free_ast(context.owned_instances->type_arguments);
+        free(context.owned_instances);
+        context.owned_instances = next;
+    }
     remove_templates(program);
     remove_struct_templates(program);
     return 0;

@@ -1,0 +1,88 @@
+// 自动析构在各条控制流路径上都要发生：返回值移交、break、continue、显式 free 之后再退出。
+//
+// 每一项都用 Runtime 的活跃块计数断言 —— 程序跑完（或者每个块退出）都必须回到基线。
+// 少一次释放就是这个计数不为 0，比「跑久了 RSS 变大」这种事后观察可靠得多。
+import std.vec as vec;
+import std.vec.Vec;
+import std.memory as memory;
+
+// 返回值把 Vec 交给调用者：函数内的变量不能在这里再析构一次，否则调用者拿到的是
+// 已经释放过的缓冲区。
+fn make(n: i32): Vec<i32> {
+    let v: Vec<i32> = vec.new();
+    v.push(n);
+    return v;
+}
+
+// 按值收：函数负责释放（这里显式 free，自动析构会看到 moved_away 标记后跳过）。
+fn total(values: Vec<i32>): i64 {
+    let sum: i64 = 0;
+    for (let i: uint = 0; i < values.len(); i++) {
+        sum = sum + values.get(i) as i64;
+    }
+    vec.free(values);
+    return sum;
+}
+
+fn main(): i32 {
+    let baseline: uint = memory.live_alloc_count();
+
+    // 返回值移交所有权。
+    if (1 > 0) {
+        let v: Vec<i32> = make(5);
+        print("made=%d\n", v.get(0));
+    }
+    print("after return=%llu\n", memory.live_alloc_count() - baseline);
+
+    // break：跳出前要把循环体里的变量释放掉（块末尾的析构点这次走不到）。
+    for (let i: i32 = 0; i < 10; i++) {
+        let v: Vec<i32> = vec.new();
+        v.push(i);
+        if (i == 2) {
+            break;
+        }
+    }
+    print("after break=%llu\n", memory.live_alloc_count() - baseline);
+
+    // continue：每轮都要释放。
+    for (let i: i32 = 0; i < 10; i++) {
+        let v: Vec<i32> = vec.new();
+        v.push(i);
+        if (i < 8) {
+            continue;
+        }
+    }
+    print("after continue=%llu\n", memory.live_alloc_count() - baseline);
+
+    // 显式 free 之后再退出作用域：不能重复释放。
+    if (1 > 0) {
+        let v: Vec<i32> = vec.new();
+        v.push(9);
+        vec.free(v);
+    }
+    print("after explicit free=%llu\n", memory.live_alloc_count() - baseline);
+
+    // 按值传参：所有权交给被调函数，函数内部自己释放。
+    if (1 > 0) {
+        let v: Vec<i32> = vec.new();
+        v.push(1);
+        v.push(2);
+        v.push(3);
+        print("total=%lld\n", total(v));
+    }
+    print("after by-value=%llu\n", memory.live_alloc_count() - baseline);
+    return 0;
+}
+
+/** -- test
+- .stdout
+made=5
+after return=0
+after break=0
+after continue=0
+after explicit free=0
+total=6
+after by-value=0
+- .exit
+0
+-- */

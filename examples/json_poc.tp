@@ -243,7 +243,10 @@ fn parse_value(src: String, pos: uint): Json {
 }
 
 // StringBuilder 是引用接口：写操作直接改调用方的构建器，不用一路返回。
-fn write_json(out: &mut StringBuilder, value: Json) {
+//
+// `value` 收 `&Json`：Json 里有三个 Vec，是 owned 类型，按值收就等于把调用方的
+// 整个树搬进来 —— 序列化只是只读操作，不该拿走它。
+fn write_json(out: &mut StringBuilder, value: &Json) {
     if (value.kind == 0) {
         out.append("null");
         return;
@@ -265,9 +268,9 @@ fn write_json(out: &mut StringBuilder, value: Json) {
         return;
     }
 
-    let items: Vec<Json> = value.items;
-    let keys: Vec<String> = value.keys;
-    let values: Vec<Json> = value.values;
+    let items: &Vec<Json> = &value.items;
+    let keys: &Vec<String> = &value.keys;
+    let values: &Vec<Json> = &value.values;
 
     if (value.kind == 4) {
         out.append("[");
@@ -275,7 +278,7 @@ fn write_json(out: &mut StringBuilder, value: Json) {
         let n: uint = items.len();
         while (i < n) {
             let element: Json = items.get(i);
-            write_json(out, element);
+            write_json(out, &element);
             i++;
             if (i < n) {
                 out.append(",");
@@ -292,7 +295,7 @@ fn write_json(out: &mut StringBuilder, value: Json) {
         json.append_quoted(out, keys.get(k));
         out.append(":");
         let v: Json = values.get(k);
-        write_json(out, v);
+        write_json(out, &v);
         k++;
         if (k < kn) {
             out.append(",");
@@ -308,7 +311,7 @@ fn main(): i32 {
     print("parsed kind=%d pos=%llu len=%llu\n", root.kind, root.pos, source.len());
 
     let out: StringBuilder = sb.new();
-    write_json(&mut out, root);
+    write_json(&mut out, &root);
     print("reserialized: %s\n", out.to_string());
 
     // 新运算符让「找某个键」变得直接
@@ -346,7 +349,7 @@ fn main(): i32 {
     document.values = built_values;
 
     let built: StringBuilder = sb.new();
-    write_json(&mut built, document);
+    write_json(&mut built, &document);
     print("built: %s\n", built.to_string());
 
     return 0;

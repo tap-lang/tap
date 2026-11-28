@@ -1,0 +1,25 @@
+// 值被借出去期间不能搬走：借用方手里的地址会立刻悬垂。
+struct Buffer owned {
+    data: *i32,
+    length: uint,
+}
+
+fn measure(buffer: &Buffer): uint {
+    return buffer.length;
+}
+
+fn main(): i32 {
+    let a: Buffer = Buffer { data: null, length: 3 };
+    let view: &Buffer = &a;
+    let b: Buffer = a;
+    print("%llu\n", measure(view));
+    print("%llu\n", b.length);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: cannot move out of 'a' because it is borrowed
+- .exit
+1
+-- */

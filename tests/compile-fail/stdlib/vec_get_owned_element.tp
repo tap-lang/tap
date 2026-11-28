@@ -1,0 +1,23 @@
+// `Vec.get` 按值返回元素，所以要求 `T: Copy`。
+//
+// owned 类型（Vec / ByteVec / File / Socket ...）拷一份出来就是两位主人握着同一块
+// 资源，各自离开作用域时各 free 一次 —— 运行时 double free。要读 owned 元素就把
+// 引用拿出来用（get_ref）。
+import std.vec as vec;
+import std.vec.Vec;
+
+fn main(): i32 {
+    let inner: Vec<i32> = vec.new<i32>();
+    let outer: Vec<Vec<i32>> = vec.new<Vec<i32>>();
+    vec.push<Vec<i32>>(&mut outer, inner);
+    let copy: Vec<i32> = vec.get<Vec<i32>>(&outer, 0);
+    print("%d\n", copy.get(0));
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: type 'Vec<i32>' is not Copy and cannot be copied out of a borrowed place; take a reference instead (for example Vec.get_ref)
+- .exit
+1
+-- */

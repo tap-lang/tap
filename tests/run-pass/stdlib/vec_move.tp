@@ -1,0 +1,49 @@
+// Vec 是 owned 类型：按值传参就是把所有权交给被调函数。
+//
+// 合法的用法有三条：
+//   * 搬走之后不再碰原变量；
+//   * 搬走之后重新赋值，变量又变成「有值」；
+//   * 每轮循环新建一个值再搬走（循环迭代之间互不影响）。
+import std.vec as vec;
+import std.vec.Vec;
+
+// 按值收：函数内负责释放，调用方交出去就不再管了。
+fn total(values: Vec<i32>): i64 {
+    let sum: i64 = 0;
+    for (let i: uint = 0; i < values.len(); i++) {
+        sum = sum + values.get(i) as i64;
+    }
+    vec.free(values);
+    return sum;
+}
+
+fn main(): i32 {
+    let v: Vec<i32> = vec.new();
+    v.push(1);
+    v.push(2);
+    print("first=%lld\n", total(v));
+
+    // 搬走之后重新赋值：槽里又有值了，可以继续用。
+    v = vec.new();
+    v.push(7);
+    print("second=%lld\n", total(v));
+
+    // 每轮新建一个再搬走：每个值只被搬一次。
+    let sum: i64 = 0;
+    for (let i: i32 = 0; i < 3; i++) {
+        let each: Vec<i32> = vec.new();
+        each.push(i);
+        sum = sum + total(each);
+    }
+    print("loop=%lld\n", sum);
+    return 0;
+}
+
+/** -- test
+- .stdout
+first=3
+second=7
+loop=3
+- .exit
+0
+-- */

@@ -46,8 +46,9 @@ fn main(): i32 {
     vec.push<i32>(&mut inner, 7);
     let outer: Vec<Vec<i32>> = vec.new();
     vec.push<Vec<i32>>(&mut outer, inner);
-    let inner_copy: Vec<i32> = vec.get<Vec<i32>>(&outer, 0);
-    print("nested_vec=%d\n", vec.get<i32>(&inner_copy, 0));
+    // owned 元素不能按值拷出来（会 double free），拿引用再读。
+    let inner_ref: &Vec<i32> = vec.get_ref<Vec<i32>>(&outer, 0);
+    print("nested_vec=%d\n", vec.get<i32>(inner_ref, 0));
 
     return 0;
 }

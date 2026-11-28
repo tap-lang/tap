@@ -223,17 +223,19 @@ fn main(): i32 {
 | `std.json` | `unescape(text: String): Result<String, String>` | 反转义 JSON 字符串内容，非法转义返回 `Err` |
 | `std.fs` | `File` | 已打开文件的句柄（`handle` 是不透明指针） |
 | `std.fs` | `open(path, mode): File` | 打开文件；`mode` 与 C 的 `fopen` 一致，务必带 `b`（`rb` / `wb` / `ab`） |
-| `std.fs` | `is_open(file): bool` | 句柄是否有效；已关闭或打开失败时返回 `false` |
-| `std.fs` | `read(file, count): String` | 读取最多 `count` 个字节；到末尾或失败返回空字符串 |
-| `std.fs` | `write(file, data): i64` | 写入 `data` 的全部字节，返回写入数；失败返回 `-1` |
-| `std.fs` | `read_all(file): String` | 读到末尾，把剩余内容拼成一个字符串 |
-| `std.fs` | `eof(file): bool` | 是否已经读到文件末尾 |
-| `std.fs` | `close(file): i32` | 关闭文件，成功返回 `0` |
+| `std.fs` | `is_open(file: &File): bool` | 句柄是否有效；已关闭或打开失败时返回 `false` |
+| `std.fs` | `read(file: &File, count): String` | 读取最多 `count` 个字节；到末尾或失败返回空字符串 |
+| `std.fs` | `write(file: &File, data): i64` | 写入 `data` 的全部字节，返回写入数；失败返回 `-1` |
+| `std.fs` | `read_all(file: &File): String` | 读到末尾，把剩余内容拼成一个字符串 |
+| `std.fs` | `eof(file: &File): bool` | 是否已经读到文件末尾 |
+| `std.fs` | `close(file: &mut File): i32` | 关闭文件并把句柄置空，成功返回 `0` |
 | `std.fs` | `remove(path): i32` | 删除文件，成功返回 `0` |
 | `std.fs` | `read_text(path): Result<String, String>` | 整个文件读成字符串，打不开返回 `Err` |
 | `std.fs` | `read_dir(path): Result<Vec<String>, String>` | 列出目录条目名，不含 `.` / `..`，**按名字排序**；打不开返回 `Err` |
 | `std.fs` | `is_dir(path): bool` | 路径是不是目录 |
-| `std.fs` | `open_dir` / `is_dir_open` / `next_entry` / `close_dir` | 目录遍历的流式版本 |
+| `std.fs` | `open_dir` / `is_dir_open(&Dir)` / `next_entry(&mut Dir)` / `close_dir(&mut Dir)` | 目录遍历的流式版本 |
+| `std.fs` | `drop(directory: &mut Dir): i32` | `Dir` 的析构入口，离开作用域时由编译器调用（转发 `close_dir`） |
+| `std.fs` | `live_dir_count(): uint` | 诊断用：Runtime 里还开着的目录数量 |
 | `std.fs` | `make_dir(path): i32` | 建目录（已存在算成功） |
 | `std.fs` | `symlink(target, link_path): i32` | 建符号链接；Windows 需开发者模式 |
 | `std.fs` | `remove_entry(path): i32` | 删除文件或空目录 |
@@ -253,8 +255,10 @@ fn main(): i32 {
 | `std.net` | `receive(socket, buffer, capacity): i64` | 收数据写入缓冲区；`0` 表示对端关闭，`-1` 出错 |
 | `std.net` | `send_text(socket, data): i64` | 发送字符串，返回实际发出的字节数 |
 | `std.net` | `send_bytes(socket, buffer, length): i64` | 发送缓冲区里的裸字节；和 `receive` 配对 |
-| `std.net` | `close_socket(socket): Socket` | 关闭并返回失效句柄，用法是 `socket = close_socket(socket)` |
-| `std.net` | `is_open(socket): bool` | 句柄是否有效；创建失败或关闭后返回 `false` |
+| `std.net` | `close_socket(socket: &mut Socket): i32` | 关闭并把 `fd` 置成 `-1`，成功返回 `0` |
+| `std.net` | `drop(socket: &mut Socket): i32` | `Socket` 的析构入口，离开作用域时由编译器调用（转发 `close_socket`） |
+| `std.net` | `live_socket_count(): uint` | 诊断用：Runtime 里还开着的套接字数量 |
+| `std.net` | `is_open(socket: &Socket): bool` | 句柄是否有效；创建失败或关闭后返回 `false` |
 | `std.net` | `AF_INET` / `SOCK_STREAM` / `ADDRESS_LENGTH` | 地址族、套接字类型常量和 `sockaddr_in` 长度 |
 | `std.sys` | `system(command: String): i32` | 通过 shell 执行命令；成功返回 `0`，否则返回非零 wait status |
 | `std.sys` | `popen(command, mode): *i8` | 打开命令管道；`mode` 使用 `"r"` 或 `"w"`，失败返回空指针 |
@@ -353,6 +357,16 @@ fn main(): i32 {
 索引越界时终止程序。`clear()` 只把长度归零并保留容量；`free()`
 只释放 Vec 自己的元素缓冲区，不会递归释放元素持有的资源。
 
+`get()` 按值返回元素，所以要求 `T: Copy`：标量、`String`、只由 Copy 字段拼成的聚合
+都可以，`owned` 类型（`Vec` / `File` / `Socket` ……）不行 —— 拷一份出来就是两份都
+认为自己拥有同一块资源，运行时 double free。要读 owned 元素用 `get_ref()`：
+
+```text
+let outer: Vec<Vec<i32>> = vec.new<Vec<i32>>();
+let inner: &Vec<i32> = outer.get_ref(0);       // 合法
+let copy: Vec<i32> = outer.get(0);             // error: type 'Vec<i32>' is not Copy ...
+```
+
 **读操作接收 `&Vec<T>`，写操作接收 `&mut Vec<T>`**：
 
 | 函数 | 接收者 | 说明 |
@@ -390,8 +404,9 @@ fn main(): i32 {
 }
 ```
 
-`Vec` 是值类型，但写操作**不再需要写回**：`push` / `set` / `clear` 直接改调用方那个容器。
-`free` 只释放内部缓冲区，不会清空原结构体字段；释放后不要继续访问同一个容器。
+`Vec` 是 `owned` 类型：写操作收 `&mut`，直接改调用方那个容器，不需要写回；按值传参
+（比如 `vec.free(v)`）等于把缓冲区交出去，之后 `v` 不能再用 —— 编译器会拦住「两份都
+free」这种 double free。`free` 只还缓冲区，不会清空原结构体字段。
 
 `std.byte_vec` 示例：
 
@@ -521,29 +536,45 @@ import std.fs.File;
 
 fn main(): i32 {
     let out: File = fs.open("notes.txt", "wb");
-    if (!fs.is_open(out)) {
+    if (!fs.is_open(&out)) {
         print("cannot open\n");
         return 1;
     }
-    fs.write(out, "hello tap\n");
-    fs.close(out);
+    fs.write(&out, "hello tap\n");
+    fs.close(&mut out);
 
     let input: File = fs.open("notes.txt", "rb");
-    let first: String = fs.read(input, 5);
-    let rest: String = fs.read_all(input);
-    print("%s|%s eof=%d\n", first, rest, fs.eof(input));
-    print("close=%d\n", fs.close(input));
+    let first: String = fs.read(&input, 5);
+    let rest: String = fs.read_all(&input);
+    print("%s|%s eof=%d\n", first, rest, fs.eof(&input));
+    print("close=%d\n", fs.close(&mut input));
     return fs.remove("notes.txt");
 }
 ```
 
 两件必须知道的事：
 
-- **`File` 是值类型**，`close()` 拿到的是副本，没法把调用方手里的句柄置空。所以 Runtime
-  维护了一张打开句柄的登记表（上限 64）：关闭之后 `is_open` 返回 `false`，继续读写也只会
-  安全地返回空结果或 `-1`，不会变成 use-after-close。
+- **`File` 是 `owned` 类型**：按值传参等于把句柄交出去，原变量之后不能再用（编译器会拦）。
+  读取类函数都收 `&File`；`close` 收 `&mut File` 并把句柄置空，所以关闭之后 `is_open`
+  返回 `false`，重复 close 也安全。Runtime 侧另有一张打开句柄的登记表（上限 64）兜底，
+  避免任何漏关变成 use-after-close。
 - **`mode` 务必带 `b`**（`rb` / `wb` / `ab`）。少了 `b`，Windows 上会把 `\n` 翻译成 `\r\n`，
   文本和二进制都会出错。
+
+`File` 和 `Dir` 都会在离开作用域时自动关闭（编译器按 `drop` / `free` / `close` 三个名字
+找析构函数：`File` 走 `close`，`Dir` 走 `drop` 转发的 `close_dir`），所以不写显式 `close`
+也不会漏句柄。显式关闭仍然推荐 —— 它能让你在一个明确的点上知道句柄没了，而不是等到作用域
+结束：
+
+```text
+let handle: File = fs.open("notes.txt", "rb");
+// ... 用完什么都不写也可以
+let listing: Dir = fs.open_dir(".");
+// ...
+```
+
+想确认「真的关了」，可以用 `fs.live_dir_count()`（诊断用，返回 Runtime 里还开着的目录数）
+配合 `memory.live_alloc_count()` 断言作用域结束后回到基线。
 
 `read` 到末尾和出错都返回空字符串，用 `eof` 区分。
 
@@ -596,20 +627,20 @@ import std.net.Socket;
 fn main(): i32 {
     // 端口 0 交给内核挑一个空闲的，再用 local_port 取回来。
     let server: Socket = unwrap(net.listen_on("127.0.0.1", 0, 8));
-    let port: u16 = net.local_port(server);
+    let port: u16 = net.local_port(&server);
 
     let client: Socket = unwrap(net.connect_to("127.0.0.1", port));
-    let peer: Socket = unwrap(net.accept_from(server));
+    let peer: Socket = unwrap(net.accept_from(&server));
 
-    net.send_text(client, "ping");
+    net.send_text(&client, "ping");
     let buffer: [u8; 64] = [0; 64];
-    let count: i64 = net.receive(peer, &buffer[0], 64);
+    let count: i64 = net.receive(&peer, &buffer[0], 64);
     print("got %lld bytes\n", count);
 
-    // 关闭的效果只能靠返回值传出去，必须写回。
-    client = net.close_socket(client);
-    peer = net.close_socket(peer);
-    server = net.close_socket(server);
+    // 关闭是原地写回：fd 变成 -1，之后 is_open 立刻返回 false。
+    net.close_socket(&mut client);
+    net.close_socket(&mut peer);
+    net.close_socket(&mut server);
     return 0;
 }
 ```
@@ -622,10 +653,12 @@ Windows 走 winsock（要先 `WSAStartup`、句柄是 64 位 `SOCKET`、关闭�
 
 四件必须知道的事：
 
-- **`Socket` 是值类型**，和 `File` 一样 `close_socket()` 只能改到副本。区别在于这里没有
-  Runtime 侧的句柄登记表，关闭的效果只能靠返回值传出来，**必须写回**：
-  `socket = net.close_socket(socket);`。忘了赋值，旧副本的 `fd` 仍是正数，`is_open` 会
-  误判成还开着，而那个 `fd` 可能已经被系统分配给了别的连接，继续用就是操作别人的连接。
+- **`Socket` 是 `owned` 类型**：按值传参等于把句柄交出去，原变量之后不能再使用（编译器
+  会拦）。所以读取类函数（`is_open` / `local_port` / `accept_from` / `receive` /
+  `send_text` / `send_bytes`）统一收 `&Socket`；`close_socket` 收 `&mut Socket` 并把
+  `fd` 置成 `-1`，关闭之后 `is_open` 立刻返回 false，重复关闭也安全。不写显式 close 也
+  不会漏 fd：`Socket` 离开作用域时编译器会调用 `drop`（转发到 `close_socket`）。
+  `net.live_socket_count()` 是配套的诊断接口，测试里用它断言句柄回到基线。
 - **全程阻塞，没有超时**。`accept_from` / `connect_to` / `receive` 都会一直等下去，
   需要超时得自己配非阻塞模式，本模块还没做。
 - **只认 IPv4 字面量，没有 DNS**。`"localhost"` 之类的域名会直接返回 `Err`。
