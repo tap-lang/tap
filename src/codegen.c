@@ -2933,13 +2933,15 @@ static LLVMValueRef call_runtime_function(
     unsigned index = 0;
     LLVMValueRef result_slot = NULL;
     if (returns_string) {
-        result_slot = LLVMBuildAlloca(context->builder, string_type, "runtime_string_out");
+        // 入口块分配：循环体内每轮都要复用同一个槽位，否则栈会随迭代次数线性增长
+        // （8MB 默认栈下约 25 万次 String 调用后段错误）。
+        result_slot = create_entry_alloca(context, string_type, "runtime_string_out");
         lowered_arguments[index++] = result_slot;
     }
     for (unsigned i = 0; i < parameter_count; i++) {
         if (parameter_types[i] == string_type) {
-            LLVMValueRef slot = LLVMBuildAlloca(
-                context->builder, string_type, "runtime_string_arg");
+            LLVMValueRef slot = create_entry_alloca(
+                context, string_type, "runtime_string_arg");
             LLVMBuildStore(context->builder, arguments[i], slot);
             lowered_arguments[index++] = slot;
         } else {
@@ -3678,8 +3680,8 @@ static LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCall
     unsigned argument_count = 0;
     LLVMValueRef string_result_slot = NULL;
     if (returns_string) {
-        string_result_slot = LLVMBuildAlloca(
-            context->builder, string_type, "extern_string_out");
+        string_result_slot = create_entry_alloca(
+            context, string_type, "extern_string_out");
         arguments[argument_count++] = string_result_slot;
     }
 
@@ -3716,8 +3718,8 @@ static LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCall
                 : generate_expression_as(context, argument, function_param_type(function, i));
         }
         if (lower_string && function_tap_param_type(context, function, i) == string_type) {
-            LLVMValueRef slot = LLVMBuildAlloca(
-                context->builder, string_type, "extern_string_arg");
+            LLVMValueRef slot = create_entry_alloca(
+                context, string_type, "extern_string_arg");
             LLVMBuildStore(context->builder, value, slot);
             value = slot;
         }

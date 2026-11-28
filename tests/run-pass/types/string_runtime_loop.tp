@@ -1,0 +1,43 @@
+// 循环里的 String 运行时调用必须在入口块分配临时槽位。
+//
+// 反例：`let s = base.slice(...)` 的 sret 出参和 String 实参如果 alloca 在循环体里，
+// 每轮迭代都会占掉一块新栈，默认 8MB 栈下约 25 万次就段错误。下面的迭代次数都
+// 超过这个阈值，旧实现会直接崩（exit 139），新实现正常退出。
+fn main(): i32 {
+    let base = "hello world";
+
+    // slice：出参 + 一个 String 实参。
+    let slice_total: i64 = 0;
+    for (let i: i32 = 0; i < 400000; i++) {
+        let sliced = base.slice(0, 5);
+        slice_total = slice_total + sliced.len() as i64;
+    }
+    print("%lld\n", slice_total);
+
+    // 拼接：出参 + 两个 String 实参。
+    let concat_total: i64 = 0;
+    for (let i: i32 = 0; i < 400000; i++) {
+        let joined = base + "!";
+        concat_total = concat_total + joined.len() as i64;
+    }
+    print("%lld\n", concat_total);
+
+    // replace：出参 + 三个 String 实参，每轮占的栈更多，迭代次数相应少一些。
+    let replace_total: i64 = 0;
+    for (let i: i32 = 0; i < 200000; i++) {
+        let replaced = base.replace("world", "tap");
+        replace_total = replace_total + replaced.len() as i64;
+    }
+    print("%lld\n", replace_total);
+
+    return 0;
+}
+
+/** -- test
+- .stdout
+2000000
+4800000
+1800000
+- .exit
+0
+-- */
