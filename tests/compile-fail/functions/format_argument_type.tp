@@ -1,0 +1,11 @@
+fn main() {
+    print("value = %s\n", 42);
+}
+
+/** -- test
+- .stderr
+error: format '%s' expects a String value, but argument 1 is i32
+--> tests/compile-fail/functions/format_argument_type.tp:2:27
+- .exit
+1
+-- */

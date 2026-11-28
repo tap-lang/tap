@@ -1,0 +1,11 @@
+fn main() {
+    print("%d and %d\n", 1);
+}
+
+/** -- test
+- .stderr
+error: format string expects 2 variadic arguments, but 1 was provided
+--> tests/compile-fail/functions/format_argument_count.tp:2:5
+- .exit
+1
+-- */

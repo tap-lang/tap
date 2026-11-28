@@ -1,4 +1,5 @@
 #include "codegen.h"
+#include "format.h"
 #include "helpers.h"
 #include "types.h"
 
@@ -3536,6 +3537,138 @@ static LLVMValueRef generate_indirect_call(
     return value;
 }
 
+// 占位符期望的实参类型在诊断里的说法。
+static const char *format_expectation_description(FormatExpectation expectation) {
+    switch (expectation) {
+        case FORMAT_EXPECT_INT: return "an integer value";
+        case FORMAT_EXPECT_FLOAT: return "a float value";
+        case FORMAT_EXPECT_STRING: return "a String value";
+        case FORMAT_EXPECT_POINTER: return "a pointer value";
+        default: return "a compatible value";
+    }
+}
+
+// 变参在 C ABI 里只剩整数 / 浮点 / 指针三类，所以这里按族判断：
+// 整数族之间互相通融（`u32` 给 `%llu` 是调用者自己选的位宽），浮点和整数不能互换，
+// `%s` 只认 String / c_string / `*u8` / `*i8`，`%p` 只认指针和数组。
+static int variadic_argument_satisfies(
+    CodeGenContext *context, ASTNode *argument, FormatExpectation expectation) {
+    enum LiteralType scalar = expression_type(context, argument);
+    switch (expectation) {
+        case FORMAT_EXPECT_INT:
+            return is_integer_type(scalar);
+        case FORMAT_EXPECT_FLOAT:
+            return is_float_type(scalar);
+        case FORMAT_EXPECT_STRING:
+            if (scalar == LITERAL_STRING || scalar == LITERAL_C_STRING) return 1;
+            break;
+        case FORMAT_EXPECT_POINTER:
+            if (scalar == LITERAL_C_STRING) return 1;
+            break;
+        default:
+            return 1;
+    }
+
+    // 剩下的情况只有 `*u8` / `*i8`（可当 C 字符串）和 `%p` 的各种指针。
+    VarTypeNode *full = expression_full_type(context, argument);
+    int satisfied = 0;
+    if (full && full->is_pointer && full->element_type) {
+        enum LiteralType element = full->element_type->type;
+        satisfied = expectation == FORMAT_EXPECT_POINTER ||
+                    element == LITERAL_U8 || element == LITERAL_I8;
+    } else if (full && (full->is_array || full->is_function_pointer)) {
+        satisfied = expectation == FORMAT_EXPECT_POINTER;
+    }
+    free_ast((ASTNode *)full);
+    return satisfied;
+}
+
+// printf 风格格式串的静态检查：占位符个数，以及每个占位符对应的实参类型。
+//
+// 运行时 __tap_printf 直接把格式串和变参交给 vfprintf，两边对不上就是 UB：
+// 实测 `print("%s", 42)` 段错误、`print("%d", "abc")` 把指针低 32 位当整数打出来、
+// `print("%d %d", 1)` 读越界实参。这里把能静态看出来的错误拦在编译期。
+//
+// 只检查「格式串是字面量」的调用：运行时拼出来的串看不见内容，仍由调用者负责。
+static void check_variadic_format_arguments(
+    CodeGenContext *context, FunctionNode *function, FunctionCallNode *call) {
+    if (!function || !function->is_variadic || function->is_extern) return;
+
+    unsigned declared = function_param_count(function);
+    if (declared == 0) return;
+
+    // 变参前面紧挨着的那个具名形参就是格式串（`print(format: String, ...)`）。
+    const VarTypeNode *format_parameter = function_param_var_type(function, declared - 1);
+    if (!format_parameter) return;
+    if (format_parameter->type != LITERAL_STRING &&
+        format_parameter->type != LITERAL_C_STRING) {
+        return;
+    }
+
+    ASTNode *format_argument = call->arguments;
+    for (unsigned index = 0; format_argument && index + 1 < declared; index++) {
+        format_argument = format_argument->next;
+    }
+    if (!format_argument || format_argument->type != NODE_LITERAL) return;
+    LiteralNode *literal = (LiteralNode *)format_argument;
+    if (literal->literal_type != LITERAL_STRING) return;
+
+    FormatSlot slots[32];
+    char error[192];
+    int expected = format_collect_slots(
+        literal->value.string_value, literal->string_length,
+        slots, (int)(sizeof(slots) / sizeof(slots[0])), error, sizeof(error));
+    if (expected < 0) {
+        codegen_error_at(context, call->filename, call->line, call->column,
+                         "%s", error);
+        return;
+    }
+
+    unsigned provided = 0;
+    for (ASTNode *argument = call->arguments; argument; argument = argument->next) provided++;
+    unsigned variadic_provided = provided > declared ? provided - declared : 0;
+
+    if ((unsigned)expected != variadic_provided) {
+        codegen_error_at(context, call->filename, call->line, call->column,
+                         "format string expects %d variadic argument%s, but %u %s provided",
+                         expected, expected == 1 ? "" : "s",
+                         variadic_provided, variadic_provided == 1 ? "was" : "were");
+        // 个数都不对，逐个查类型只会产生一串次生错误。
+        return;
+    }
+
+    ASTNode *argument = call->arguments;
+    for (unsigned index = 0; index < declared && argument; index++) {
+        argument = argument->next;
+    }
+    for (int index = 0; index < expected && argument;
+         index++, argument = argument->next) {
+        if (variadic_argument_satisfies(context, argument, slots[index].expectation)) {
+            continue;
+        }
+
+        VarTypeNode *type = expression_full_type(context, argument);
+        char described[128];
+        describe_var_type(type, described, sizeof(described));
+        free_ast((ASTNode *)type);
+
+        // 位置报在实参上：用户要改的是那个值，不是格式串。
+        const char *filename = call->filename;
+        int line = call->line;
+        int column = call->column;
+        if (argument->loc.file) {
+            filename = argument->loc.file;
+            line = (int)argument->loc.line;
+            column = (int)argument->loc.column;
+        }
+        codegen_error_at(context, filename, line, column,
+                         "format '%%%s' expects %s, but argument %d is %s",
+                         slots[index].specifier,
+                         format_expectation_description(slots[index].expectation),
+                         index + 1, described);
+    }
+}
+
 static LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *call) {
     // 函数指针调用要先判：`fp(1, 2)` 里的 fp 是局部变量，不是顶层函数。
     // 放在最前面，免得它被当成字符串内建 / 方法调用 / 未定义函数。
@@ -3667,6 +3800,10 @@ static LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCall
                         : "function '%s' expects %u arguments, but got %u",
                         display_name, expected_count, count);
     }
+
+    // printf 风格格式串的静态检查。用用户写的那个函数（转发包装函数）取格式串形参：
+    // 转发目标 __tap_printf 的格式串是 c_string，查的是同一件事，但报错要用用户的名字。
+    check_variadic_format_arguments(context, forward ? forward->owner : function, call);
 
     // extern 边界的 String 走指针 ABI（见 tap_runtime.h）：参数 alloca 后传地址，
     // 返回值用首参出参再 load。tap 内部函数不 lowering，两边都按值传结构体。
