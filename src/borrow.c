@@ -1946,7 +1946,11 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
 
             // 显式标注成裸指针 `*T` 就是「遗忘借用」：不跟踪寿命，也不登记别名。
             // 这是和 C 打交道、以及需要长期持有指针时唯一的出口。
-            if (declaration->type && declaration->type->is_pointer &&
+            //
+            // 只认用户**真的写下来**的标注：Sema 推断出来的指针类型不算数
+            //（`let p = &x as *i32;` 这种转换仍然要按普通指针跟踪）。
+            if (declaration->type && !declaration->type_inferred &&
+                declaration->type->is_pointer &&
                 !declaration->type->is_reference) {
                 insert_symbol(context, declaration->name, context->rank, 0, -1, 0,
                               declaration->type);

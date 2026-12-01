@@ -1,0 +1,34 @@
+// impl 头上的约束会跟着类型参数一起并进每个方法，所以调用点要能证明实参满足它。
+//
+// `impl Show for Box<T: Show>` 只对「T 自己也实现 Show」的实例成立；`Box<Plain>`
+// 不满足，方法查找阶段就应该拒绝，而不是让方法体里的 self.value.show() 落到运行时。
+trait Show {
+    fn show(self): String;
+}
+
+struct Box<T> {
+    value: T,
+}
+
+impl Show for Box<T: Show> {
+    fn show(self): String {
+        return self.value.show();
+    }
+}
+
+struct Plain {
+    n: i32,
+}
+
+fn main(): i32 {
+    let b: Box<Plain> = Box { value: Plain { n: 1 } };
+    print("%s\n", b.show());
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: type 'Plain' does not implement trait 'Show' required by 'T'
+- .exit
+1
+-- */

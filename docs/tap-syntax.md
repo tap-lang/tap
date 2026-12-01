@@ -216,12 +216,25 @@ struct Point {
 - 名字后面写 `owned` 表示这个类型**拥有堆资源**（缓冲区、文件句柄……），于是它不是
   拷贝类型而是**移动类型**：按值使用等于搬走，原变量之后不能再用。详见
   [借用文档的「移动语义」](borrow.md#移动语义owned-类型)。
+- 同一件事还有第二种写法：为结构体实现 Prelude 的 `Drop` trait（见
+  [4.5 的 `impl Drop`](#45-trait-与-impl)）。`impl Drop` 本身就声明了「我握着资源」，
+  不必再写 `owned`。
 
 ```tap
 pub struct Vec<T> owned {
     data: *T,
     len: uint,
     cap: uint,
+}
+
+struct Conn {          // 等价的另一种写法
+    id: i32,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        print("close %d\n", self.id);
+    }
 }
 ```
 
@@ -260,7 +273,7 @@ pub const PI: f64 = 3.14;      // 跨模块可见
 ```text
 ['pub'] 'trait' 名字 '{' { 'fn' 方法名 '(' 'self' 接收者... ')' [':' 返回类型] ';' } '}'
 
-'impl' [trait名 'for'] 类型名 '{' { ['pub'] 'fn' ... 方法体 } '}'
+'impl' [trait名 'for'] 类型名 ['<' 类型参数列表 '>'] '{' { ['pub'] 'fn' ... 方法体 } '}'
 ```
 
 ```tap
@@ -284,13 +297,57 @@ impl Point {                            // 固有 impl（没有 trait）
         self.x = self.x * k;
     }
 }
+
+struct Box<T> { value: T }
+
+impl Show for Box<T> {                  // 泛型目标：一个 impl 覆盖所有实例
+    fn show(self): String {
+        return "box";
+    }
+}
 ```
 
 - 方法体里接收者三种写法都行：`fn f(self)`（按值，拿到副本）、`fn f(&self)`、`fn f(&mut self)`；
   也可以照普通参数写成 `fn f(v: Point, ...)`，效果与 `self` 相同。
 - trait 方法只能声明签名，不能有默认实现；trait 不支持关联类型、`dyn`、运行时多态。
 - 同一个类型可以既有一个 trait impl，又有自己的固有 impl（方法名别撞）。
-- `impl` 的目标类型不能是泛型实例（`impl Vec<T>` 暂不支持）。
+- `impl` 的目标类型可以带类型参数：`impl Show for Vec<T>` / `impl Vec<T> { }`，头里的 `<T>`
+  会分发给块内每个方法，一个 impl 同时服务 `Vec<i32>` 和 `Vec<String>`。
+- 不能为**具体实例**写 impl（`impl Show for Vec<i32>` 报
+  `impl for a concrete generic type is not supported yet`）；它在语义上和模板 impl 重叠，
+  要先有 coherence 判定。
+
+#### 析构：`impl Drop`
+
+`Drop` 声明在 Prelude 里（`pub trait Drop { fn drop(&mut self); }`），不用导入。实现它
+同时得到两个效果，这也是不写 `struct T owned` 的替代写法：
+
+- 类型变成**移动类型**：按值赋值 / 传参是搬走，原变量之后不能用（`error: use of moved
+  value 'a'`）。
+- 离开作用域时自动调用 `drop(&mut self)`：包括被覆写、退出嵌套作用域、作为字段被外层
+  结构体递归析构。顺序是声明的逆序。
+
+```tap
+struct Conn { id: i32 }
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.id = 0;              // &mut self：析构后值仍占着存储，可以改
+        print("closed\n");
+    }
+}
+```
+
+- 泛型同理：`impl Drop for Box<T>` 会被单态化成 `drop$Box$i32`，每个实例一份。
+- `drop` 的返回值被忽略；签名必须是 `fn drop(&mut self)`（写 `&self` 报
+  `method 'drop' takes '&Handle' as its receiver, but trait 'Drop' declares '&mut self'`）。
+- **分工：非 String 资源归析构函数，String 字段归编译器**。缓冲区 / 句柄要在 `drop` 里
+  自己还；`String` 字段的引用计数由编译器在 `drop` 返回之后统一 release（tap 侧没有
+  release API，用户放不掉那份引用）。
+- 枚举暂不支持（`impl Drop is not supported for enum 'Shape' yet` 报错），目标类型不存在时报
+  `no type named 'NoSuchType' for impl Drop`。
+- std 里的老写法 `free` / `close` 仍然有效：自动析构按 `drop` → `free` → `close` 的顺序
+  找析构函数。新写的类型用 `impl Drop`。
 
 ### 4.6 import
 
@@ -329,6 +386,10 @@ const LIMIT: i32 = 10;  // 局部常量也要写类型
 ```
 
 没有 `mut` 修饰符——**局部变量天然可写**，`mut` 只出现在借用语法 `&mut T` 里。
+
+标注省略时编译器从右值推断（结构体 / 枚举 / 指针 / 数组，含函数与方法调用的返回值）。
+推断结果也会写回声明供**借用检查**使用，所以 `let a = Conn { .. }; let b = a;` 这种
+没写标注的写法，搬走之后再用 `a` 照样报 `use of moved value`。
 
 ### 5.2 赋值
 
@@ -547,8 +608,8 @@ fn main(): i32 {
 6. **没有隐式 float→int**：`let i: i32 = 1.5;` 是错误，必须 `1.5 as i32`。
 7. **`match` 分支需要目标类型**（表达式形式），变量声明处写类型标注即可。
 8. **字符串不可变**：没有 `push_str`、索引赋值；拼接用 `+`，构造用 `StringBuilder`/`Vec`。
-9. **没有**：运算符重载、函数重载、默认参数、闭包/lambda、泛型方法定义在 impl 里带新的类型参数、
-   指针算术、`goto`、多返回值、异常、`try/catch`、`async`。
+9. **没有**：运算符重载、函数重载、默认参数、闭包/lambda、指针算术、`goto`、多返回值、
+   异常、`try/catch`、`async`。
 10. **编译错误是报位置的**：`error: ...` + `--> 文件:行:列`，按提示改即可。
 
 ## 9. 标准库速查
@@ -607,7 +668,7 @@ let mut x = 1;            // 没有 mut 变量修饰符
 for x in arr { }          // 没有 for-in，只能 for (init; cond; update)
 fn f() -> i32 { }         // 返回类型用冒号：fn f(): i32
 struct P { x: i32 };      // struct 结尾不写分号
-impl Vec<T> { }           // impl 不支持泛型目标类型
+impl Show for Vec<i32> { }  // 不能为具体实例实现，只能写 impl Show for Vec<T>
 let a = b = 1;            // 赋值没有值，不能链式
 x += 1;                   // 没有复合赋值，写 x = x + 1 或 x++
 let c = s[0];             // String 不能下标：variable 's' is not an array or pointer

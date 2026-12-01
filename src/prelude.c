@@ -151,7 +151,12 @@ static void prepend_list(ASTNode **target, ASTNode **source) {
 // 把 Prelude 的顶层类型、常量和函数接到程序声明链表的最前面。
 // 枚举和结构体也必须接过去：Result 就声明在 Prelude 里，漏掉的话用户会拿到
 // `undefined generic struct type`。
+//
+// trait 同理：`Drop` 声明在 Prelude 里，`impl Drop for T` 的签名校验要能查到这个
+// 声明，否则整条 impl 会被当成「未知 trait」静默跳过（validate_impl_signatures 里
+// 找不到 trait 就 continue），写了等于没写。
 static void prepend_declarations(ProgramNode *program, ProgramNode *prelude) {
+    prepend_list(&program->traits, &prelude->traits);
     prepend_list(&program->enums, &prelude->enums);
     prepend_list(&program->structs, &prelude->structs);
     prepend_list(&program->constants, &prelude->constants);
@@ -234,6 +239,11 @@ PreludeNames *collect_prelude_names(const char *compiler_path) {
         }
         for (ASTNode *node = prelude->enums; node && !failed; node = node->next) {
             failed = add_prelude_name(names, ((EnumNode *)node)->name, 1);
+        }
+        // trait 名也占名字：Prelude 的 `Drop` 一旦被用户自己的 `trait Drop` 盖住，
+        // `impl Drop for T` 到底绑定到哪一个就要看注入顺序，析构语义会跟着变。
+        for (ASTNode *node = prelude->traits; node && !failed; node = node->next) {
+            failed = add_prelude_name(names, ((TraitNode *)node)->name, 1);
         }
     }
 

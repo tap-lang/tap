@@ -1170,13 +1170,23 @@ static const VarTypeNode *function_param_type(FunctionNode *function,
 // 一个具体类型是否实现了某个 trait：impl 表里有没有 (trait, type) 这条记录。
 //
 // 固有 impl（`impl Point { }`）的 trait_name 是 NULL，它不满足任何 trait 约束。
+// impl 记录里写的是模板名（`Vec`），而约束检查手里的可能是已经物化的实例名
+// （`Vec$i32`）。实例名以模板名为前缀、紧跟 `$` 时视为同一个类型 —— 和 unify_type
+// 判断 `actual_is_specialization` 的规则保持一致。
+static int impl_type_name_matches(const char *impl_type, const char *actual) {
+    if (!impl_type || !actual) return 0;
+    size_t length = strlen(impl_type);
+    if (strncmp(impl_type, actual, length) != 0) return 0;
+    return actual[length] == '\0' || actual[length] == '$';
+}
+
 static int type_implements_trait(
     ProgramNode *program, const char *trait_name, const char *type_name) {
     for (ASTNode *node = program ? program->impls : NULL; node; node = node->next) {
         ImplNode *impl_node = (ImplNode *)node;
         if (!impl_node->trait_name) continue;
         if (strcmp(impl_node->trait_name, trait_name) == 0 &&
-            strcmp(impl_node->type_name, type_name) == 0) {
+            impl_type_name_matches(impl_node->type_name, type_name)) {
             return 1;
         }
     }
@@ -1381,6 +1391,28 @@ static char *impl_method_source_name(const FunctionNode *method) {
 int validate_impl_signatures(ProgramNode *program) {
     for (ASTNode *node = program ? program->impls : NULL; node; node = node->next) {
         ImplNode *impl_node = (ImplNode *)node;
+        // impl 头里的类型参数个数必须和目标类型的声明一致：`impl Show for Vec<T>` 对
+        // `struct Vec<T>` 成立，写成 `<T, U>` 或给非泛型类型加 `<T>` 都是错的。
+        // 少了这条，后面的单态化会按错的实参数量去实例化，报出来的位置离这里很远。
+        if (impl_node->type_params) {
+            unsigned declared = 0;
+            StructNode *structure = tap_find_struct(program, impl_node->type_name);
+            EnumNode *enumeration = structure ? NULL
+                : tap_find_enum(program, impl_node->type_name);
+            if (structure) {
+                declared = node_count(structure->type_params);
+            } else if (enumeration) {
+                declared = node_count(enumeration->type_params);
+            }
+            unsigned supplied = node_count(impl_node->type_params);
+            if (declared != supplied) {
+                report_error_at(impl_node->filename, impl_node->line,
+                                impl_node->column,
+                                "impl declares %u type parameter(s), but '%s' has %u",
+                                supplied, strip_module_prefix(impl_node->type_name),
+                                declared); // 中文：impl 的类型参数个数与目标类型不一致
+            }
+        }
         if (!impl_node->trait_name) {
             if (!type_name_is_known(program, impl_node->type_name)) {
                 report_error_at(impl_node->filename, impl_node->line,
@@ -1394,7 +1426,10 @@ int validate_impl_signatures(ProgramNode *program) {
         if (!trait_node) continue;
 
         for (ImplMethodLink *link = impl_node->methods; link; link = link->next) {
+            // 模板被释放后链接会被置空（见 detach_impl_methods）；这里的校验跑在
+            // 单态化之前，正常情况下不会是 NULL，防御一下。
             FunctionNode *method = link->function;
+            if (!method) continue;
             char *method_name = impl_method_source_name(method);
             TraitMethodNode *signature = find_trait_method(trait_node, method_name);
             if (!signature) {
@@ -1485,6 +1520,7 @@ int validate_impl_signatures(ProgramNode *program) {
             TraitMethodNode *signature = (TraitMethodNode *)declared;
             int implemented = 0;
             for (ImplMethodLink *link = impl_node->methods; link; link = link->next) {
+                if (!link->function) continue;
                 char *name = impl_method_source_name(link->function);
                 if (strcmp(name, signature->name) == 0) implemented = 1;
                 free(name);
@@ -1499,6 +1535,42 @@ int validate_impl_signatures(ProgramNode *program) {
                                 signature->name); // 中文：impl 缺少 trait 要求的方法
             }
         }
+    }
+    return 0;
+}
+
+// `impl Drop for T` 把 T 隐式标成 owned。
+//
+// 所有权判定（types.c 的 type_is_copy_depth / type_needs_drop_depth）只看
+// StructNode.is_owned，而 is_owned 以前只有 `struct T owned` 这一个来源。两种写法
+// 必须对齐：写了 `impl Drop` 却没写 `owned` 的类型会被当成可复制，复制出来的两份都
+// 认为自己拥有同一块资源，退出作用域时就是 double free。这里在单态化和借用检查之前
+// 把两边焊死 —— 有 `Drop` impl 就等于 owned，不必再写第二个关键字。
+//
+// 必须跑在 specialize_generics 之前：泛型实例在 instantiate_struct 里复制模板的
+// is_owned，标记晚一步，`Box<i32>` 这种实例就还是 Copy。
+int mark_drop_impls_owned(ProgramNode *program) {
+    for (ASTNode *node = program ? program->impls : NULL; node; node = node->next) {
+        ImplNode *impl_node = (ImplNode *)node;
+        if (!impl_node->trait_name) continue;
+        // 跨模块导入的 trait 名带模块前缀（`__tap_module_0.Drop`），按裸名比较。
+        if (strcmp(strip_module_prefix(impl_node->trait_name), "Drop") != 0) continue;
+
+        StructNode *structure = tap_find_struct(program, impl_node->type_name);
+        if (structure) {
+            structure->is_owned = 1;
+            continue;
+        }
+        // 枚举没有 owned 形态：降级出来的结构体按 tag 分支析构，走的是另一套代码路径，
+        // 在这里标记不会生效。与其让 impl 变成一句空话，不如直接拦住。
+        if (tap_find_enum(program, impl_node->type_name)) {
+            report_error_at(impl_node->filename, impl_node->line, impl_node->column,
+                            "impl Drop is not supported for enum '%s' yet",
+                            strip_module_prefix(impl_node->type_name)); // 中文：枚举暂不支持 impl Drop
+        }
+        report_error_at(impl_node->filename, impl_node->line, impl_node->column,
+                        "no type named '%s' for impl Drop",
+                        strip_module_prefix(impl_node->type_name)); // 中文：impl Drop 的目标类型不存在
     }
     return 0;
 }
@@ -2210,6 +2282,21 @@ static void process_function(GenericContext *context, FunctionNode *function) {
 }
 
 // 从程序函数链表中移除已经实例化完毕的泛型模板。
+// 释放模板前把手上的引用清空。
+//
+// 泛型 impl 的方法**就是**模板（impl 头的 `<T>` 被并进了它的 type_params），删除模板
+// 之后 ImplMethodLink.function 就成了悬垂指针。签名校验在模块加载阶段就跑完了，之后
+// 没有读者，但还是把它置空：将来任何一处遍历 impl 表的代码都应该看到 NULL，而不是
+// 一块已经还给分配器的内存。
+static void detach_impl_methods(ProgramNode *program, FunctionNode *function) {
+    for (ASTNode *node = program ? program->impls : NULL; node; node = node->next) {
+        ImplNode *impl_node = (ImplNode *)node;
+        for (ImplMethodLink *link = impl_node->methods; link; link = link->next) {
+            if (link->function == function) link->function = NULL;
+        }
+    }
+}
+
 static void remove_templates(ProgramNode *program) {
     ASTNode **link = &program->functions;
     while (*link) {
@@ -2221,6 +2308,7 @@ static void remove_templates(ProgramNode *program) {
         ASTNode *removed = *link;
         *link = removed->next;
         removed->next = NULL;
+        detach_impl_methods(program, function);
         free_ast(removed);
     }
 }

@@ -1,0 +1,24 @@
+// `impl Drop for 不存在的类型` 必须报错。
+//
+// 缺了这条检查，方法照样脱糖成 `drop$NoSuchType` 挂进 program->functions，谁都调不到，
+// 析构也永远不会发生 —— 一声不响地少一次释放，比报错难查得多。
+struct Real {
+    id: i32,
+}
+
+impl Drop for NoSuchType {
+    fn drop(&mut self) {
+        print("never\n");
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: no type named 'NoSuchType' for impl Drop
+- .exit
+1
+-- */

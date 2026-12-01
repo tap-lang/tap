@@ -9,7 +9,7 @@
 | # | 缺口 | 现在什么表现 | 收益 | 代价 |
 |---|---|---|---|---|
 | 1 | ~~没有固有 impl（`impl Point { }`）~~ | ✅ 已支持（2026-11-09），见下 | 高 | 小 |
-| 2 | 泛型类型不能 impl | `impl for a generic type is not supported yet` | 高 | 大 |
+| 2 | ~~泛型类型的 impl~~ | ✅ 泛型形式已支持（2026-12-02）；具体实例仍拒绝 | 高 | 大 |
 | 3 | ~~限定类型名 `vec.Vec<i32>`~~ | ✅ 已支持（2026-11-09），见下 | 中 | 小 |
 | 4 | match 无嵌套模式、无分支守卫 | `expected '(' but got 'identifier'` | 中 | 中 |
 | 5 | ~~载荷枚举不能按值递归~~ | ✅ 诊断已落地（2026-11-10）；按值递归本身仍不支持 | 中 | 中 |
@@ -90,21 +90,40 @@ impl Peek for Point { fn peek(&self): i32 { return self.x; } }
 
 代价：小。`parse_impl` 一个分支 + 查找路径一个回退。
 
-## 2. 泛型类型不能 impl
+## 2. 泛型类型的 impl
 
-### 现在什么表现
+### ✅ 泛型形式已完成（2026-12-02），具体实例仍不支持
+
+`impl Show for Vec<T>` 现在可用：头里的 `<T>` 在解析时被**并进块内每个方法的类型参数**，
+脱糖出来的 `show$Vec` 由现有单态化按实参改成 `show$Vec$i32`，和结构体实例名
+（`Vec$i32`）共用同一套 `type_key` 后缀。于是方法查找（`find_method_function`）、
+约束检查（`type_implements_trait`）、Codegen 都不需要知道「impl 自己带着参数」。
+
+落地时踩到的两个点，记下来免得重走：
+
+- **类型参数在 AST 里挂在 `enum_name` 上**，不是 `struct_name`。`unify_type` 靠
+  `enum_name 是类型参数名` 收集绑定；拼接收者类型时写成 `create_struct_type("T")` 会被
+  当成一个叫 T 的具体结构体，实参永远解不出来。
+- **`&self` 简写原来用字符串拼类型名**（`&` + `Point`），泛型下会得到没有实参的 `&Vec`，
+  方法查找必然失败。`parse_function` 的第三个参数改成完整的 `VarTypeNode`。
+
+新增的校验：impl 头里的类型参数个数必须和目标类型的声明一致
+（`impl declares 2 type parameter(s), but 'Vec' has 1`）。
+
+### 仍未支持：具体实例的 impl
 
 ```text
-impl Sized2 for Vec<i32> {          // 连具体实例化都不行
+impl Sized2 for Vec<i32> {          // 只为这一个实例实现
     fn size(&self): uint { return self.len; }
 }
 ```
 
 ```text
-error: impl for a generic type is not supported yet
+error: impl for a concrete generic type is not supported yet; use a type parameter instead (e.g. `impl Show for Vec<T>`)
 ```
 
-`impl<T> Show for Vec<T>` 更没有讨论的必要 —— 解析阶段就拒了。
+它和模板 impl 在语义上重叠（`Vec<i32>` 同时被两条规则覆盖），必须先有 coherence 判定，
+所以解析阶段直接拒绝，而不是让它悄悄挡住模板实现。
 
 ### 为什么难
 
@@ -113,13 +132,17 @@ impl 表现在以「类型名」为 key。泛型类型要参与约束求解，ke
 `impl Show for Vec<i32>`？优先级怎么定？）。这和关联类型（见 [`../TODO.md`](../TODO.md)
 的 trait 后续）是同一个量级的工作。
 
-### 折中
+### 实现方式（实际落地的版本）
 
-先支持**具体实例化**（`impl Sized2 for Vec<i32>`）：把类型实参拼进 impl 表的 key
-（`Vec<i32>` 而不是 `Vec`），单态化时按完全相同的类型名匹配。这能覆盖「给某个具体容器
-加一个方法」的常见需求，改动局限在 impl 表的 key 生成和查找。
+当初建议「先做具体实例化」，实际操作反过来了：泛型形式反而更省事，因为它完全复用了
+现有的单态化 —— 只要把 impl 头的 `<T>` 并进每个方法的 `type_params`，`show$Vec` 就会被
+`specialized_name` 改成 `show$Vec$i32`，和 `Vec$i32` 用的同一套 `type_key` 后缀。
 
-泛型形式（`impl<T> Show for Vec<T>`）留到关联类型那一期一起做。
+改动集中在 parser（约 90 行：解析头部、克隆参数、拼完整接收者类型）和两处收尾
+（`type_implements_trait` 认实例名、模板释放时清空 `ImplMethodLink`）。impl 表本身
+没有改数据结构 —— 它仍然以「基名」为 key，具体化程度由方法名承载。
+
+具体实例的 impl 反而更麻烦：它需要和模板 impl 做重叠判定，是 coherence 的工作。
 
 ## 3. 限定类型名 `vec.Vec<i32>`
 
@@ -455,5 +478,5 @@ error: expected token `;` but got `]`
 | ~~3~~ | ~~**3 限定类型名**~~ | ✅ 已完成（2026-11-09） |
 | 1 | **4 嵌套模式 + 守卫** | 枚举套结构体的常见形状；中等代价 |
 | 2 | **6a for-each（内建版）** | 覆盖数组和 Vec 的主流场景 |
-| 3 | **2 具体实例化的 impl** | 泛型形式留到关联类型那一期 |
+| 3 | **2 具体实例化的 impl** | 泛型形式已完成（2026-12-02），只剩 coherence |
 | 4 | 8 / 9 | 各有前置依赖；5 的诊断已经落地 |

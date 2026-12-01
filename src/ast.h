@@ -353,6 +353,12 @@ typedef struct {
     ASTNode *expression;   // 初始化表达式
     int is_const;          // 是否为 const 常量声明
     int is_pub;            // pub 声明：可以被其他模块导入（仅顶层常量有意义）
+    // type 是不是 Sema 推断出来的（用户没写标注）。
+    //
+    // 需要区分，是因为下游有几处把「有 type」当成「用户显式写了类型」：
+    // 借用检查里 `let p = ...` 的裸指针会按「显式遗忘借用」处理，推断出来的
+    // 指针类型不该享受这个待遇。管道的语义仍是同一个类型，只有「谁写的」不同。
+    int type_inferred;
 } VarDeclNode;
 
 // 赋值语句节点
@@ -503,7 +509,16 @@ typedef struct ImplMethodLink {
 typedef struct {
     ASTNode base;
     char *trait_name;        // 实现的 trait 名；固有 impl（`impl Type { }`）为 NULL
-    char *type_name;         // 目标类型名（v1 只支持具名非泛型类型）
+    char *type_name;         // 目标类型**基名**：`impl Vec<T>` 存 "Vec"，实参不进这里
+    // impl 头里的类型参数（IdentifierNode 列表）：`impl Drop for Vec<T>` 的 `T`。
+    //
+    // 解析时会被**并进块内每个方法的 type_params**（impl 的在前、方法自己的在后），
+    // 于是 `drop$Vec` 会被现有的单态化改成 `drop$Vec$i32` —— 每个方法都能按实参
+    // 各自实例化，不用为 impl 另写一套「模板 + 实例名」机制。
+    //
+    // 这里同时留着原样一份：模块改名要跳过这些名字（它们是类型参数，不是类型引用），
+    // 而且 `&self` 简写拼接收者类型时要用它补出 `Vec<T>`。
+    ASTNode *type_params;
     ImplMethodLink *methods; // 块内方法（脱糖后的函数），按源语言顺序
     char *filename;
     int line;

@@ -4,6 +4,7 @@
 #include "lexer.h"
 #include "helpers.h"
 #include "string_methods.h"
+#include "types.h"
 
 // 辅助函数：打印token信息
 void print_token(Token *token) {
@@ -1142,11 +1143,14 @@ static void parse_remaining_params(Parser *parser, FunctionNode *function) {
 
 // 解析普通函数定义或无函数体的外部函数声明。
 //
-// self_type_name 非空表示「这是 impl 块里的方法」，此时允许第一个参数写成
+// self_type 非空表示「这是 impl 块里的方法」，此时允许第一个参数写成
 // `&self` / `&mut self`：它没有类型标注，类型要从 impl 的目标类型补出来。
 // 顶层函数和 extern 声明传 NULL。
+//
+// 传完整的类型节点而不是名字，是因为 `impl Vec<T>` 的接收者必须补成 `&mut Vec<T>`：
+// 只拼字符串会得到 `&mut Vec`，类型实参丢了，方法查找就永远匹配不上 `Vec$i32`。
 static FunctionNode *parse_function(Parser *parser, int is_extern,
-                                    const char *self_type_name) {
+                                    const VarTypeNode *self_type) {
     // 解析 fn 关键字
     consume(parser, TOKEN_FN);
     
@@ -1195,7 +1199,7 @@ static FunctionNode *parse_function(Parser *parser, int is_extern,
         // 脱糖成一个**普通参数**：名字固定为 `self`，类型是 `&T`（T = impl 的目标类型）。
         // 这样方法体里的 `self.x` 和任何引用变量的字段访问走完全同一条路径，
         // 解析、语义、Codegen 都不需要为它开特例。
-        if (!self_type_name) {
+        if (!self_type) {
             parser_error(parser, "`&self` is only allowed as the first parameter of an impl method"); // 中文：&self 只能用作 impl 方法的第一个参数
         }
         consume(parser, TOKEN_REFERENCE);
@@ -1211,7 +1215,7 @@ static FunctionNode *parse_function(Parser *parser, int is_extern,
         consume(parser, TOKEN_IDENTIFIER);
         add_param(function, create_identifier("self"));
         add_param_type(function, create_reference_type(
-            create_struct_type(self_type_name), self_is_mutable));
+            tap_type_clone((VarTypeNode *)self_type), self_is_mutable));
         parse_remaining_params(parser, function);
     } else if (parser->current_token->type == TOKEN_IDENTIFIER) {
         // 解析第一个参数
@@ -1220,7 +1224,7 @@ static FunctionNode *parse_function(Parser *parser, int is_extern,
         // 不这样处理它会被当成「名字叫 self、没写类型所以默认 i32 的参数」，
         // 最后报成 `takes 'i32' as its receiver`，完全指不到问题所在。
         int is_value_receiver =
-            self_type_name && strcmp(param_name, "self") == 0;
+            self_type && strcmp(param_name, "self") == 0;
         consume(parser, TOKEN_IDENTIFIER);
         IdentifierNode *param = create_identifier(param_name);
         free(param_name);
@@ -1234,7 +1238,7 @@ static FunctionNode *parse_function(Parser *parser, int is_extern,
             param_type = parse_type(parser);
         } else if (is_value_receiver) {
             free(param_type);
-            param_type = create_struct_type(self_type_name);
+            param_type = tap_type_clone((VarTypeNode *)self_type);
         }
         add_param_type(function, param_type);
         
@@ -2127,10 +2131,65 @@ static char *impl_method_name(const char *method_name, const char *type_name) {
     return name;
 }
 
+// 往类型参数链表尾部追加一个节点。
+static void append_type_param_node(ASTNode **head, IdentifierNode *param) {
+    ASTNode **tail = head;
+    while (*tail) tail = &(*tail)->next;
+    *tail = (ASTNode *)param;
+}
+
+// 复制一个类型参数（名字 + 约束）。
+//
+// impl 头里的参数要和块内方法各存一份：方法那份会被单态化改名后释放，impl 自己那份
+// 还要留给 `&self` 拼接接收者类型、以及模块改名时跳过。
+static IdentifierNode *clone_type_param(const IdentifierNode *source) {
+    IdentifierNode *copy = create_identifier(source->name);
+    for (ASTNode *node = source->type_bounds; node; node = node->next) {
+        add_type_param_bound(copy, tap_type_clone((VarTypeNode *)node));
+    }
+    return copy;
+}
+
+// 把 impl 头里的类型参数插到方法原有类型参数的**前面**。
+//
+// 顺序固定成「impl 的在前」，所有方法实例化出来的后缀顺序才一致：一个造 `drop$Vec$i32`
+// 一个造 `show$Vec$i32`，按接收者类型查找时才对得上。
+static void prepend_type_params(FunctionNode *function, ASTNode *params) {
+    if (!params) return;
+    ASTNode *tail = params;
+    while (tail->next) tail = tail->next;
+    tail->next = function->type_params;
+    function->type_params = params;
+}
+
+// 由 impl 的目标类型拼出完整类型节点：`Vec` + `<T>` → `Vec<T>`。
+//
+// 必须用 create_enum_type 而不是 create_struct_type：AST 里「还没解析到声明的具名类型」
+// 一律挂在 enum_name 上（parse_type 就是这么建的），单态化靠 `enum_name 是类型参数名`
+// 来识别 `T`。写成 struct_name 的话 `unify_type` 会把 `T` 当成一个叫 T 的具体结构体，
+// 绑定收集不到，实例化出来的名字里就永远缺实参。
+static VarTypeNode *impl_self_type(const ImplNode *impl_node) {
+    VarTypeNode *type = create_enum_type(impl_node->type_name);
+    ASTNode **tail = &type->type_arguments;
+    for (ASTNode *node = impl_node->type_params; node; node = node->next) {
+        VarTypeNode *argument =
+            create_enum_type(((IdentifierNode *)node)->name);
+        *tail = (ASTNode *)argument;
+        tail = &argument->base.next;
+    }
+    return type;
+}
+
 // 顶层 impl 块，两种写法：
 //
 //   impl Trait for Type { fn m(v: Type, ...): R { ... } ... }   // trait 实现
 //   impl Type { fn m(v: Type, ...): R { ... } ... }             // 固有实现（没有 trait）
+//
+// 两种写法都允许目标类型带类型参数（`impl Drop for Vec<T>` / `impl Vec<T>`）：头里的
+// `<T>` 解析成 ImplNode.type_params，随后**并进块内每个方法的 type_params**，于是
+// 脱糖出来的 `drop$Vec` 会被现有的单态化改成 `drop$Vec$i32`，与结构体实例名
+// （`Vec$i32`）共用同一套 `type_key` 后缀。方法查找、约束检查、Codegen 都不需要为
+// 「impl 自己带参数」开新分支。
 //
 // 块内的方法直接脱糖成顶层函数（改名 + 挂进 program->functions），impl 节点只记归属信息。
 // 两种写法脱糖结果完全一样，区别只有 `trait_name` 是不是 NULL：方法查找按「类型 + 方法名」
@@ -2159,16 +2218,39 @@ static ImplNode *parse_impl(Parser *parser, ProgramNode *program) {
         type_name = first_name;
         first_name = NULL;
     }
+    // 目标类型可以带类型参数：`impl Drop for Vec<T>` / `impl Vec<T>`。
+    //
+    // 只接受类型参数名，不接受具体实参：`impl Show for Vec<i32>` 表示「只为这一个实例
+    // 实现」，那需要和模板 impl 一起做重叠判定（coherence），现在还没有。这里给一条
+    // 指得清楚的诊断，而不是让它掉进「expected generic type parameter」。
+    ASTNode *type_params = NULL;
     if (parser->current_token->type == TOKEN_LESS_THAN) {
-        free(trait_name);
-        free(type_name);
-        parser_error(parser, "impl for a generic type is not supported yet"); // 中文：暂不支持为泛型类型实现 trait
+        consume(parser, TOKEN_LESS_THAN);
+        for (;;) {
+            if (parser->current_token->type != TOKEN_IDENTIFIER) {
+                parser_error(parser,
+                             "impl for a concrete generic type is not supported yet; "
+                             "use a type parameter instead (e.g. `impl Show for Vec<T>`)"); // 中文：暂不支持为具体泛型实例实现 trait
+            }
+            append_type_param_node(
+                &type_params, parse_type_parameter(parser, type_params));
+            if (parser->current_token->type != TOKEN_COMMA) break;
+            consume(parser, TOKEN_COMMA);
+        }
+        consume(parser, TOKEN_GREATER_THAN);
     }
 
     ImplNode *impl_node = create_impl(
         trait_name, type_name, parser->lexer->filename, line, column);
+    impl_node->type_params = type_params;
     free(trait_name);
     free(type_name);
+
+    // `&self` / 按值 `self` 要补成 `&mut Vec<T>` / `Vec<T>`，所以先把完整类型拼一次。
+    VarTypeNode *self_type = impl_self_type(impl_node);
+
+    // 每个方法一份 impl 类型参数的克隆，循环里每次重新拼。
+    ASTNode *inserted = NULL;
 
     consume(parser, TOKEN_LBRACE);
     while (parser->current_token->type != TOKEN_RBRACE) {
@@ -2182,7 +2264,15 @@ static ImplNode *parse_impl(Parser *parser, ProgramNode *program) {
         if (parser->current_token->type != TOKEN_FN) {
             parser_error(parser, "expected method definition in impl"); // 中文：期望 impl 里的方法定义
         }
-        FunctionNode *method = parse_function(parser, 0, impl_node->type_name);
+        FunctionNode *method = parse_function(parser, 0, self_type);
+        // 方法自己的 `<U>` 已经解析完，把 impl 的 `<T>` 插到前面：单态化按这个顺序
+        // 追加 `$实参`，所有方法的后缀顺序才一致。
+        for (ASTNode *node = impl_node->type_params; node; node = node->next) {
+            append_type_param_node(&inserted,
+                                   clone_type_param((IdentifierNode *)node));
+        }
+        prepend_type_params(method, inserted);
+        inserted = NULL;
         // 可见性：trait impl 的方法随 trait 一起可见（trait 本身是 pub 才导得进来），
         // 固有 impl 的方法默认模块私有，写 pub 才跨模块。以前这里根本没看 is_pub ——
         // 写 `pub fn` 反而语法错误，不写的反而哪都能调，正好反了。
@@ -2195,6 +2285,7 @@ static ImplNode *parse_impl(Parser *parser, ProgramNode *program) {
         method->name = renamed;
         add_function(program, method);
     }
+    free_ast((ASTNode *)self_type);
     consume(parser, TOKEN_RBRACE);
     return impl_node;
 }

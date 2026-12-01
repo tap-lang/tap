@@ -314,6 +314,10 @@ int main(int argc, char *argv[]) {
 
     if (load_modules(program, input_file, argv[0], prelude_names) != 0 
         || load_prelude(program, argv[0]) != 0
+        // impl 签名校验和 owned 标记都要等到 Prelude 注入之后：`Drop` 的 trait 声明
+        // 就在 Prelude 里，早一步跑，`impl Drop for T` 会因为查不到 trait 被整条跳过。
+        || validate_impl_signatures(program) != 0
+        || mark_drop_impls_owned(program) != 0
         || lower_payload_enums(program) != 0
     ) {
         prelude_names_free(prelude_names);

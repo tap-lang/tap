@@ -384,6 +384,10 @@ pub struct Vec<T> owned {
 }
 ```
 
+同样的意思还可以写成 `impl Drop for Vec<T> { fn drop(&mut self) { ... } }` —— 有
+`Drop` 实现就等于 owned，不必再写关键字（见下面的[离开作用域自动析构](#离开作用域自动析构)）。
+两种写法同时写也可以，语义相同。
+
 判定是递归的（见 `src/types.c` 的 `tap_type_is_copy`）：
 
 | 类型 | 语义 | 说明 |
@@ -408,6 +412,21 @@ pub struct Vec<T> owned {
 | 按值传参 | `consume(v)` / `v.consume()` | 实参 / 接收者 |
 | 按值返回 | `return v;` | 返回的变量 |
 | `match` 的匹配值 | `match (v) { ... }` | 被匹配的变量 |
+
+**类型从哪来**：`let b = a;` 要判断 `a` 是不是 Move，靠的是声明的类型。没写标注时，
+Sema 会在借用检查**之前**把右值的类型推断出来写回声明——结构体字面量、方法调用的
+返回类型（按接收者查实现）、字段访问、数组字面量、`&x` 都在覆盖范围内。所以下面
+两种写法在移动检查眼里完全一样：
+
+```text
+let a: Conn = Conn { name: "db" };
+let a = Conn { name: "db" };
+```
+
+推断只填**非纯标量**类型（结构体 / 枚举 / 指针 / 数组 / 函数指针）：标量声明仍然留给
+Codegen 的标量路径，`let x = 42;` 的代码形态和行为不变。标注了 `*T` 的裸指针仍按
+「遗忘借用」处理，但推断出来的指针类型不享受这个待遇（`VarDeclNode.type_inferred`
+记录这个区别）。
 
 搬走之后再读、取地址、调方法、或者再搬一次，都会报 `use of moved value`。
 **重新赋值可以恢复**：
@@ -464,7 +483,20 @@ let copy: Json = value;                  // error: use of partially moved value 
 ### 离开作用域自动析构
 
 搬到新主人手里的资源不会自己消失，所以 `owned` 类型退出作用域时，Codegen 会调用它
-自己的析构函数（按名字找 `drop` → `free` → `close`）：
+自己的析构函数。推荐写法是实现 Prelude 的 `Drop` trait：
+
+```text
+struct Conn { id: i32 }
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        print("close %d\n", self.id);
+    }
+}
+```
+
+std 里的类型还是老写法（自由函数），所以查找按 `drop` → `free` → `close` 三个名字
+依次尝试；写了 `impl Drop` 的类型，`drop` 就是它的方法，命中第一条：
 
 | 类型 | 析构函数 | 做什么 |
 | --- | --- | --- |
@@ -474,10 +506,16 @@ let copy: Json = value;                  // error: use of partially moved value 
 | `Dir` | `drop` → `close_dir`（`&mut`） | 关目录句柄并置空 |
 | `Socket` | `drop` → `close_socket`（`&mut`） | 关 fd 并置 -1 |
 
-名字必须是 `drop` / `free` / `close` 三者之一 —— 查找就是按这三个名字做的。`Dir` 和
-`Socket` 真正的关闭函数叫 `close_dir` / `close_socket`，所以 std 里各补了一个 `drop`
-转发；少了这层转发，不写显式 close 就每个都漏一个句柄（`Dir` 漏 Runtime 私有的目录
-结构，`Socket` 漏一枚 fd），而且编译期看不出任何异常。
+老写法里名字必须是 `drop` / `free` / `close` 三者之一 —— 查找就是按这三个名字做的。
+`Dir` 和 `Socket` 真正的关闭函数叫 `close_dir` / `close_socket`，所以 std 里各补了一个
+`drop` 转发；少了这层转发，不写显式 close 就每个都漏一个句柄（`Dir` 漏 Runtime 私有的
+目录结构，`Socket` 漏一枚 fd），而且编译期看不出任何异常。新写的类型用 `impl Drop`，
+不必再靠函数名去猜。
+
+**分工：非 String 资源归析构函数，String 字段归编译器**。找到自己的析构函数之后，
+编译器不再逐字段递归释放 —— 缓冲区、句柄要在 `drop` 里自己还。`String` 字段是例外：
+它的引用计数由编译器在 `drop` 返回后统一 release 一次（retain / release 是编译器私有的，
+用户放不掉那份引用）。所以析构函数自己把字段置空、或改成字面量，都不会重复释放。
 
 配套规则：
 

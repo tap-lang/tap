@@ -242,6 +242,8 @@ fn main(): i32 {
 ……）。`owned` 结构体不是拷贝类型而是**移动类型**：按值使用等于搬走，原变量之后不能
 再用。判定规则和标准库里的清单见 [借用文档的「移动语义」](borrow.md#移动语义owned-类型)。
 
+另一种等价的声明方式是为它实现 `impl Drop`，见下面的[析构与 owned](#析构与-ownedimpl-drop)。
+
 ```text
 struct Point {
     x: i32,
@@ -841,9 +843,66 @@ impl Counter {
 **注意**：没有接收者的关联函数（`fn new(): Point`）现在不能通过 `Point.new()` 调用 —— 这条
 调用语法还不存在，与 impl 是固有还是 trait 无关。
 
-**v1 的边界**：没有关联类型、默认方法、`dyn` / 运行时多态和运算符重载；`impl` 的目标类型必须
-是具名的非泛型类型（`impl Show for Vec<i32>` 报错）；trait 方法自身不能是泛型。方法接收者只能
-是结构体（枚举当接收者会报 `error: undefined struct type`，trait impl 和固有 impl 都一样）。
+**v1 的边界**：没有关联类型、默认方法、`dyn` / 运行时多态和运算符重载；trait 方法自身不能是泛型
+（impl 的方法可以，见下）；方法接收者只能是结构体（枚举当接收者会报
+`error: undefined struct type`，trait impl 和固有 impl 都一样）。
+
+`impl` 的目标类型可以带**类型参数**（`impl Show for Vec<T>` / `impl Vec<T>`）：头里的 `<T>`
+在解析时被并进块内每个方法的类型参数，脱糖出来的 `show$Vec` 由单态化按实参改成
+`show$Vec$i32`，和结构体实例名（`Vec$i32`）共用同一套后缀。所以一个 impl 能同时服务
+`Vec<i32>` 和 `Vec<String>`，`&self` 简写也会补成完整的 `&Vec<T>`。**具体实例的 impl**
+（`impl Show for Vec<i32>`）还不支持，它会和模板 impl 重叠，需要先做 coherence 判定。
+
+#### 析构与 owned：`impl Drop`
+
+`Drop` 声明在 Prelude 里，不需要导入：
+
+```text
+pub trait Drop {
+    fn drop(&mut self);
+}
+```
+
+为一个结构体实现它，等于**同时**做了 `struct T owned` 做的两件事：
+
+- **类型成为移动类型**：按值赋值 / 传参是搬走，原变量之后不能再读
+  （`error: use of moved value 'a'`）。少了这一半，复制出来的两份会在退出作用域时各
+  析构一次，同一份资源释放两遍。
+- **离开作用域时自动调用 `drop(&mut self)`**：包括被覆写、退出嵌套作用域，以及作为
+  字段被外层结构体递归析构。顺序是声明的逆序。
+
+```text
+struct Conn {
+    id: i32,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        print("close %d\n", self.id);
+    }
+}
+```
+
+- **两种写法可以并列，也可以只写一种**：`struct T owned` 只声明所有权（析构函数按
+  `drop` → `free` → `close` 三个名字去找），`impl Drop` 两者都声明。新代码用 `impl Drop`。
+- **泛型同理**：`impl Drop for Box<T>` 会被单态化成 `drop$Box$i32`（和 `Box$i32` 共用后缀），
+  `Box<i32>` 与 `Box<String>` 各自一份析构。
+- **收 `&mut self` 而不是 `self`**：析构之后值仍占着那块存储，拿到可变借用才能把句柄
+  置空 —— `File` / `Socket` 靠这一点做到「关闭后重复关闭安全」。写 `&self` 会被签名校验
+  拒绝：`method 'drop' takes '&Handle' as its receiver, but trait 'Drop' declares '&mut self'`。
+- **分工：非 String 资源归析构函数，String 字段归编译器**。找到自己的析构函数之后，
+  编译器不再逐字段递归释放 —— 缓冲区、句柄这些要在 `drop` 里自己还（std 的 `free` /
+  `close` 就是这么写的）。唯一的例外是 `String` 字段：它是引用计数值，而 retain / release
+  是编译器私有的（tap 侧没有 API 能放掉一份引用），所以 `drop` 返回之后编译器会统一
+  release 一遍字段里的 String。
+- **枚举暂不支持**：`impl Drop for Shape`（枚举）报
+  `error: impl Drop is not supported for enum 'Shape' yet`；目标类型不存在时报
+  `error: no type named 'NoSuchType' for impl Drop`，不会让 impl 一声不响地失效。
+- **跨模块同样生效**：类型和 impl 写在模块里，使用方只拿类型来用，析构调用点由 Codegen 在
+  使用方的函数里插入。
+- **move 检查对省略标注的 `let` 同样生效**：`let c: Conn = ...` 和 `let c = Conn { ... }`
+  都会拦「搬走之后再读」—— Sema 在借用检查之前就把推断出来的类型写回声明，不写标注
+  不会让这层检查失效。
 
 ### 泛型动态数组
 

@@ -1,0 +1,27 @@
+// impl 头里的类型参数个数必须和目标类型的声明一致。
+//
+// `Vec` 只有一个类型参数，写成 `<T, U>` 之后单态化会按两个实参去实例化，
+// 报出来的错会落在很远的地方（类型实参数量不匹配），所以在这里当场拦住。
+import std.vec as vec;
+import std.vec.Vec;
+
+trait Show {
+    fn show(&self): String;
+}
+
+impl Show for Vec<T, U> {
+    fn show(self: &Vec<T, U>): String {
+        return "vec";
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+impl declares 2 type parameter(s), but 'Vec' has 1
+- .exit
+1
+-- */

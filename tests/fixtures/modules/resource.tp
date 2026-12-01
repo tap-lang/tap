@@ -1,0 +1,18 @@
+// `impl Drop` 写在模块里的 fixture。
+//
+// 用来验证两件事：impl 的目标类型经历过模块改名（`__tap_module_N.Resource`）之后，
+// 「有 Drop impl 就等于 owned」的标记还能落到真正的 struct 上；以及入口文件里的值
+// 离开作用域时，析构函数确实被调用（析构调用点由 Codegen 在**使用方**插入）。
+pub struct Resource {
+    id: i32,
+}
+
+impl Drop for Resource {
+    fn drop(&mut self) {
+        print("close resource %d\n", self.id);
+    }
+}
+
+pub fn open_resource(id: i32): Resource {
+    return Resource { id: id };
+}

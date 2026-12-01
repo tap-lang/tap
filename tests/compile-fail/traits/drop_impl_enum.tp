@@ -1,0 +1,26 @@
+// 枚举暂不支持 `impl Drop`。
+//
+// 载荷枚举降级成「tag + 载荷字段」的结构体，析构走的是按 tag 分支那套
+// （emit_drop_enum_payloads），和结构体整体交给 drop 函数的路径不同。这里标记 is_owned
+// 不会生效，所以直接拒绝，避免让 impl 变成一句空话。
+enum Shape {
+    Dot,
+    Circle(i32),
+}
+
+impl Drop for Shape {
+    fn drop(&mut self) {
+        print("never\n");
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: impl Drop is not supported for enum 'Shape' yet
+- .exit
+1
+-- */

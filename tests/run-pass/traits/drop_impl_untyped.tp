@@ -1,0 +1,48 @@
+// 无类型标注的 `let` 拿到的仍然是完整的 Move 语义。
+//
+// Sema 会把推断出来的高层类型（结构体 / 枚举 / 指针 / 数组）写回声明，借用检查
+// 据此认出它是不是 Copy；Codegen 本来就在自己的 VAR_DECL 分支里推同一个类型，
+// 所以生成结果不变 —— 变的是「借用检查也能看到它」。
+//
+// 覆盖两种来源：
+//   * 结构体字面量：`Conn { .. }`
+//   * 方法调用的返回类型：`vec.new<i32>()`（要按接收者找实现，只查自由函数找不到）
+import std.vec as vec;
+
+extern fn __tap_string_live_count(): u64;
+
+struct Conn {
+    label: String,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        print("close %s\n", self.label);
+    }
+}
+
+fn main(): i32 {
+    let base: u64 = __tap_string_live_count();
+
+    // 没有标注：搬家之后 first 不该再析构一次。
+    let first = Conn { label: "one" };
+    let second = first;
+    print("%s\n", second.label);
+
+    let numbers = vec.new<i32>();
+    vec.push(&mut numbers, 7);
+    print("len=%d\n", vec.len(&numbers));
+
+    print("leaked=%llu\n", __tap_string_live_count() - base);
+    return 0;
+}
+
+/** -- test
+- .stdout
+one
+len=1
+leaked=0
+close one
+- .exit
+0
+-- */

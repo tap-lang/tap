@@ -144,6 +144,10 @@ static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
                               const unsigned char *moved_fields);
 // 这个类型离开作用域时是否有东西要还（含嵌套字段）。
 static int type_is_droppable(CodeGenContext *context, const VarTypeNode *type);
+// 调用完类型自己的析构函数之后，补一次字段里 String 引用的 release。
+static void emit_release_string_fields(CodeGenContext *context,
+                                       LLVMValueRef address,
+                                       const VarTypeNode *type);
 // 按名字查枚举变体（定义在后部：载荷析构要用）。
 static EnumVariantNode *find_enum_variant(EnumNode *enumeration,
                                           const char *variant_name);
@@ -3493,6 +3497,15 @@ static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
         FunctionNode *drop = type_drop_function(context, type);
         if (drop) {
             emit_owned_drop_call(context, address, type, drop);
+            // String 字段的引用计数没有别的出口：retain / release 是编译器私有的
+            // （runtime 里的 `__tap_string_*`，tap 侧没有公开 API），析构函数体里放不掉
+            // 字段里那一份引用。所以调用完析构，再把 String 字段统一 release 一次 ——
+            // 和普通 Copy 聚合的收尾完全一样。
+            //
+            // release 对「静态字符串 / 空值 / 已经释放过」都是幂等的（见 runtime.c），
+            // 所以析构函数自己把字段置空或改成字面量也不会重复释放。std 里标了 owned
+            // 的类型都没有 String 字段，这一步对它们是无操作。
+            emit_release_string_fields(context, address, type);
             return;
         }
     }
@@ -3523,6 +3536,22 @@ static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
 static void emit_drop_slot(CodeGenContext *context, LLVMValueRef address,
                            const VarTypeNode *type) {
     emit_drop_slot_ex(context, address, type, 0, NULL);
+}
+
+// 调用完类型自己的析构函数之后，放掉它字段里的 String 引用。
+//
+// 和「无析构函数的结构体」走同一套：String 是引用计数值，每个存储位置负责一份引用，
+// 存储位置销毁就 release。区别只在于这里是在用户代码（drop）跑完之后补一次 ——
+// 用户没法在 tap 里 release 一个 String，不补就必然漏。
+static void emit_release_string_fields(CodeGenContext *context,
+                                       LLVMValueRef address,
+                                       const VarTypeNode *type) {
+    if (!type_contains_string(context, type)) return;
+    if (current_block_terminated(context)) return;
+    LLVMTypeRef llvm_type = get_llvm_var_type(context, type);
+    LLVMValueRef value = LLVMBuildLoad2(context->builder, llvm_type, address,
+                                        "drop_string_fields");
+    emit_release_value(context, value, type);
 }
 
 // 按 tag 只析构激活变体的载荷字段。见前面的声明处说明。

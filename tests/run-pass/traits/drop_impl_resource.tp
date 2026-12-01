@@ -1,0 +1,41 @@
+// 用 `impl Drop` 写一个自己的堆资源类型 —— 这是以前必须写 `struct Buffer owned`
+// 再加一个叫 drop / free / close 的自由函数的场景。
+//
+// 验证的是完整闭环：`impl Drop` 让类型变成 Move（按值使用即搬走）、离开作用域时
+// 自动调用 drop，而 drop 里真的把堆块还回去了 —— 用 Runtime 的存活计数断言，
+// 循环里只分配不显式释放，退出循环后必须回到基线。
+import std.memory as memory;
+
+struct Buffer {
+    data: *i32,
+    len: uint,
+}
+
+// 没有接收者的关联函数还不能用 `Buffer.make()` 调用（缺调用语法），所以用自由函数。
+fn make_buffer(len: uint): Buffer {
+    return Buffer { data: memory.malloc<i32>(sizeof(i32) * len), len: len };
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        memory.free(self.data);
+        // 收 `&mut self` 才能置空：置空之后这个值即使被重复析构也不会再 free 一次。
+        self.data = null;
+    }
+}
+
+fn main(): i32 {
+    let base: uint = memory.live_alloc_count();
+    for (let i: i32 = 0; i < 10; i++) {
+        let buffer: Buffer = make_buffer(8);
+    }
+    print("leaked=%lld\n", memory.live_alloc_count() as i64 - base as i64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+leaked=0
+- .exit
+0
+-- */

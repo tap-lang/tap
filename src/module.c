@@ -2400,8 +2400,9 @@ int load_modules(ProgramNode *program, const char *input_file,
     if (result == 0) rewrite_declared_types(NULL, bindings, program);
     if (result == 0) result = rewrite_functions(program, NULL, bindings);
     if (result == 0) append_functions(program, module_functions);
-    // 所有模块的 trait / impl 都合并完、类型名也改完了，这里统一校验签名一致性。
-    if (result == 0) result = validate_impl_signatures(program);
+    // impl 签名校验**不在这里**：它要能查到 Prelude 里的 `Drop` 声明，所以挪到了
+    // main.c 的 load_prelude 之后（validate_impl_signatures + mark_drop_impls_owned）。
+    // 放在这里的话，`impl Drop for T` 会因为 trait 还不存在而被整条跳过。
 
     free_bindings(bindings);
     free_modules(context.modules);

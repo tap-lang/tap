@@ -1,4 +1,7 @@
-// v1 只支持为具名的非泛型类型实现 trait；泛型目标在解析阶段就报错。
+// 只支持「为类型参数实现」（`impl Show for Vec<T>`），不支持「为具体实例实现」。
+//
+// 后者等于给某一个实例单独写实现，必须和模板 impl 一起做重叠判定（coherence），
+// 现在还没有那套检查，所以这里明确拒绝，而不是让它悄悄挡住模板实现。
 trait Show {
     fn show(self): String;
 }
@@ -15,7 +18,7 @@ fn main(): i32 {
 
 /** -- test
 - .stderr
-error: impl for a generic type is not supported yet
+error: impl for a concrete generic type is not supported yet; use a type parameter instead (e.g. `impl Show for Vec<T>`)
 - .exit
 1
 -- */

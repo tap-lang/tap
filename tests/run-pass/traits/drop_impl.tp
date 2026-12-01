@@ -1,0 +1,86 @@
+// `impl Drop for T` 就是 owned 的另一种写法。
+//
+// 它替掉 `struct T owned` 的两个效果，两件事必须同时成立：
+//   * 类型变成 Move：按值赋值 / 传参是搬走，不是复制（否则两块存储都以为自己
+//     拥有同一份资源，退出作用域 double free）；
+//   * 离开作用域时自动调用 `drop(&mut self)` —— 包括被覆写、嵌套作用域、以及
+//     作为别的结构体的字段被递归析构。
+//
+// 覆盖五件事：
+//   * 非泛型类型：块结束、函数结束各析构一次，顺序是声明的逆序
+//   * 泛型类型 `Pair<T>`：析构函数按实例单态化（`drop$Pair$i32`）
+//   * `&mut self` 真的能改到值（std 的 File / Socket 靠它把句柄置空）
+//   * 没有自己 Drop impl 的外层结构体，会递归析构掉字段
+//   * 析构函数里什么都不做时，String 字段的引用计数仍然要归零
+extern fn __tap_string_live_count(): u64;
+
+struct Counter {
+    label: String,
+    value: i32,
+}
+
+impl Drop for Counter {
+    fn drop(&mut self) {
+        self.value = self.value + 1;
+        print("drop %s %d\n", self.label, self.value);
+    }
+}
+
+struct Pair<T> {
+    first: T,
+    second: T,
+}
+
+impl Drop for Pair<T> {
+    fn drop(&mut self) {
+        print("drop pair %d\n", self.first);
+    }
+}
+
+struct Holder {
+    inner: Counter,
+}
+
+// 析构函数体是空的：非 String 的资源归它管，String 字段的引用计数归编译器管
+// （tap 侧没有 release API）。两者分工错了就是漏一份引用。
+struct Named {
+    label: String,
+}
+
+impl Drop for Named {
+    fn drop(&mut self) {
+    }
+}
+
+fn main(): i32 {
+    // tap 没有裸块语句，用 if 造一个嵌套作用域。
+    if (1 == 1) {
+        let block: Counter = Counter { label: "block", value: 0 };
+    }
+    print("after block\n");
+
+    let string_base: u64 = __tap_string_live_count();
+    for (let i: i32 = 0; i < 5; i++) {
+        let named: Named = Named { label: "named-" + "x" };
+    }
+    print("string_leaked=%llu\n", __tap_string_live_count() - string_base);
+
+    let last: Counter = Counter { label: "last", value: 10 };
+    let pair: Pair<i32> = Pair { first: 1, second: 2 };
+    // 只写字段、不写 owned：Counter 的 owned 身份由它的 impl Drop 给出，
+    // Holder 靠「字段需要析构」递归拿到析构行为。
+    let holder: Holder = Holder { inner: Counter { label: "holder", value: 100 } };
+    return 0;
+}
+
+/** -- test
+- .stdout
+drop block 1
+after block
+string_leaked=0
+drop holder 101
+drop pair 1
+drop last 11
+- .exit
+0
+-- */

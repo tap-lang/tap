@@ -1,0 +1,30 @@
+// 没写类型标注的 `let` 也要参与移动检查。
+//
+// 历史 bug：`let a = Conn { .. };` 的符号类型来自 `declaration->type`，用户没写
+// 标注时它是 NULL，而 `tap_type_is_copy(NULL)` 返回 1（当 Copy）—— `let b = a;`
+// 之后 a 还能继续用，两边都以为自己拥有同一个资源。现在 Sema 会在借用检查之前
+// 把推断出来的类型写回声明，符号类型不再是 NULL。
+struct Conn {
+    name: String,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        print("close %s\n", self.name);
+    }
+}
+
+fn main(): i32 {
+    let a = Conn { name: "db" };
+    let b = a;
+    print("%s\n", a.name);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: use of moved value 'a'
+move_untyped_let.tp:20:21
+- .exit
+1
+-- */

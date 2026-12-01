@@ -1,0 +1,22 @@
+// 跨模块的 `impl Drop`：类型和析构都写在模块里，使用方只拿类型来用。
+//
+// 两个容易漏的点：
+//   * 模块改名之后 impl 的目标类型是 `__tap_module_N.Resource`，标记 owned 时必须
+//     按同一个名字找到 struct，否则 Drop impl 只在模块内部生效、外面用就成了可复制值；
+//   * 析构调用点是 Codegen 在**使用方**的函数里插的，模块自己的函数从来不析构它。
+import modules.resource;
+import modules.resource.Resource;
+
+fn main(): i32 {
+    let handle: Resource = resource.open_resource(7);
+    print("opened\n");
+    return 0;
+}
+
+/** -- test
+- .stdout
+opened
+close resource 7
+- .exit
+0
+-- */

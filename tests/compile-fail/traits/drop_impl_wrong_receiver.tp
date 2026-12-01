@@ -1,0 +1,26 @@
+// `Drop` 是 Prelude 里的真 trait，不是编译器内建的名字 —— 签名照样要过校验。
+//
+// 这条用例顺带守住一个容易退化的顺序问题：impl 签名校验必须排在 Prelude 注入之后。
+// 早一步跑，`find_trait` 查不到 `Drop`，整条 impl 会被当成未知 trait 静默跳过，
+// 下面这个 `&self` 的析构函数就会被当合法写法收下 —— 而它改不到句柄，关闭之后
+// 原变量看起来还开着。
+struct Handle {
+    id: i32,
+}
+
+impl Drop for Handle {
+    fn drop(&self) {
+        print("close %d\n", self.id);
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: method 'drop' takes '&Handle' as its receiver, but trait 'Drop' declares '&mut self'
+- .exit
+1
+-- */

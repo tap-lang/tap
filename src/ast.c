@@ -1681,6 +1681,7 @@ ImplNode *create_impl(
     // 固有 impl（`impl Type { }`）没有 trait，这里留 NULL，所有读它的地方都要容忍。
     impl_node->trait_name = trait_name ? strdup(trait_name) : NULL;
     impl_node->type_name = strdup(type_name);
+    impl_node->type_params = NULL;
     impl_node->methods = NULL;
     impl_node->filename = strdup(filename);
     impl_node->line = line;
@@ -1854,6 +1855,8 @@ void free_ast(ASTNode *node) {
             ImplNode *impl_node = (ImplNode *)node;
             free(impl_node->trait_name);
             free(impl_node->type_name);
+            // impl 头里的类型参数是这里独有的副本（方法那份是克隆出来的），要自己释放。
+            free_ast(impl_node->type_params);
             // methods 只是引用，函数本身由 ProgramNode.functions 拥有，这里只释放链表节点。
             ImplMethodLink *link = impl_node->methods;
             while (link) {

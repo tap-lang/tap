@@ -1,0 +1,19 @@
+// 方法调用的返回类型同样要能被 Sema 推出来：`vec.new()` 的返回类型取决于接收者
+// 的类型参数，只按名字查自由函数是查不到的。推断不出来时 `let v = ...` 的符号
+// 类型退化成 NULL，移动检查整条失效。
+import std.vec as vec;
+
+fn main(): i32 {
+    let items = vec.new<i32>();
+    let stolen = items;
+    vec.push(&mut items, 1);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: use of moved value 'items'
+move_untyped_let_method.tp:9:14
+- .exit
+1
+-- */
