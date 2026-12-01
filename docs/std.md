@@ -24,9 +24,6 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 
 | 函数 | 说明 |
 | --- | --- |
-| `read_key(): i32` | 非阻塞读取真实键值；无按键时返回 `-1` |
-| `sleep_ms(milliseconds: i32): i32` | 休眠指定毫秒；成功返回 `0`，失败返回 `-1` |
-| `clear_screen(): i32` | 清空终端并将光标移动到左上角；成功返回 `0` |
 | `panic(message: String): i32` | 打印 `panic: <message>` 到标准错误并以状态 `1` 终止；不会返回 |
 | `exit(code: i32): i32` | 以状态码 `code` 终止程序；不打印任何东西，不会返回 |
 | `print(format: String, ...): i32` | 写标准输出；单实参时按类型自动挑格式串，返回写出的字符数 |
@@ -36,7 +33,10 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 | `unwrap(value): T` | 取成功值；失败时 `panic`（用 `Err` 的信息） |
 | `expect(value, message): T` | 取成功值；失败时用 `message` `panic` |
 
-说明：`read_key()` 返回 Runtime 读到的真实键值，不会把方向键映射为 WASD。POSIX 方向键会在一次调用中消费 ANSI 序列，并返回末尾方向字节 `65/66/67/68`；Windows 方向键通常返回 `72/80/77/75`。
+休眠**不在** Prelude：`sleep_ms` 由 `std.thread` 提供，要 `import std.thread;` 之后按
+`thread.sleep_ms(...)` 调用（见下面的模块表）。同理，随机数在 `std.random`，格式化输出和
+终端控制（`read_key` / `clear_screen`）在 `std.io`，都不占 Prelude 的名字 —— Prelude 只留
+「任何程序都躲不开」的 `print`、`panic`、`exit` 和 `Result` 一族。
 
 `panic` 和 `exit` 都是终止程序的手段，分工在于**要不要说话**：
 
@@ -174,7 +174,7 @@ fn main(): i32 {
 | 模块 | 函数 | 说明 |
 | --- | --- | --- |
 | `std.random` | `random(maximum: i32): i32` | 返回 `[0, maximum)`，否则返回 `0`；底层走 Runtime 的 `__tap_random`，使用前需 `import std.random` |
-| --- | --- | --- |
+| `std.thread` | `sleep_ms(milliseconds: i32): i32` | 让当前线程休眠指定毫秒；成功返回 `0`，负数或系统错误返回 `-1`；底层走 Runtime 的 `__tap_sleep_ms`，使用前需 `import std.thread` |
 | `std.env` | `argc(): i32` | 返回当前程序的命令行参数数量，包含程序路径自身 |
 | `std.env` | `arg(index: i32): String` | 返回指定位置的命令行参数；越界时返回空字符串 |
 | `std.env` | `args(): Vec<String>` | 返回全部命令行参数；用完要 `vec.free` |
@@ -246,6 +246,8 @@ fn main(): i32 {
 | `std.fs` | `exists(path): bool` | 能否以只读方式打开；不存在或无权限返回 `false` |
 | `std.io` | `printf(format, ...): i32` | 格式化输出到标准输出，格式串语义同 libc `printf`；返回写出的字符数 |
 | `std.io` | `eprintf(format, ...): i32` | 格式化输出到标准错误，格式串语义同 `printf`；返回写出的字符数 |
+| `std.io` | `read_key(): i32` | 非阻塞读取真实键值；无按键或 stdin 不是终端时返回 `-1` |
+| `std.io` | `clear_screen(): i32` | 清空终端并将光标移动到左上角；成功返回 `0` |
 | `std.net` | `Socket` | TCP 套接字句柄；`fd` 小于 `0` 表示已关闭或创建失败 |
 | `std.net` | `parse_ipv4(host): Result<[u8; 4], String>` | 解析 `a.b.c.d` 字面量；不做 DNS，格式非法返回 `Err` |
 | `std.net` | `build_address(host, port): Result<[u8; 16], String>` | 构造 16 字节 `sockaddr_in`，端口按大端拆字节 |
@@ -280,6 +282,18 @@ fn main(): i32 {
     // random 已不在 Prelude，必须显式导入。
     let value: i32 = random.random(100);
     print("%d\n", value);
+    return 0;
+}
+```
+
+`std.thread` 示例：
+
+```text
+import std.thread;           // 也可以 import std.thread.*; 或 import std.thread.sleep_ms;
+                             // 那样就能按裸名 sleep_ms(16) 调用。
+fn main(): i32 {
+    // sleep_ms 已不在 Prelude，必须显式导入。
+    print("%d\n", thread.sleep_ms(16));
     return 0;
 }
 ```
@@ -595,7 +609,7 @@ let notes: String = unwrap_or(loaded, "");
 
 模块导入、别名、递归加载和错误规则见 [module.md](module.md)。
 
-`std.io` 示例（标准输出和标准错误）：
+`std.io` 示例（标准输出、标准错误和终端控制）：
 
 ```text
 import std.io;
@@ -607,12 +621,26 @@ fn main(): i32 {
     io.printf("value=%d ratio=%.3f\n", 42, 1.5);
     // 诊断信息走标准错误。
     io.eprintf("warning: %s is missing, using default %d\n", "config", 0);
+
+    // 交互式终端：清屏 + 非阻塞读一次键（没有按键就是 -1）。
+    io.clear_screen();
+    let key: i32 = io.read_key();
+    io.printf("key=%d\n", key);
     return 0;
 }
 ```
 
-`std.io` 只有 `printf` 和 `eprintf` 两个函数，格式串语义都和 libc 的 `printf` 一样，
-`...` 的实参按 C 的默认实参提升规则传递，返回写出的字符数。
+`std.io` 里的函数都只做一层薄转发：`printf` / `eprintf` 的格式串语义和 libc 的 `printf`
+一样，`...` 的实参按 C 的默认实参提升规则传递，返回写出的字符数；`read_key` /
+`clear_screen` 是 Runtime 终端 ABI 的包装。
+
+- **`read_key()` 不会等键**：轮询式主循环每帧调一次即可，没按键返回 `-1`。它返回 Runtime
+  读到的真实键值，不会把方向键映射为 WASD；POSIX 方向键会在一次调用中消费 ANSI 序列并
+  返回末尾方向字节 `65/66/67/68`，Windows 方向键通常返回 `72/80/77/75`。需要方向键可用，
+  就自己对着返回的键值做映射（见 `examples/snake.tp`）。
+- **`clear_screen()` 走 ANSI 序列**（`ESC[2J ESC[H`），Windows 上会先尝试打开
+  `ENABLE_VIRTUAL_TERMINAL_PROCESSING`。输出被重定向到文件时转义序列会原样写进去，
+  管道里的程序不要调用它。
 
 - **`printf` 不在 Prelude**，要显式导入。标准输出零导入的那条是 `print`：它同样是转发到
   Runtime 的标准输出，只是不做格式串检查、单实参时按类型自动挑格式串。日常输出用 `print`，
@@ -773,8 +801,9 @@ extern fn __tap_free(pointer: *i8): i32;
 // 内存 ABI 由 std.memory 统一声明和封装。
 ```
 
-普通程序应使用内建字符串操作、Prelude 封装后的 `read_key`、`sleep_ms`、
-`clear_screen`，以及 `std.random` 封装后的 `random`、`std.env`、`std.memory` 封装后的函数，
+普通程序应使用内建字符串操作、Prelude 封装后的 `print` / `panic` / `exit`，以及
+`std.io` 封装后的 `printf` / `eprintf` / `read_key` / `clear_screen`、`std.thread` 封装后的
+`sleep_ms`、`std.random` 封装后的 `random`、`std.env`、`std.memory` 封装后的函数，
 不要直接调用 `__tap_` 前缀函数。
 
 Runtime 的 C ABI 声明位于

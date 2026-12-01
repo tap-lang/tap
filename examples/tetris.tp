@@ -22,7 +22,10 @@
 //   * 渲染用彩色 emoji 方块；同一个方块内部按格子的相对位置斜向取色（见 cell_color），
 //     所以一块本身就是一组彩色组合，而不是整块同色。落点提示用「░░」，默认关闭，按 T 打开。
 
+import std.io.clear_screen;
+import std.io.read_key;
 import std.random.random;
+import std.thread.sleep_ms;
 
 const WIDTH: i32 = 10;
 const HEIGHT: i32 = 20;

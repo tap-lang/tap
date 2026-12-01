@@ -1,4 +1,7 @@
+import std.io.clear_screen;
+import std.io.read_key;
 import std.random.random;
+import std.thread.sleep_ms;
 
 fn main(): i32 {
     // The board keeps a one-cell border, so playable coordinates start at one.

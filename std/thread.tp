@@ -1,0 +1,23 @@
+// 线程与时间：目前只有「让当前线程休息一会儿」这一件事。
+//
+// 之前 sleep_ms 挂在 Prelude 里，但它既不是语言内置、也和终端无关，放在
+// `std.thread` 更合适（以后真正的线程 API —— spawn / join / yield —— 也归这里）。
+// 三种用法都行：
+//   import std.thread;         -> thread.sleep_ms(16)
+//   import std.thread.*;       -> sleep_ms(16)
+//   import std.thread.sleep_ms; -> sleep_ms(16)
+//
+// Runtime ABI 由 Runtime 持有，这里只做一层薄包装，不引入新的 C 符号。
+extern fn __tap_sleep_ms(milliseconds: i32): i32;
+
+// 让当前线程休眠指定毫秒数。
+//
+// 成功返回 0；参数为负数直接返回 -1；系统调用被信号打断时（POSIX）会重试剩余的
+// 时间，只有真正的错误才返回 -1。
+//
+// 这是**阻塞**调用：游戏主循环里用它控制帧率（`sleep_ms(16)` 约 60 FPS），
+// 不要放在需要响应的回调路径上。`sleep_ms(0)` 只让出一次调度机会，常用于测试
+// 和「确认循环没有空转」。
+pub fn sleep_ms(milliseconds: i32): i32 {
+    return __tap_sleep_ms(milliseconds);
+}

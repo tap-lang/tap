@@ -1,14 +1,18 @@
-// 标准流的格式化输出：printf 写标准输出，eprintf 写标准错误。
+// 标准输入输出：格式化输出（printf / eprintf）与终端控制（read_key / clear_screen）。
 //
 // 用法：
 //     import std.io;
 //     io.printf("value=%d\n", value);
 //     io.eprintf("failed to open %s: %d\n", path, code);
-// 也可以 `import std.io.printf;` / `import std.io.eprintf;` 之后直接写裸名。
+//     let key: i32 = io.read_key();
+// 也可以 `import std.io.printf;` / `import std.io.read_key;` 之后直接写裸名。
 //
 // 标准输出还有一个零导入的 print（在 Prelude 里）：它同样是转发到 Runtime 的标准输出，
 // 只是多了「单实参且不是字符串字面量时按类型自动挑格式串」的便利。需要自己写格式串、
 // 或者要往标准错误写，就用这个模块。
+//
+// read_key / clear_screen 以前挂在 Prelude 里，但它们只在「交互式终端程序」里才有意义，
+// 和 printf 一样属于 IO；挪过来之后普通程序不必再背这两个名字。
 
 // 标准错误的 Runtime ABI（内部是 vfprintf(stderr, ...)）。
 //
@@ -19,6 +23,12 @@
 // 名字带 __tap_ 前缀：extern 的符号名就是 C 符号名、不能改名，用 fprintf 这类通用名会占住
 // 全局函数名。
 extern fn __tap_eprintf(format: c_string, ...): i32;
+
+// 终端控制的 Runtime ABI：非阻塞读键、清屏。两个都是平台相关的系统调用，
+// 统一由 Runtime 扛（Windows 走 _kbhit/_getch + 虚拟终端序列，POSIX 走 termios），
+// tap 侧只保留一层薄包装。
+extern fn __tap_read_key(): i32;
+extern fn __tap_clear_screen(): i32;
 
 // 标准输出的 Runtime ABI（__tap_printf）**声明在 std/prelude.tp 里**，这里不再重复声明：
 // 全局函数名唯一，同一个 extern 符号只能有一处声明。Prelude 的 print 也要转发到它，而
@@ -42,4 +52,26 @@ pub fn printf(format: String, ...): i32 {
 // 用于「要报告但不是致命错误」的场合，可恢复错误仍应优先用 Result 交给调用方。
 pub fn eprintf(format: String, ...): i32 {
     return __tap_eprintf(format, ...);
+}
+
+// 非阻塞读取一个按键；当前无按键、或者 stdin 不是终端时返回 -1。
+//
+// **不等待**：轮询式主循环每帧调一次即可，没按键就返回 -1 继续跑。方向键这类转义
+// 序列会在一次调用里被整个消费，返回末尾的方向字节（POSIX 是 `65/66/67/68`，
+// Windows 通常是扫描码 `72/80/77/75`），不会把裸 ESC 漏给调用方。
+//
+// 它不会把方向键映射成 WASD：需要「方向键也能用」就自己对着返回的键值做映射，
+// 见 examples/snake.tp。
+pub fn read_key(): i32 {
+    return __tap_read_key();
+}
+
+// 清空终端并把光标移到左上角；成功返回 0，写入失败返回 -1。
+//
+// 走的是 ANSI 序列 `ESC[2J ESC[H`，POSIX 终端原生支持；Windows 上会先尝试打开
+// 当前控制台的 ENABLE_VIRTUAL_TERMINAL_PROCESSING，老系统不支持时才可能失败。
+// 输出不是终端（被重定向到文件）时会把这两个转义序列原样写进去 —— 需要在管道里
+// 跑的程序不要调用它。
+pub fn clear_screen(): i32 {
+    return __tap_clear_screen();
 }

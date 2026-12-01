@@ -1,5 +1,6 @@
-// 跨平台终端、计时、标准输出和终止程序所需的内部 Runtime ABI。
-// （随机数已挪到 std.random，格式化输出已挪到 std.io，都不再走 Prelude。）
+// 跨平台标准输出、panic 和退出码所需的内部 Runtime ABI。
+// （随机数已挪到 std.random，休眠已挪到 std.thread，格式化输出与终端控制
+// —— read_key / clear_screen —— 已挪到 std.io，都不再走 Prelude。）
 //
 // **Prelude 里每个 tap 层的 `fn` 都显式写 `pub`**：它们对所有文件可见（不经过模块
 // 导出表，由 load_prelude 直接注入主程序），而方法查找的可见性检查（codegen 的
@@ -8,9 +9,6 @@
 //
 // 下面这组 `extern fn` 是 Runtime 内部 ABI（符号名固定成 `__tap_*`），不面向用户，
 // 所以不写 pub。
-extern fn __tap_read_key(): i32;
-extern fn __tap_sleep_ms(milliseconds: i32): i32;
-extern fn __tap_clear_screen(): i32;
 extern fn __tap_printf(format: c_string, ...): i32;
 extern fn __tap_panic(message: String): i32;
 extern fn __tap_exit(code: i32): i32;
@@ -33,21 +31,6 @@ extern fn __tap_exit(code: i32): i32;
 // 意图明确，不必再靠函数名去猜。
 pub trait Drop {
     fn drop(&mut self);
-}
-
-// 非阻塞读取一个按键；当前无按键或输入不是终端时返回 -1。
-pub fn read_key(): i32 {
-    return __tap_read_key();
-}
-
-// 暂停指定毫秒数；参数为负数或系统调用失败时返回 -1。
-pub fn sleep_ms(milliseconds: i32): i32 {
-    return __tap_sleep_ms(milliseconds);
-}
-
-// 清空终端并把光标移到左上角；操作成功时返回 0。
-pub fn clear_screen(): i32 {
-    return __tap_clear_screen();
 }
 
 // 打印 `panic: <message>` 到标准错误，并以状态 1 终止程序。

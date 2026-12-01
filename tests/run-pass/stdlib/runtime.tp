@@ -1,14 +1,16 @@
+import std.io;
 import std.random;
+import std.thread;
 
 fn main(): i32 {
     // Keep terminal-only calls linked without producing environment-dependent CI output.
     if (0) {
-        read_key();
-        clear_screen();
+        io.read_key();
+        io.clear_screen();
     }
 
     // Zero delay is deterministic, and random.random(1) can only return zero.
-    print("%d %d\n", sleep_ms(0), random.random(1));
+    print("%d %d\n", thread.sleep_ms(0), random.random(1));
     return 0;
 }
 

@@ -1,14 +1,14 @@
-fn clear_screen(): i32 {
+fn exit(code: i32): i32 {
     return 0;
 }
 
 fn main(): i32 {
-    return clear_screen();
+    return exit(0);
 }
 
 /** -- test
 - .stderr
-error: duplicate function definition 'clear_screen'
+error: duplicate function definition 'exit'
 --> tests/compile-fail/stdlib/prelude_duplicate.tp:1:4
 - .exit
 1

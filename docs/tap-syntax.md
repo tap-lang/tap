@@ -625,12 +625,13 @@ is_err<T, E>(r: Result<T, E>): bool
 unwrap_or<T, E>(r: Result<T, E>, fallback: T): T
 unwrap<T>(r: Result<T, String>): T
 expect<T>(r: Result<T, String>, message: String): T
-read_key(): i32
-sleep_ms(ms: i32): i32
-clear_screen(): i32
 
 enum Result<T, E> { Ok(T), Err(E) }    // prelude 内声明，全程序可见
 ```
+
+`read_key` / `clear_screen` 不在 Prelude：它们在 `std.io` 里，用之前要 `import std.io;`
+（按 `io.read_key()` 调用），或 `import std.io.read_key;` 之后写裸名。
+`sleep_ms` 同理，在 `std.thread` 里。
 
 `print` 的格式化符号：`%d`（整数）、`%u`（无符号）、`%s`（String / c_string）、
 `%f`（浮点）、`%c`（char/整数当字符）、`%x`/`%X`（十六进制）、`%p`（指针）、`%%`（百分号）。
@@ -647,13 +648,14 @@ enum Result<T, E> { Ok(T), Err(E) }    // prelude 内声明，全程序可见
 | `std.byte_vec` | `ByteVec`、`new`、`with_capacity`、`len`、`push(&mut, u8)`、`extend(&mut, String)`、`get`、`set`、`to_string`、`free` |
 | `std.string_builder` | `StringBuilder`、`new`、`with_capacity`、`len`、`append<T>`、`append_byte`、`clear`、`to_string`、`free` |
 | `std.fs` | `File`、`open`、`read`、`write`、`close`、`eof`、`read_text`、`write_text`、`append_text`、`exists`、`remove`、`Dir`、`open_dir`、`next_entry`、`read_dir`、`make_dir`、`is_dir` |
-| `std.io` | `printf`、`eprintf`（format + 变参） |
+| `std.io` | `printf`、`eprintf`（format + 变参）、`read_key(): i32`、`clear_screen(): i32` |
 | `std.env` | `argc()`、`arg(i)`、`args()`、`var(name)`、`vars()` |
 | `std.sys` | `system(cmd)`、`capture(cmd)`、`popen`、`pclose`、`read_stream`、`exit_code`、`is_windows` |
 | `std.parse` | `parse_i64(String): Result<i64, String>`、`parse_f64`、`format_i64`、`format_f64` |
 | `std.math` | `PI`、`square<T>`、`pow<T>`、`pow_f64`、`abs<T>` |
 | `std.memory` | `malloc<T>(uint): *T`、`realloc<T>`、`free<T>` |
 | `std.random` | `random(max: i32): i32` |
+| `std.thread` | `sleep_ms(ms: i32): i32` |
 | `std.json` | `escape`、`escape_quoted`、`unescape`、`append_escaped`、`append_quoted` |
 | `std.net` | `Socket`、`parse_ipv4`、`build_address`、`listen_on`、`connect_to`、`accept_from`、`receive`、`send_text`、`send_bytes`、`close_socket`、`is_open`、`local_port` |
 

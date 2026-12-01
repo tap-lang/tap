@@ -6,14 +6,15 @@ tap Runtime 使用稳定的 C ABI 提供需要操作系统的能力。编译器�
 extern fn __tap_sleep_ms(milliseconds: i32): i32;
 ```
 
-普通程序不应直接使用 `__tap_` 前缀符号。[`std/prelude.tp`](../std/prelude.tp)
-和 [`std/env.tp`](../std/env.tp) 将它们封装为以下公共函数：
+普通程序不应直接使用 `__tap_` 前缀符号。[`std/io.tp`](../std/io.tp)、
+[`std/prelude.tp`](../std/prelude.tp)、[`std/thread.tp`](../std/thread.tp) 和
+[`std/env.tp`](../std/env.tp) 将它们封装为以下公共函数：
 
 | 函数 | 行为 |
 |---|---|
-| `read_key(): i32` | 非阻塞读取一个真实键值；无按键或 stdin 不是终端时返回 `-1` |
-| `sleep_ms(milliseconds: i32): i32` | 休眠指定毫秒；成功返回 `0`，负数或系统错误返回 `-1` |
-| `clear_screen(): i32` | 清空终端并将光标移到左上角；成功返回 `0` |
+| `read_key(): i32` | 非阻塞读取一个真实键值；无按键或 stdin 不是终端时返回 `-1`；现由 `std.io` 提供，需显式导入 |
+| `sleep_ms(milliseconds: i32): i32` | 休眠指定毫秒；成功返回 `0`，负数或系统错误返回 `-1`；现由 `std.thread` 提供，需显式导入 |
+| `clear_screen(): i32` | 清空终端并将光标移到左上角；成功返回 `0`；现由 `std.io` 提供，需显式导入 |
 | `random(maximum: i32): i32` | `maximum > 0` 时返回 `[0, maximum)`，否则返回 `0`；现由 `std.random` 提供，需显式导入 |
 | `argc(): i32` | 返回命令行参数数量，包含程序路径自身 |
 | `arg(index: i32): String` | 返回指定命令行参数；越界时返回空字符串 |
