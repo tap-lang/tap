@@ -9,7 +9,7 @@ import std.vec as vec;
 import std.vec.Vec;
 import std.memory as memory;
 
-struct Row owned {
+struct Row {
     name: String,
     cells: Vec<i32>,
 }

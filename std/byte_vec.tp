@@ -7,7 +7,7 @@ extern fn __tap_string_copy_bytes(value: String, destination: *u8, length: uint)
 // 使用堆内存保存可变长度字节；len 是有效长度，cap 是已分配容量。
 //
 // 和 `std.vec.Vec` 一样：读操作接收 `&ByteVec`，写操作接收 `&mut ByteVec`。
-pub struct ByteVec owned {
+pub struct ByteVec {
     data: *u8,
     len: uint,
     cap: uint,
@@ -104,4 +104,15 @@ pub fn to_string(vec: &ByteVec): String {
 // 释放内部缓冲区；调用后不能继续使用这个 ByteVec。
 pub fn free(vec: ByteVec): i32 {
     return memory.free(vec.data);
+}
+
+// 析构：`ByteVec` 离开作用域时由编译器调用，做的事和 `free` 一样。
+//
+// 和 Vec 同因：free 按值收，`&mut self` 交不出所有权，就地归还缓冲区即可。
+impl Drop for ByteVec {
+    fn drop(&mut self) {
+        memory.free(self.data);
+        self.len = 0;
+        self.cap = 0;
+    }
 }

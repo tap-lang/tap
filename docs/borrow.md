@@ -374,19 +374,26 @@ print("%llu\n", a.len());   // error: use of moved value 'a'
 
 ### 哪些类型会被搬走
 
-结构体可以在名字后面（泛型参数之后）写 `owned`，声明「这个类型拥有堆上的资源」：
+结构体通过实现 `Drop` 声明「这个类型拥有堆上的资源」：
 
 ```text
-pub struct Vec<T> owned {
+pub struct Vec<T> {
     data: *T,
     len: uint,
     cap: uint,
 }
+
+impl Drop for Vec<T> {
+    fn drop(&mut self) {
+        // 归还缓冲区
+    }
+}
 ```
 
-同样的意思还可以写成 `impl Drop for Vec<T> { fn drop(&mut self) { ... } }` —— 有
-`Drop` 实现就等于 owned，不必再写关键字（见下面的[离开作用域自动析构](#离开作用域自动析构)）。
-两种写法同时写也可以，语义相同。
+`impl Drop` 是唯一的声明点：它同时说明「我不是 Copy」和「退出作用域时做什么」。
+早期版本还有 `struct Vec<T> owned` 这个写法，现在已删除——两个地方声明同一件事时，
+漏写一处就会得到「能复制两份、各自都认为自己拥有资源」的类型，而这正是最容易写出
+double free 的形态。
 
 判定是递归的（见 `src/types.c` 的 `tap_type_is_copy`）：
 
@@ -395,13 +402,13 @@ pub struct Vec<T> owned {
 | 标量、`*T`、`&T`、`&mut T`、函数指针 | Copy | 复制句柄不产生第二个主人 |
 | `String` | Copy | 引用计数：复制只是把计数 +1 |
 | 定长数组 `[T; N]` | 跟元素走 | 元素是 Move 就整体 Move |
-| `owned` 结构体 | Move | 显式声明拥有资源 |
-| 含 `owned` 字段的结构体 / 枚举 | Move | 有一个字段是 Move 就整体 Move（`StringBuilder` 里的 `ByteVec` 就是这样） |
+| 实现了 `Drop` 的结构体 | Move | 显式声明拥有资源 |
+| 含这种字段的结构体 / 枚举 | Move | 有一个字段是 Move 就整体 Move（`StringBuilder` 里的 `ByteVec` 就是这样） |
 | 其余结构体 / 枚举 | Copy | 只由 Copy 字段拼成 |
 
-标准库里的 `Vec` / `ByteVec` / `StringBuilder` / `File` / `Dir` / `Socket` 都是
-`owned`。它们的读操作收 `&T`（看一眼不动所有权），关闭 / 释放收 `&mut T`（原地
-把句柄置空）或者按值收（彻底吃掉）。
+标准库里的 `Vec` / `ByteVec` / `File` / `Dir` / `Socket` 都实现了 `Drop`（`StringBuilder`
+没有自己的 `Drop`，它的 `ByteVec` 字段替它兜住）。它们的读操作收 `&T`（看一眼不动
+所有权），关闭 / 释放收 `&mut T`（原地把句柄置空）或者按值收（彻底吃掉）。
 
 ### 哪些动作算搬走
 
@@ -482,8 +489,8 @@ let copy: Json = value;                  // error: use of partially moved value 
 
 ### 离开作用域自动析构
 
-搬到新主人手里的资源不会自己消失，所以 `owned` 类型退出作用域时，Codegen 会调用它
-自己的析构函数。推荐写法是实现 Prelude 的 `Drop` trait：
+搬到新主人手里的资源不会自己消失，所以拥有资源的类型退出作用域时，Codegen 会调用它
+自己的析构函数。声明方式是 Prelude 里的 `Drop` trait：
 
 ```text
 struct Conn { id: i32 }
@@ -495,22 +502,21 @@ impl Drop for Conn {
 }
 ```
 
-std 里的类型还是老写法（自由函数），所以查找按 `drop` → `free` → `close` 三个名字
-依次尝试；写了 `impl Drop` 的类型，`drop` 就是它的方法，命中第一条：
+std 里的类型都改成了 `impl Drop`，所以查找析构函数的第一站就是 `drop` 方法；为了兼容
+早期只写了自由函数的代码，查找仍然按 `drop` → `free` → `close` 三个名字依次尝试：
 
-| 类型 | 析构函数 | 做什么 |
+| 类型 | 析构实现 | 做什么 |
 | --- | --- | --- |
-| `Vec<T>` / `ByteVec` | `free`（按值收） | 先逐元素析构，再还缓冲区 |
-| `StringBuilder` | `free` | 还内部的 `ByteVec` |
-| `File` | `close`（`&mut`） | 关句柄并置空，重复关闭安全 |
-| `Dir` | `drop` → `close_dir`（`&mut`） | 关目录句柄并置空 |
-| `Socket` | `drop` → `close_socket`（`&mut`） | 关 fd 并置 -1 |
+| `Vec<T>` / `ByteVec` | `impl Drop` | 先逐元素析构，再还缓冲区（和显式 `free` 做的事一样） |
+| `StringBuilder` | 没有自己的 `Drop` | 字段 `ByteVec` 退出时递归析构 |
+| `File` | `impl Drop` → `close` | 关句柄并置空，重复关闭安全 |
+| `Dir` | `impl Drop` → `close_dir` | 关目录句柄并置空 |
+| `Socket` | `impl Drop` → `close_socket` | 关 fd 并置 -1 |
 
-老写法里名字必须是 `drop` / `free` / `close` 三者之一 —— 查找就是按这三个名字做的。
-`Dir` 和 `Socket` 真正的关闭函数叫 `close_dir` / `close_socket`，所以 std 里各补了一个
-`drop` 转发；少了这层转发，不写显式 close 就每个都漏一个句柄（`Dir` 漏 Runtime 私有的
-目录结构，`Socket` 漏一枚 fd），而且编译期看不出任何异常。新写的类型用 `impl Drop`，
-不必再靠函数名去猜。
+`drop` / `free` / `close` 这套名字匹配是**给老代码留的兼容层**：`free` 按值收（调用即
+代表用完了），`close` 收 `&mut`（关完把句柄置空）。新代码一律写 `impl Drop` —— 声明点
+和实现点在同一处，不用再靠函数名去猜，也不用担心有人把 `drop` 改名成 `close_dir` 之后
+自动析构悄悄失效（这正是 std 早期给 `Dir` / `Socket` 各补一个 `drop` 转发的原因）。
 
 **分工：非 String 资源归析构函数，String 字段归编译器**。找到自己的析构函数之后，
 编译器不再逐字段递归释放 —— 缓冲区、句柄要在 `drop` 里自己还。`String` 字段是例外：
@@ -795,10 +801,10 @@ now`），免得一个系统性错误刷屏。
 - **两个不同的引用参数之间不互相比较。** `fn f(a: &mut Point, b: &mut Point)` 里
   `a.x` 和 `b.x` 可能在运行时是同一块存储，静态判断不了，所以按「不同根」处理。
   同一个引用参数上的不同路径（`p.x` / `p.y`）照常区分。
-- **自动 drop 只管 `owned` 类型和 String。** `owned` 结构体离开作用域时调它自己的
-  析构函数（`drop` / `free` / `close`），容器顺着元素类型递归；String 走 Runtime 的
-  引用计数，由编译器在 IR 里插桩 retain / release。裸指针不放，`drop` 也不处理
-  「某个分支里才初始化」的变量（见 [`todo/borrow.md`](todo/borrow.md) 的 19 / 21）。
+- **自动 drop 只管实现了 `Drop` 的类型和 String。** 这类类型离开作用域时调它自己的
+  析构函数（`drop` 方法，或老写法的 `free` / `close` 自由函数），容器顺着元素类型递归；
+  String 走 Runtime 的引用计数，由编译器在 IR 里插桩 retain / release。裸指针不放，
+  `drop` 也不处理「某个分支里才初始化」的变量（见 [`todo/borrow.md`](todo/borrow.md) 的 19 / 21）。
 
 ## 测试
 

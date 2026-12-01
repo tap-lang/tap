@@ -1539,13 +1539,14 @@ int validate_impl_signatures(ProgramNode *program) {
     return 0;
 }
 
-// `impl Drop for T` 把 T 隐式标成 owned。
+// 给每个 `impl Drop for T` 的 T 打上 owned 标记。
 //
 // 所有权判定（types.c 的 type_is_copy_depth / type_needs_drop_depth）只看
-// StructNode.is_owned，而 is_owned 以前只有 `struct T owned` 这一个来源。两种写法
-// 必须对齐：写了 `impl Drop` 却没写 `owned` 的类型会被当成可复制，复制出来的两份都
-// 认为自己拥有同一块资源，退出作用域时就是 double free。这里在单态化和借用检查之前
-// 把两边焊死 —— 有 `Drop` impl 就等于 owned，不必再写第二个关键字。
+// StructNode.is_owned，而解析器不会置这个位 —— `impl Drop` 是**唯一**的来源
+// （`struct T owned` 这个上下文关键字已经删掉，语法上不再有第二个写法）。
+// 所以这一步不是「两种写法对齐」，而是「把唯一来源盖到结构体上」：漏了它，所有类型
+// 都会被当成可复制，复制出来的两份各自认为自己拥有同一块资源，退出作用域时就是
+// double free —— 而且编译期一句话都不会说。
 //
 // 必须跑在 specialize_generics 之前：泛型实例在 instantiate_struct 里复制模板的
 // is_owned，标记晚一步，`Box<i32>` 这种实例就还是 Copy。

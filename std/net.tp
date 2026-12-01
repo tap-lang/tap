@@ -44,7 +44,7 @@ pub const SOCK_STREAM: i32 = 1;
 pub const ADDRESS_LENGTH: u32 = 16;
 
 // 一个套接字。`fd` 小于 0 表示已关闭或者创建失败，不要直接读写它。
-pub struct Socket owned {
+pub struct Socket {
     fd: i64,
 }
 
@@ -269,13 +269,15 @@ pub fn close_socket(socket: &mut Socket): i32 {
     return 0;
 }
 
-// 析构入口：`Socket` 离开作用域时由编译器调用。
+// 析构：`Socket` 离开作用域时由编译器调用。
 //
-// 自动析构只按名字找 `drop` / `free` / `close`（见 src/codegen.c 的 drop_glue_names），
-// 所以这里必须叫 `drop` —— 叫 `close_socket` 编译器就认不出来，不写 close 的套接字
-// 每个都漏一枚 fd。
-pub fn drop(socket: &mut Socket): i32 {
-    return close_socket(socket);
+// 以前这里是一个叫 `drop` 的普通函数 —— 自动析构按名字找 `drop` / `free` / `close`，
+// 只能靠函数名去猜。现在 `impl Drop` 就是唯一的声明点，`close_socket` 这个名字不用
+// 再迁就编译器。
+impl Drop for Socket {
+    fn drop(&mut self) {
+        close_socket(self);
+    }
 }
 
 // 当前还开着的套接字数量。只给测试做泄漏断言用。

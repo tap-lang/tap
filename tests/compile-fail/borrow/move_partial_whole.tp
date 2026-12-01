@@ -3,7 +3,7 @@
 import std.vec as vec;
 import std.vec.Vec;
 
-struct Pair owned {
+struct Pair {
     left: Vec<i32>,
     right: Vec<i32>,
 }

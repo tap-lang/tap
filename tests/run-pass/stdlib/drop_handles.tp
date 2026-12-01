@@ -2,7 +2,8 @@
 //
 // 这两个类型的关闭函数原本叫 `close_dir` / `close_socket`，不在自动析构的名字白名单
 // （drop / free / close）里，所以不写显式 close 就每个都漏一个句柄：Dir 漏 Runtime
-// 私有的目录结构，Socket 漏一枚 fd。std 里补了 `drop` 转发之后由编译器接管。
+// 私有的目录结构，Socket 漏一枚 fd。后来 std 补了叫 `drop` 的转发函数；2026-12-02
+// 起改成 `impl Drop`，名字不再参与约定，但行为不变（这条用例就是那个行为的锁）。
 //
 // 断言方式是 Runtime 的存活计数：循环里只 open 不 close，退出循环后计数必须回到基线。
 import std.fs as fs;

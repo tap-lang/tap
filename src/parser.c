@@ -813,11 +813,17 @@ static StructNode *parse_struct(Parser *parser) {
         consume(parser, TOKEN_GREATER_THAN);
     }
 
-    // `owned` 是上下文关键字：只出现在结构体名（含泛型参数）之后、`{` 之前。
-    // 单独一个关键字会污染标识符空间，而这里不可能有歧义 —— 后面只能跟 `{`。
+    // `owned` 曾经是上下文关键字（`struct Foo owned { ... }`），用来声明「这个类型握着
+    // 堆资源」。现在这件事由 `impl Drop for Foo { fn drop(&mut self) }` 一个写法承包：
+    // 有 Drop impl 就等于 owned（见 generics.c 的 mark_drop_impls_owned）。
+    //
+    // 这里仍然专门认一下这个位置上的 `owned`，只是为了一句能指导迁移的报错 —— 否则
+    // 老代码只能看到「expected '{'」，猜不到该怎么改。消费掉这个标识符是为了让后面
+    // 的字段照常解析，一个错误就够，不连带出一串假错。
     if (parser->current_token->type == TOKEN_IDENTIFIER &&
         strcmp(parser->current_token->lexeme, "owned") == 0) {
-        struct_node->is_owned = 1;
+        parser_error(parser,
+                     "`owned` is no longer a keyword; declare `impl Drop for <type>` instead"); // 中文：owned 不再是关键字，改写成 impl Drop for 类型
         consume(parser, TOKEN_IDENTIFIER);
     }
 

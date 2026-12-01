@@ -3503,7 +3503,7 @@ static void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
             // 和普通 Copy 聚合的收尾完全一样。
             //
             // release 对「静态字符串 / 空值 / 已经释放过」都是幂等的（见 runtime.c），
-            // 所以析构函数自己把字段置空或改成字面量也不会重复释放。std 里标了 owned
+            // 所以析构函数自己把字段置空或改成字面量也不会重复释放。std 里实现了 Drop
             // 的类型都没有 String 字段，这一步对它们是无操作。
             emit_release_string_fields(context, address, type);
             return;

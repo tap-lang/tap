@@ -4,15 +4,17 @@
 「现在什么表现」「为什么现在不行」「改起来多大」。文中所有「现在什么表现」都在
 2026-11-06 用 `build/tap` 实测过，不是推测。
 
-已经落地的还有**移动语义（2026-11-28）**：结构体可以声明成 `owned`，按值使用等于
-搬走，搬走之后再用就报 `use of moved value`；`Vec` / `ByteVec` / `StringBuilder` /
-`File` / `Dir` / `Socket` 都已标注，标准库的句柄接口跟着改成 `&T` / `&mut T`。
-同一天接上了**自动析构**：owned 类型离开作用域自动调用 `drop` / `free` / `close`，
-搬走的值不再析构，`match` 搬走载荷后被匹配变量只放 String 引用。收尾又补了五处
-「资源没登记所有权」的漏洞：`match` 的载荷绑定现在是载荷的新主人、`?` 的失败路径跑
-和 `return` 同一套清理、`Dir` / `Socket` 在 std 里加了 `drop` 转发（它们的关闭函数叫
-`close_dir` / `close_socket`，不在名字白名单里）、枚举载荷构造 `E.Item(v)` 也记搬走、
-枚举值按 tag 只析构激活变体的载荷（否则零值占位会被当成 `fd 0` 关掉）。见
+已经落地的还有**移动语义（2026-11-28）**：实现了 `Drop` 的结构体按值使用等于搬走，
+搬走之后再用就报 `use of moved value`；`Vec` / `ByteVec` / `StringBuilder` /
+`File` / `Dir` / `Socket` 都已实现 `Drop`，标准库的句柄接口跟着改成 `&T` / `&mut T`。
+同一天接上了**自动析构**：这类类型离开作用域自动调用 `drop`（老写法按 `free` /
+`close` 名字找），搬走的值不再析构，`match` 搬走载荷后被匹配变量只放 String 引用。
+收尾又补了五处「资源没登记所有权」的漏洞：`match` 的载荷绑定现在是载荷的新主人、
+`?` 的失败路径跑和 `return` 同一套清理、`Dir` / `Socket` 的关闭函数叫 `close_dir` /
+`close_socket`（不在名字白名单里，当时各补了一个 `drop` 转发）、枚举载荷构造
+`E.Item(v)` 也记搬走、枚举值按 tag 只析构激活变体的载荷（否则零值占位会被当成
+`fd 0` 关掉）。2026-12-02 起 `struct T owned` 关键字已删除，`impl Drop` 成为唯一
+声明点，`Dir` / `Socket` 的 `drop` 转发也随之消失。见
 [`../borrow.md`](../borrow.md#移动语义owned-类型)。
 
 2026-11-28 又补了**容器递归析构**：`std.memory` 加了两个 Codegen 内建

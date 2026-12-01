@@ -14,7 +14,7 @@ import std.memory as memory;
 
 extern fn __tap_string_live_count(): u64;
 
-struct Holder owned {
+struct Holder {
     name: String,
     items: Vec<i32>,
 }

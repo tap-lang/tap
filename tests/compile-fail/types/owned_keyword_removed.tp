@@ -1,0 +1,22 @@
+// `owned` 不再是关键字：声明「这个类型握着资源」只剩 `impl Drop` 一种写法。
+//
+// 语言里删掉它是因为它和 `impl Drop` 表达的是同一件事 —— 一个类型只需要一个地方
+// 声明「我不是 Copy、退出作用域要收尾」。留着两个写法只会让两边不一致（写了 owned
+// 却没有析构函数，或者写了 impl Drop 却忘了 owned）。
+//
+// 这里保留一条专门的诊断，让老代码知道该改成什么，而不是只看到「expected '{'」。
+struct Buffer owned {
+    data: *i32,
+}
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: `owned` is no longer a keyword; declare `impl Drop for <type>` instead
+--> tests/compile-fail/types/owned_keyword_removed.tp:8:15
+- .exit
+1
+-- */

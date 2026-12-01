@@ -1,10 +1,19 @@
-// 迁移语义：`owned` 结构体按值使用就是把值搬走。
+// 迁移语义：拥有资源的类型按值使用就是把值搬走。
 //
 // `let b = a;` 之后 a 的数据已经归 b 了（堆缓冲区、句柄都只有一份），再从 a 读
 // 就是读悬垂数据。以前编译器允许，运行时表现为 double free 或者读到别人的内存。
-struct Buffer owned {
+//
+// 「拥有资源」由 `impl Drop` 声明 —— 语言里已经没有 `struct T owned` 这个写法了。
+// 有了它，Buffer 就被排除在 Copy 之外，按值使用一律按搬走处理。
+struct Buffer {
     data: *i32,
     length: uint,
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // 这个用例只关心所有权判定，缓冲区是 null，没有要还的东西。
+    }
 }
 
 fn main(): i32 {

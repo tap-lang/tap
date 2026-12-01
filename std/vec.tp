@@ -5,7 +5,7 @@ import std.memory as memory;
 // 读操作接收 `&Vec<T>`，写操作接收 `&mut Vec<T>`：
 //   - 写操作不再「整体读出来、改完、整体写回」，省掉一次结构体拷贝；
 //   - 更重要的是借用检查能拦住「拿着元素引用去 push」—— 扩容会让那个引用悬垂。
-pub struct Vec<T> owned {
+pub struct Vec<T> {
     data: *T,
     len: uint,
     cap: uint,
@@ -107,4 +107,18 @@ pub fn clear<T>(vec: &mut Vec<T>) {
 pub fn free<T>(vec: Vec<T>): i32 {
     memory.__tap_drop_elements<T>(vec.data, vec.len);
     return memory.free<T>(vec.data);
+}
+
+// 析构：`Vec` 离开作用域时由编译器调用，做的事和 `free` 一样。
+//
+// 为什么不直接转发 free：free 按值收，而从 `&mut self` 里交不出所有权 —— 那正是
+// 「同一块缓冲区有两个主人」的开端。所以这里就地把字段还给分配器。重复的三行是有
+// 意的：两条路（显式 free、作用域退出）各自独立，谁都不会漏。
+impl Drop for Vec<T> {
+    fn drop(&mut self) {
+        memory.__tap_drop_elements<T>(self.data, self.len);
+        memory.free<T>(self.data);
+        self.len = 0;
+        self.cap = 0;
+    }
 }

@@ -264,7 +264,7 @@ libc 的 `exit`**，因为那会占住 LLVM 模块里的 `exit` 符号，和 Pre
 | `__tap_file_remove(path): i32` | 删除文件；成功返回 `0` |
 
 **登记表是兜底，不是主防线**：`std.fs.close` 收 `&mut File`，关完把 `handle` 置成 null，
-所以在 tap 侧关闭后的句柄本来就是空的。但裸指针可以绕过这层写回（`File` 是 `owned`，
+所以在 tap 侧关闭后的句柄本来就是空的。但裸指针可以绕过这层写回（`File` 实现了 `Drop`，
 `let f2 = f;` 会被编译器拦住，`*i8` 之类的原始指针却不行），而 `fclose` 之后指针值不变，
 再读写就是 use-after-close。Runtime 因此记录当前打开的句柄（上限 64，超出时 `open` 失败），
 把已关闭的句柄判定为无效，于是误用只会得到空结果或 `-1`，而不是崩溃。

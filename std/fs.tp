@@ -1,8 +1,8 @@
 // 流式文件读写。底层句柄由 Runtime 持有，这里只做一层薄包装。
 //
 // 三件必须知道的事：
-//   - `File` / `Dir` 是 `owned` 类型：按值传参等于把句柄交出去，原变量之后不能再用。
-//     只想看一眼就传 `&file`（`is_open` / `read` / `write` / `read_all` 都收借用）。
+//   - `File` / `Dir` 是拥有资源的类型（`impl Drop`）：按值传参等于把句柄交出去，原变量
+//     之后不能再用。只想看一眼就传 `&file`（`is_open` / `read` / `write` / `read_all` 都收借用）。
 //   - `close` / `close_dir` 收 `&mut`，关完顺手把句柄置空 —— 关闭后的 File 是一个
 //     明确的空句柄，`is_open` 返回 false，重复 close 也安全。
 //   - 不写 close 也不会漏：`File` / `Dir` 离开作用域时由编译器调用析构（`close` /
@@ -34,7 +34,7 @@ extern fn __tap_file_eof(handle: *i8): i32;
 extern fn __tap_file_remove(path: String): i32;
 
 // 已打开的文件。`handle` 是不透明指针，不要直接读写它。
-pub struct File owned {
+pub struct File {
     handle: *i8,
 }
 
@@ -68,6 +68,16 @@ pub fn close(file: &mut File): i32 {
     let result: i32 = __tap_file_close(file.handle);
     file.handle = null;
     return result;
+}
+
+// 析构：`File` 离开作用域时由编译器调用，直接转发 close。
+//
+// 有了它，`File` 不需要再写任何「标记自己拥有资源」的声明 —— 一份 `impl Drop` 同时
+// 说明了两件事：这个类型不是 Copy（按值使用就是交出去），以及退出作用域时该做什么。
+impl Drop for File {
+    fn drop(&mut self) {
+        close(self);
+    }
 }
 
 // 是否已经读到文件末尾。
@@ -126,7 +136,7 @@ pub fn exists(path: String): bool {
 }
 
 // 已打开的目录。`handle` 是不透明指针，不要直接读写它。
-pub struct Dir owned {
+pub struct Dir {
     handle: *i8,
 }
 
@@ -155,14 +165,14 @@ pub fn close_dir(directory: &mut Dir): i32 {
     return result;
 }
 
-// 析构入口：`Dir` 离开作用域时由编译器调用。
+// 析构：`Dir` 离开作用域时由编译器调用。
 //
-// 自动析构只按名字找 `drop` / `free` / `close` 三个函数（见 src/codegen.c 的
-// drop_glue_names），所以这里必须叫 `drop` 而不能直接复用 `close_dir` 这个名字。
-// 少了它，`let d = open_dir(path);` 不写 close 就漏一个目录句柄 —— 编译器看不出
-// 任何异常，只能靠 live_dir_count 这类计数发现。
-pub fn drop(directory: &mut Dir): i32 {
-    return close_dir(directory);
+// 以前这里是一个叫 `drop` 的普通函数 —— 自动析构按名字找 `drop` / `free` / `close`，
+// 只能靠函数名去猜。现在 `impl Drop` 就是唯一的声明点，函数名不再参与约定。
+impl Drop for Dir {
+    fn drop(&mut self) {
+        close_dir(self);
+    }
 }
 
 // 当前还开着的目录数量。只给测试做泄漏断言用。

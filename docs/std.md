@@ -377,9 +377,9 @@ fn main(): i32 {
 能一路放到底，不需要手写循环。`set()` 覆写旧元素前同样先析构旧值。
 
 `get()` 按值返回元素，所以要求 `T: Copy`：标量、`String`、只由 Copy 字段拼成的聚合
-都可以，`owned` 类型（`Vec` / `File` / `Socket` ……）不行。方法形态（`v.get(0)`）和
+都可以，实现了 `Drop` 的类型（`Vec` / `File` / `Socket` ……）不行。方法形态（`v.get(0)`）和
 自由函数形态（`vec.get(&v, 0)`）都查同一条约束 —— 拷一份出来就是两份都
-认为自己拥有同一块资源，运行时 double free。要读 owned 元素用 `get_ref()`：
+认为自己拥有同一块资源，运行时 double free。要读这类元素用 `get_ref()`：
 
 ```text
 let outer: Vec<Vec<i32>> = vec.new<Vec<i32>>();
@@ -424,7 +424,7 @@ fn main(): i32 {
 }
 ```
 
-`Vec` 是 `owned` 类型：写操作收 `&mut`，直接改调用方那个容器，不需要写回；按值传参
+`Vec` 实现了 `Drop`（拥有缓冲区）：写操作收 `&mut`，直接改调用方那个容器，不需要写回；按值传参
 （比如 `vec.free(v)`）等于把缓冲区交出去，之后 `v` 不能再用 —— 编译器会拦住「两份都
 free」这种 double free。`free` 只还缓冲区，不会清空原结构体字段。
 
@@ -574,7 +574,7 @@ fn main(): i32 {
 
 两件必须知道的事：
 
-- **`File` 是 `owned` 类型**：按值传参等于把句柄交出去，原变量之后不能再用（编译器会拦）。
+- **`File` 实现了 `Drop`**：按值传参等于把句柄交出去，原变量之后不能再用（编译器会拦）。
   读取类函数都收 `&File`；`close` 收 `&mut File` 并把句柄置空，所以关闭之后 `is_open`
   返回 `false`，重复 close 也安全。Runtime 侧另有一张打开句柄的登记表（上限 64）兜底，
   避免任何漏关变成 use-after-close。
@@ -687,7 +687,7 @@ Windows 走 winsock（要先 `WSAStartup`、句柄是 64 位 `SOCKET`、关闭�
 
 四件必须知道的事：
 
-- **`Socket` 是 `owned` 类型**：按值传参等于把句柄交出去，原变量之后不能再使用（编译器
+- **`Socket` 实现了 `Drop`**：按值传参等于把句柄交出去，原变量之后不能再使用（编译器
   会拦）。所以读取类函数（`is_open` / `local_port` / `accept_from` / `receive` /
   `send_text` / `send_bytes`）统一收 `&Socket`；`close_socket` 收 `&mut Socket` 并把
   `fd` 置成 `-1`，关闭之后 `is_open` 立刻返回 false，重复关闭也安全。不写显式 close 也
@@ -863,8 +863,8 @@ Parser 的降级和「忘了写括号」的诊断都从那张表取，不用再�
   里唯一不纯 tap 的函数：精确的十进制展开需要大整数算法。
 - 内建数组是固定长度类型，没有动态数组字面量；需要可变长度容器请用 `std.vec`（泛型）
   或 `std.byte_vec`。字符串数组用 `Vec<String>`，`std.env.args()` / `vars()` 就返回它。
-- `owned` 结构体离开作用域会自动析构（按 `drop` / `free` / `close` 找析构函数），
-  `Vec` / `ByteVec` / `File` / `Dir` / `Socket` 都标了 `owned`，不必手写 `free`。
+- 拥有资源的类型（`impl Drop`）离开作用域会自动析构（按 `drop` / `free` / `close` 找析构函数），
+  `Vec` / `ByteVec` / `File` / `Dir` / `Socket` 都实现了 `Drop`，不必手写 `free`。
   `Vec.free` 会逐个析构元素，`Vec<String>` / `Vec<Vec<T>>` 不会留下内层缓冲区。
 - `std.net` 只有 TCP over IPv4，且全程阻塞、没有超时；域名解析、UDP、非阻塞模式和
   `send_all` 都还没有。

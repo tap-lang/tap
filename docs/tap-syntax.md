@@ -181,7 +181,7 @@ fn copy_out<T: Copy>(values: &Vec<T>, index: uint): T {   // 内建的 Copy 约�
 ```
 
 `Copy` 是内建约束（不是 trait 声明）：标量、指针、借用、`String`、只由 Copy 字段拼成的
-聚合满足它，`owned` 结构体不满足。标准库用它把「按值拷贝」的接口限制在安全的类型上 ——
+聚合满足它，实现了 `Drop` 的类型不满足。标准库用它把「按值拷贝」的接口限制在安全的类型上 ——
 `Vec.get<T: Copy>` 就是这样：owned 元素要按值拷出来会变成两份都拥有同一块资源，
 编译期直接报错，指向 `get_ref`。
 
@@ -200,7 +200,7 @@ fn log(fmt: c_string, ...): i32 {   // 普通函数的变参只能转发，不�
 ### 4.2 struct
 
 ```text
-['pub'] 'struct' 名字 ['<' 类型参数 '>'] ['owned'] '{' 字段 {',' 字段} [','] '}'
+['pub'] 'struct' 名字 ['<' 类型参数 '>'] '{' 字段 {',' 字段} [','] '}'
 字段 := 标识符 ':' 类型
 ```
 
@@ -213,28 +213,30 @@ struct Point {
 
 - 至少一个字段；**不支持默认字段值**、不支持字段省略初始化。
 - struct 是值类型：赋值、传参、返回都是拷贝。
-- 名字后面写 `owned` 表示这个类型**拥有堆资源**（缓冲区、文件句柄……），于是它不是
-  拷贝类型而是**移动类型**：按值使用等于搬走，原变量之后不能再用。详见
-  [借用文档的「移动语义」](borrow.md#移动语义owned-类型)。
-- 同一件事还有第二种写法：为结构体实现 Prelude 的 `Drop` trait（见
-  [4.5 的 `impl Drop`](#45-trait-与-impl)）。`impl Drop` 本身就声明了「我握着资源」，
-  不必再写 `owned`。
+- 想让一个类型**拥有堆资源**（缓冲区、文件句柄……），就给它实现 Prelude 的 `Drop`
+  trait（见 [4.5 的 `impl Drop`](#45-trait-与-impl)）。有了 `impl Drop`，它就不是拷贝
+  类型而是**移动类型**：按值使用等于搬走，原变量之后不能再用，退出作用域时自动调用
+  `drop`。详见[借用文档的「移动语义」](borrow.md#移动语义owned-类型)。
+- **没有 `struct Foo owned` 这个写法了**（早期版本有）：所有权只由 `impl Drop` 声明，
+  把 `owned` 写在结构体名后面会报
+  ``error: `owned` is no longer a keyword; declare `impl Drop for <type>` instead``。
 
 ```tap
-pub struct Vec<T> owned {
+pub struct Vec<T> {
     data: *T,
     len: uint,
     cap: uint,
 }
 
-struct Conn {          // 等价的另一种写法
-    id: i32,
+impl Drop for Vec<T> {     // 声明「Vec 握着那块缓冲区」
+    fn drop(&mut self) {
+        memory.free<T>(self.data);
+    }
 }
 
-impl Drop for Conn {
-    fn drop(&mut self) {
-        print("close %d\n", self.id);
-    }
+struct Point {             // 字段全是标量：默认是 Copy，按值传参就是复制
+    x: i32,
+    y: i32,
 }
 ```
 
@@ -320,7 +322,7 @@ impl Show for Box<T> {                  // 泛型目标：一个 impl 覆盖所�
 #### 析构：`impl Drop`
 
 `Drop` 声明在 Prelude 里（`pub trait Drop { fn drop(&mut self); }`），不用导入。实现它
-同时得到两个效果，这也是不写 `struct T owned` 的替代写法：
+同时得到两个效果，**这也是声明「这个类型握着资源」的唯一写法**：
 
 - 类型变成**移动类型**：按值赋值 / 传参是搬走，原变量之后不能用（`error: use of moved
   value 'a'`）。
@@ -599,8 +601,8 @@ fn main(): i32 {
 
 1. **函数无前置声明**：直接调用后面定义的函数即可，编译器自己收齐。
 2. **值语义**：struct、数组、`String` 赋值/传参都是拷贝；要避免拷贝就传 `&T`。
-   `owned` 结构体（`Vec`、`File`、`Socket`……）例外：它们按值传参是**搬走**，
-   之后原变量不能再用。
+   实现了 `Drop` 的类型（`Vec`、`File`、`Socket`……）例外：它们按值传参是**搬走**，
+   之后原变量不能再用。自己写的类型靠 `impl Drop` 加入这一行列。
 3. **借用检查**：`&T` 共享借用、`&mut T` 独占借用，同一作用域内二者不能同时存在；
    需要修改时函数签名要写 `&mut T`，调用处写 `&mut value`。借用检查在编译期完成（NLL 风格）。
 4. **`?` 传播**：只能用在返回 `Result<T, E>` 的函数里，`Option` 式的空值不适用。
@@ -670,6 +672,7 @@ let mut x = 1;            // 没有 mut 变量修饰符
 for x in arr { }          // 没有 for-in，只能 for (init; cond; update)
 fn f() -> i32 { }         // 返回类型用冒号：fn f(): i32
 struct P { x: i32 };      // struct 结尾不写分号
+struct P owned { x: i32 } // owned 已删除，改用 impl Drop for P { fn drop(&mut self) { } }
 impl Show for Vec<i32> { }  // 不能为具体实例实现，只能写 impl Show for Vec<T>
 let a = b = 1;            // 赋值没有值，不能链式
 x += 1;                   // 没有复合赋值，写 x = x + 1 或 x++

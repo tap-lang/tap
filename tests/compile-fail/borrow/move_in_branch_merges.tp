@@ -1,7 +1,15 @@
 // 只在一条分支里搬走，汇合后同样不能再读 —— 那条路走完，值已经不在槽里了。
-struct Buffer owned {
+//
+// `impl Drop` 是「这个类型不是 Copy」的唯一声明点（以前写成 `struct T owned`）。
+struct Buffer {
     data: *i32,
     length: uint,
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // 这个用例只关心所有权判定，缓冲区是 null，没有要还的东西。
+    }
 }
 
 fn main(): i32 {

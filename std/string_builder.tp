@@ -5,7 +5,7 @@ import std.byte_vec.{self as bytes, ByteVec};
 // 和 `Vec` / `ByteVec` 一样是引用接口：读操作收 `&StringBuilder`，写操作收
 // `&mut StringBuilder`，写完不用再赋回变量。`free` 仍然按值收 —— 它把内部缓冲区
 // 交还给分配器，之后这个构建器不该再被使用。
-pub struct StringBuilder owned {
+pub struct StringBuilder {
     buffer: ByteVec,
 }
 

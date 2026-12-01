@@ -55,8 +55,9 @@
 - **运算符重载**：`+` / `==` 现在由 `scalar_types_compatible()` 统一管隐式转换，让 trait
   接管要改类型检查入口。
 - **析构 trait `Drop`**：已支持（2026-12-02）。`pub trait Drop { fn drop(&mut self); }` 声明在
-  Prelude 里，`impl Drop for T` 同时做两件事：把 T 标成 owned（等价于 `struct T owned`，按值
-  使用即搬走），以及接管离开作用域时的析构调用。`free` / `close` 两个老名字仍按
+  Prelude 里，`impl Drop for T` 同时做两件事：把 T 标成 owned（按值使用即搬走），以及接管
+  离开作用域时的析构调用。这是**唯一**的所有权声明点 —— `struct T owned` 关键字已于
+  2026-12-02 删除，出现在结构体名后面会报错并提示改写。`free` / `close` 两个老名字仍按
   `drop` → `free` → `close` 的顺序兜底。枚举暂不支持（明确报错）。
 - **泛型类型的 impl**（`impl Show for Vec<T>`）：已支持（2026-12-02）。头里的 `<T>` 被并进
   块内每个方法的类型参数，复用现有单态化生成 `show$Vec$i32`；`&self` 简写补成 `&Vec<T>`；

@@ -244,7 +244,7 @@ fn parse_value(src: String, pos: uint): Json {
 
 // StringBuilder 是引用接口：写操作直接改调用方的构建器，不用一路返回。
 //
-// `value` 收 `&Json`：Json 里有三个 Vec，是 owned 类型，按值收就等于把调用方的
+// `value` 收 `&Json`：Json 里有三个 Vec，属于拥有资源的类型（`impl Drop`），按值收就等于把调用方的
 // 整个树搬进来 —— 序列化只是只读操作，不该拿走它。
 fn write_json(out: &mut StringBuilder, value: &Json) {
     if (value.kind == 0) {
