@@ -1876,9 +1876,15 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
             break;
         }
 
-        case NODE_TRY:
-            walk_expression(context, ((TryNode *)expression)->inner);
+        case NODE_TRY: {
+            TryNode *try_node = (TryNode *)expression;
+            walk_expression(context, try_node->inner);
+            // `?` 把内层 Result 整个吃掉：成功时载荷被搬进外层表达式，失败时载荷搬进
+            // 返回值。两条路都不还给原来的变量，所以和 match 一样按「搬走」记账 ——
+            // 否则 `let v = r?;` 之后再用 r 会被放行，而 r 手里只剩一个空壳。
+            record_move(context, try_node->inner);
             break;
+        }
 
         case NODE_MATCH_STATEMENT: {
             MatchStatementNode *match_node = (MatchStatementNode *)expression;
@@ -1907,6 +1913,8 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
                 }
                 walk_statement_list(context, arm->body);
                 walk_expression(context, arm->value);
+                // 分支值同样按值搬进 match 的结果：`M.A => outer` 之后 outer 是空壳。
+                record_move(context, arm->value);
                 pop_symbols_to(context, mark, context->rank);
                 context->rank = rank;
 

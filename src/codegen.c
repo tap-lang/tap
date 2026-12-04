@@ -6277,8 +6277,13 @@ static LLVMValueRef generate_try_expression(
         generate_expression_for_type(context, try_node->inner, inner_type);
     // `?` 自己接管「内层 Result 的释放」：它的两条路径会分别在不同基本块里收尾，
     // 交给语句末的统一 flush 会引用一个不支配后续块的 SSA 值（IR 验证直接失败）。
-    // 摘不到说明内层是变量读，那份引用不归这里管。
     int owns_inner = take_pending_owned(context, inner_value);
+    // 内层是变量 / 字段读时摘不到临时值，但 `?` 同样会把载荷搬出去：这个 Result 从此
+    // 是空壳，作用域退出时不能再析构它。不标记的话，载荷归新变量所有、空壳归老变量
+    // 所有 —— 同一个句柄被析构两次（`let v: Vec = r?;` 直接 double free）。
+    if (!owns_inner) {
+        owns_inner = note_expression_moved(context, try_node->inner, inner_type);
+    }
     LLVMValueRef slot = create_entry_alloca(context, inner_struct, "try_value");
     LLVMBuildStore(context->builder, inner_value, slot);
 
@@ -6323,9 +6328,14 @@ static LLVMValueRef generate_try_expression(
             try_payload_value(context, payload, source_field->field_type,
                 target_field->field_type),
             return_err->field_index, "try_return");
+        // 返回值必须自己持有一份引用。两份来源要分开算：
+        //   * owns_inner：那份原本就锁在 Result 里，retain 之后再把整个 Result 释放，
+        //     净变化为零，引用跟着载荷进了返回值；
+        //   * 内层是变量 / 字段读：引用归那个持有者，本帧退出时它会释放自己那份，
+        //     所以返回值要先 retain。漏掉这一步，`let h = r?;` 的 Err 消息传回调用方
+        //     时已经被局部变量带走了，读到的是空串（悬垂指针）。
+        emit_retain_value(context, payload, source_field->field_type);
         if (owns_inner) {
-            // 载荷已经复制进返回值，先给返回值拿一份引用，再释放整个 Result。
-            emit_retain_value(context, payload, source_field->field_type);
             LLVMValueRef loaded_inner = LLVMBuildLoad2(
                 context->builder, inner_struct, slot, "try_release_err");
             emit_release_value(context, loaded_inner, inner_type);
@@ -6415,7 +6425,10 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                     insert_array_symbol(
                         context, declaration->name, storage, declaration->type,
                         declaration->is_const);
-                    context->symbols->owns_value = declaration->expression ? 1 : 0;
+                    // 初始化完成之前不要标成「持有值」：初始化表达式里可能有 `?`，
+                    // 它的失败分支会先跑一遍函数退出收尾，那时这个槽位还是未初始化的
+                    // 栈内存，按 String / owned 去析构就是读垃圾指针。
+                    Symbol *declared = context->symbols;
                     if (declaration->expression->type == NODE_ARRAY_LITERAL) {
                         ArrayLiteralNode *literal =
                             (ArrayLiteralNode *)declaration->expression;
@@ -6429,6 +6442,7 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                     }
                     // 数组里含 String 时，每个元素由这个变量持有一份引用。
                     emit_retain_slot(context, storage, declaration->type);
+                    declared->owns_value = declaration->expression ? 1 : 0;
                     break;
                 }
                 if (declaration->expression &&
@@ -6443,7 +6457,9 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                         context, llvm_type, declaration->name);
                     insert_typed_symbol(context, declaration->name, storage,
                                         declaration->type, declaration->is_const);
-                    context->symbols->owns_value = declaration->expression ? 1 : 0;
+                    // 同上：值落进槽位之前先不标「持有」，否则初始化表达式里的 `?`
+                    // 走失败分支时会把还没写入的槽位当成活值释放。
+                    Symbol *declared = context->symbols;
                     if (declaration->expression) {
                         LLVMValueRef value = generate_expression_for_type(
                             context, declaration->expression, declaration->type);
@@ -6453,6 +6469,7 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                         LLVMBuildStore(context->builder, value, storage);
                     }
                     emit_retain_slot(context, storage, declaration->type);
+                    declared->owns_value = declaration->expression ? 1 : 0;
                     break;
                 }
                 enum LiteralType type = declaration->type
