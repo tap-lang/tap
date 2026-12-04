@@ -71,7 +71,10 @@ typedef struct LoopContext {
 typedef struct PendingOwned PendingOwned;
 struct PendingOwned {
     LLVMValueRef value;        // 待释放的值（String 或含 String 的聚合）
-    const VarTypeNode *type;   // 值的完整类型，用于递归找 String 字段
+    // 值的完整类型，用于递归找 String 字段。登记时深拷贝一份：调用方可能给的是
+    // 只给这一句用的临时类型节点（`create_var_type` 出来、生成完就还掉），而这份
+    // 清单要活到语句末的 flush，借用的话就成了野指针。
+    VarTypeNode *type;
     PendingOwned *next;
 };
 

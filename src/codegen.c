@@ -3743,9 +3743,19 @@ static void note_owned_temporary(CodeGenContext *context, LLVMValueRef value,
         exit(1);
     }
     entry->value = value;
-    entry->type = type;
+    // 类型要在清单里活到语句末。调用方给的往往是 AST 里的节点（活得够久），但
+    // `generate_expression_as` 给 `?` / match 表达式的目标类型是当场 create 的、
+    // 生成完就还掉的节点 —— 借用那个指针，flush 读到的是已经释放的内存，于是
+    // `type_contains_string` 判断成「不含 String」，release 被静默跳过（漏一份引用）。
+    entry->type = tap_type_clone(type);
     entry->next = context->pending_owned;
     context->pending_owned = entry;
+}
+
+// 临时值出清单：所有权转移（take）或语句末释放（flush）之后都不再需要它的类型。
+static void free_pending_owned(PendingOwned *entry) {
+    free_ast((ASTNode *)entry->type);
+    free(entry);
 }
 
 // 把一个临时值从清单里摘出来，表示它已经被存储位置接管（所有权转移）。
@@ -3756,7 +3766,7 @@ static int take_pending_owned(CodeGenContext *context, LLVMValueRef value) {
         if ((*link)->value == value) {
             PendingOwned *entry = *link;
             *link = entry->next;
-            free(entry);
+            free_pending_owned(entry);
             return 1;
         }
         link = &(*link)->next;
@@ -3777,7 +3787,7 @@ static void flush_owned_temporaries(CodeGenContext *context) {
         if (!terminated) {
             emit_release_value(context, entry->value, entry->type);
         }
-        free(entry);
+        free_pending_owned(entry);
         entry = next;
     }
 }
@@ -7554,7 +7564,7 @@ void free_codegen_context(CodeGenContext *context) {
     free_symbols(context->symbols);
     while (context->pending_owned) {
         PendingOwned *next = context->pending_owned->next;
-        free(context->pending_owned);
+        free_pending_owned(context->pending_owned);
         context->pending_owned = next;
     }
     free_ast((ASTNode *)context->string_type_node);
