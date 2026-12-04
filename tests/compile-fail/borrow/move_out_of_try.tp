@@ -1,0 +1,40 @@
+// `?` 把载荷搬走之后，内层变量只剩空壳：再用它是 use after move。
+//
+// 以前借用检查只走一遍 `?` 的内层表达式，不记账「搬走」，所以下面这段能编译通过；
+// Codegen 那边则会把 `r` 和搬出去的 `v` 都当所有者，运行时就是 double free。
+// 现在两处对齐：Codegen 标记空壳不析构，借用检查在第二次 `?` 处报错。
+import std.vec as vec;
+import std.vec.Vec;
+
+fn make(): Result<Vec<i32>, String> {
+    return Result<Vec<i32>, String>.Ok(vec.new<i32>());
+}
+
+fn relay(): Result<i32, String> {
+    let r: Result<Vec<i32>, String> = make();
+    let v: Vec<i32> = r?;
+    let again: Vec<i32> = r?;
+    v.push(1);
+    again.push(2);
+    return Result<i32, String>.Ok(1);
+}
+
+fn main(): i32 {
+    let out: Result<i32, String> = relay();
+    match (out) {
+        Result.Ok(value) => {
+            print("ok=%d\n", value);
+        }
+        Result.Err(reason) => {
+            print("err=%s\n", reason);
+        }
+    }
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: use of moved value 'r'
+- .exit
+1
+-- */

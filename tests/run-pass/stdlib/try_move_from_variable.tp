@@ -1,0 +1,89 @@
+// `?` 从**变量**里搬载荷：内层不一定是调用结果，也可能是已经绑定好的 Result。
+//
+// 两个曾经的坑（2026-12-05 修）：
+//   1. 只把「调用结果」当临时值接管，变量那份不标记「已搬走」—— 载荷归新变量、
+//      空壳归老变量，同一个缓冲区被 free 两次（`let v: Vec = r?;` 直接 abort）。
+//   2. 失败分支把 Err 载荷复制进返回值时没有 retain。内层是变量时那份引用归变量，
+//      函数退出收尾会把它放掉，调用方拿到的是悬垂指针（打印出来是空串）。
+// 这里三段各自覆盖一条路：Ok 搬 owned 载荷、Err 传回 String 载荷、String 计数回基线。
+import std.vec as vec;
+import std.vec.Vec;
+
+extern fn __tap_string_live_count(): u64;
+
+struct Holder {
+    name: String,
+}
+
+fn make_vec(): Result<Vec<i32>, String> {
+    return Result<Vec<i32>, String>.Ok(vec.new<i32>());
+}
+
+fn make_holder(): Result<Holder, String> {
+    return Result<Holder, String>.Ok(Holder { name: "hold" + "-er" });
+}
+
+fn make_err(): Result<Holder, String> {
+    return Result<Holder, String>.Err("bad" + "-input");
+}
+
+// Ok 路径：载荷（Vec）从这里搬进 v，r 变成空壳不能再析构。
+fn move_vec(): Result<i32, String> {
+    let r: Result<Vec<i32>, String> = make_vec();
+    let v: Vec<i32> = r?;
+    v.push(7);
+    print("len=%d\n", v.len() as i32);
+    return Result<i32, String>.Ok(1);
+}
+
+// Err 路径：消息跟着返回值出函数，不能在此之前被 r 的收尾放掉。
+fn move_holder(): Result<i32, String> {
+    let r: Result<Holder, String> = make_holder();
+    let h: Holder = r?;
+    print("%s\n", h.name);
+    return Result<i32, String>.Ok(2);
+}
+
+fn fail_holder(): Result<i32, String> {
+    let r: Result<Holder, String> = make_err();
+    let h: Holder = r?;
+    print("%s\n", h.name);
+    return Result<i32, String>.Ok(3);
+}
+
+fn main(): i32 {
+    let baseline: u64 = __tap_string_live_count();
+
+    let first: Result<i32, String> = move_vec();
+    match (first) {
+        Result.Ok(value) => { print("ok=%d\n", value); }
+        Result.Err(reason) => { print("err=%s\n", reason); }
+    }
+
+    let second: Result<i32, String> = move_holder();
+    match (second) {
+        Result.Ok(value) => { print("ok=%d\n", value); }
+        Result.Err(reason) => { print("err=%s\n", reason); }
+    }
+
+    let third: Result<i32, String> = fail_holder();
+    match (third) {
+        Result.Ok(value) => { print("ok=%d\n", value); }
+        Result.Err(reason) => { print("err=%s\n", reason); }
+    }
+
+    print("strings=%lld\n", (__tap_string_live_count() - baseline) as i64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+len=1
+ok=1
+hold-er
+ok=2
+err=bad-input
+strings=0
+- .exit
+0
+-- */
