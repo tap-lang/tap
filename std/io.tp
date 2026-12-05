@@ -49,6 +49,16 @@ pub fn printf(format: String, ...): i32 {
     return __tap_printf(format, ...);
 }
 
+// 格式化到字符串：格式串语义和 printf 完全一致，只是结果写进返回值而不是标准输出。
+//
+// 返回的 String 是一次独立分配（不含内嵌 NUL 的截断问题，长度按字节数记），由 tap 的
+// 字符串管理照常回收。适合先拼好再决定输出到哪、或者当作 key 用。
+extern fn __tap_sprintf(format: c_string, ...): String;
+
+pub fn sprintf(format: String, ...): String {
+    return __tap_sprintf(format, ...);
+}
+
 // 格式化输出到标准错误，格式串语义和 printf 完全一致。
 //
 // 为什么叫 eprintf 而不是 printf：全局函数名必须唯一，同一个模块里不能再有一个叫 printf 的

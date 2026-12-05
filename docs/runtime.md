@@ -182,6 +182,7 @@ MinGW 下链接不再经过 gcc 驱动，也就没有 libgcc 了。LLVM 后端�
 |---|---|
 | `__tap_printf(format, ...): i32` | 格式化输出到标准输出（内部是 `vfprintf(stdout, ...)`）；返回写出的字符数。收调用方的 C 格式串 |
 | `__tap_print(template, ...): i32` | 同上是标准输出；收的是编译器改写过的模板（`{}` 已换成 `%s`），供 Prelude 的 `print` 使用 |
+| `__tap_sprintf(out, format, ...): void` | 把格式化结果写进 `*out`（String 经 sret 传出），语义同 `__tap_printf`，不输出 |
 | `__tap_eprintf(format, ...): i32` | 格式化输出到标准错误（内部是 `vfprintf(stderr, ...)`）；返回写出的字符数 |
 
 `__tap_printf` 由 `std.io` 的 `printf` 使用，`__tap_print` 由 Prelude 的 `print` 使用，

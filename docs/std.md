@@ -222,6 +222,9 @@ fn main(): i32 {
     let name: String = "tap";
     let small: i8 = -3;
     io.printf("name=%s small=%d hex=%x\n", name, small, 255);
+    // 同样的格式串语义，结果收进字符串而不是流。
+    let text: String = io.sprintf("%d/%s", small, name);
+    print("{}\n", text);
     return 0;
 }
 ```
@@ -331,6 +334,7 @@ fn main(): i32 {
 | `std.fs` | `append_text(path, data): i64` | 追加到末尾，返回写入字节数；打不开返回 `-1` |
 | `std.fs` | `exists(path): bool` | 能否以只读方式打开；不存在或无权限返回 `false` |
 | `std.io` | `printf(format, ...): i32` | 格式化输出到标准输出，格式串语义同 libc `printf`；返回写出的字符数 |
+| `std.io` | `sprintf(format, ...): String` | 格式化到字符串并返回，格式串语义同 `printf`；结果不输出 |
 | `std.io` | `eprintf(format, ...): i32` | 格式化输出到标准错误，格式串语义同 `printf`；返回写出的字符数 |
 | `std.io` | `read_key(): i32` | 非阻塞读取真实键值；无按键或 stdin 不是终端时返回 `-1` |
 | `std.io` | `clear_screen(): i32` | 清空终端并将光标移动到左上角；成功返回 `0` |

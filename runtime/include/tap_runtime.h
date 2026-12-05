@@ -187,6 +187,12 @@ TAP_RUNTIME_API int32_t __tap_eprintf(const char *format, ...);
 // 要做行缓冲或更宽的格式支持时，只改这里，不动 printf。
 TAP_RUNTIME_API int32_t __tap_print(const char *template, ...);
 
+// 把格式化结果写进一个新字符串并返回（等价于把 printf 的输出收进 String）。
+//
+// 和 __tap_printf 共用同一套格式串语义；返回值经 sret（第一个参数）传出，tap 侧声明成
+// `extern fn __tap_sprintf(format: c_string, ...): String`。
+TAP_RUNTIME_API void __tap_sprintf(String *out, const char *format, ...);
+
 // 目录遍历：打开时读入全部条目名并排序（不含 "." 和 ".."）。
 // 名字由 Runtime 持有，__tap_dir_close 之后失效。
 TAP_RUNTIME_API void *__tap_dir_open(const String *path);
