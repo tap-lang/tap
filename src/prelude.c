@@ -1,4 +1,5 @@
 #include "prelude.h"
+#include "types.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -106,21 +107,11 @@ static char *resolve_prelude_path(const char *compiler_path) {
     return NULL;
 }
 
-static FunctionNode *find_function(ASTNode *functions, const char *name) {
-    for (ASTNode *node = functions; node; node = node->next) {
-        if (node->type == NODE_FUNCTION &&
-            strcmp(((FunctionNode *)node)->name, name) == 0) {
-            return (FunctionNode *)node;
-        }
-    }
-    return NULL;
-}
-
 static FunctionNode *find_internal_duplicate(ASTNode *functions) {
     for (ASTNode *left = functions; left; left = left->next) {
         if (left->type != NODE_FUNCTION) continue;
         const char *name = ((FunctionNode *)left)->name;
-        FunctionNode *duplicate = find_function(left->next, name);
+        FunctionNode *duplicate = tap_find_function_from(left->next, name);
         if (duplicate) return duplicate;
     }
     return NULL;
@@ -130,7 +121,7 @@ static FunctionNode *find_cross_duplicate(ASTNode *prelude, ASTNode *user) {
     for (ASTNode *node = prelude; node; node = node->next) {
         if (node->type != NODE_FUNCTION) continue;
         const char *name = ((FunctionNode *)node)->name;
-        FunctionNode *duplicate = find_function(user, name);
+        FunctionNode *duplicate = tap_find_function_from(user, name);
         if (duplicate) return duplicate;
     }
     return NULL;

@@ -45,6 +45,36 @@ EnumNode *tap_find_enum(ProgramNode *program, const char *name);
 StructFieldNode *tap_find_struct_field(StructNode *structure, const char *name,
                                        unsigned *index_out);
 
+// 按名字查找函数声明。返回的节点归 program 所有，调用方不要 free。
+//
+// 同样是「五个文件各写一份」收敛出来的：原本 codegen / generics / module /
+// prelude / sema 各有一份 static 实现，签名分三种（CodegenContext* / ProgramNode* /
+// ASTNode*），防御性检查还不一致 —— 其中 generics 那份不检查 node->type，遇到非函数
+// 节点会把别的节点当 FunctionNode 去读 name。这里统一带完整检查。
+//
+// _from 版本从链表任意位置开始，给「查重」这种要跳过当前节点的场合用；
+// tap_find_function 是它的 program 级包装。
+FunctionNode *tap_find_function_from(ASTNode *functions, const char *name);
+FunctionNode *tap_find_function(ProgramNode *program, const char *name);
+
+// 去掉模块私有前缀，只留源码里能写出来的那部分。
+//
+//     __tap_module_0.Circle   ->  Circle
+//     __tap_module_0.E.B      ->  E.B      （枚举成员，保留内层点）
+//     Circle / a.b            ->  原样返回
+//
+// 导出的模块符号会被改名成 `__tap_module_N.<name>`，直接打给用户看会对不上自己写的
+// 标识符，诊断里一律过一遍这个函数。
+//
+// **只在有 `__tap_module_` 前缀时才切第一个点**，不能按「最后一个点」切：单态化会把
+// 类型实参的名字嵌进方法名（`__tap_module_0.len$n___tap_module_2.Item`），模块私有枚举
+// 的成员也带两个点（`__tap_module_0.E.B`）—— 按最后一个点切会丢掉前面那截。
+// 没有 `__tap_module_` 前缀的名字原样返回：用户自己写的 `a.b` 不该被拆。
+//
+// 单态化后缀 `$r_i32` 不在这里处理 —— 那是函数独有的，调用方按需再剥。
+// 返回的指针指向 name 内部（或指向空串字面量），不分配。
+const char *tap_strip_module_prefix(const char *name);
+
 // 这个类型能不能按 Copy 语义使用（赋值 / 传参 / 返回都只是复制）。
 //
 // 1 表示 Copy；0 表示 Move —— 值里握着堆资源（`owned` 结构体，或者含 `owned`

@@ -51,17 +51,7 @@ static unsigned node_count(ASTNode *node) {
     return count;
 }
 
-// 在程序中按内部名称查找函数。
-static FunctionNode *find_function(ProgramNode *program, const char *name) {
-    for (ASTNode *node = program ? program->functions : NULL;
-         node; node = node->next) {
-        FunctionNode *function = (FunctionNode *)node;
-        if (strcmp(function->name, name) == 0) return function;
-    }
-    return NULL;
-}
-
-// 结构体 / 枚举 / 字段的查找统一在 types.c（Codegen 也用同一份）。
+// 结构体 / 枚举 / 字段 / 函数的查找统一在 types.c（Codegen 也用同一份）。
 // 判断名称是否在给定的类型参数列表里。
 static int has_type_parameter(ASTNode *type_params, const char *name) {
     for (ASTNode *node = type_params; node; node = node->next) {
@@ -1254,11 +1244,11 @@ static const char *var_type_named(const VarTypeNode *type) {
 }
 
 // 剥掉模块前缀，诊断里只显示源语言名字（`__tap_module_0.Point` → `Point`）。
-// 按**最后一个**点切分：模块私有枚举的成员形式带两个点（`__tap_module_0.E.B`）。
+//
+// 遍历实现在 types.c；这里只补一个「NULL 显示成 (none)」的约定 —— 下面几处诊断
+// 会拿 AST 里的名字直接拼消息，宁可显示 (none) 也不显示空串。
 static const char *strip_module_prefix(const char *name) {
-    if (!name) return "(none)";
-    const char *dot = strrchr(name, '.');
-    return dot ? dot + 1 : name;
+    return name ? tap_strip_module_prefix(name) : "(none)";
 }
 
 // 诊断用的接收者写法（`self` / `&self` / `&mut self`）。
@@ -1636,7 +1626,7 @@ static FunctionNode *specialize_call(GenericContext *context,
     check_type_bounds(context, call, template, bindings);
 
     char *name = specialized_name(template, bindings);
-    FunctionNode *specialized = find_function(context->program, name);
+    FunctionNode *specialized = tap_find_function(context->program, name);
     if (!specialized) {
         specialized = instantiate_function(template, bindings, name);
         materialize_function(context, specialized);
@@ -1784,7 +1774,7 @@ static FunctionNode *specialize_method_call(
     check_type_bounds(context, call, template, bindings);
 
     char *name = specialized_name(template, bindings);
-    FunctionNode *specialized = find_function(context->program, name);
+    FunctionNode *specialized = tap_find_function(context->program, name);
     if (!specialized) {
         specialized = instantiate_function(template, bindings, name);
         materialize_function(context, specialized);
@@ -2172,7 +2162,7 @@ static VarTypeNode *process_call(GenericContext *context,
     // 有接收者就是方法调用，不能按名字去查自由函数：方法实现和同名的模板可能共用一个
     // 基础名，按名字查到模板会拿用户实参去推 T（`push(&mut Vec<T>, T)` 的 T 就推错了）。
     FunctionNode *function =
-        call->receiver ? NULL : find_function(context->program, call->name);
+        call->receiver ? NULL : tap_find_function(context->program, call->name);
     // print(value) / format("{}", value) 在单态化阶段改写成 `%s` 形态，这样泛型容器
     // （Vec<T>）的 to_string 模板也能被实例化。
     if (function && !call->receiver) {
@@ -2691,7 +2681,7 @@ static void specialize_owned_drops(GenericContext *context) {
             argument = argument->next;
         }
         char *name = specialized_name(drop, bindings);
-        if (!find_function(context->program, name)) {
+        if (!tap_find_function(context->program, name)) {
             FunctionNode *specialized = instantiate_function(drop, bindings, name);
             materialize_function(context, specialized);
             add_function(context->program, specialized);

@@ -1,6 +1,7 @@
 #include "module.h"
 #include "helpers.h"
 #include "string_methods.h"
+#include "types.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -721,21 +722,12 @@ static char *resolve_module_path(const char *module_name, const char *filename,
     return resolved;
 }
 
-static FunctionNode *find_function(ASTNode *functions, const char *name) {
-    for (ASTNode *node = functions; node; node = node->next) {
-        if (node->type == NODE_FUNCTION &&
-            strcmp(((FunctionNode *)node)->name, name) == 0) {
-            return (FunctionNode *)node;
-        }
-    }
-    return NULL;
-}
-
 static FunctionNode *find_internal_duplicate(
     ASTNode *functions, FunctionNode **previous) {
     for (ASTNode *node = functions; node; node = node->next) {
         if (node->type != NODE_FUNCTION) continue;
-        FunctionNode *duplicate = find_function(node->next, ((FunctionNode *)node)->name);
+        FunctionNode *duplicate =
+            tap_find_function_from(node->next, ((FunctionNode *)node)->name);
         if (duplicate) {
             *previous = (FunctionNode *)node;
             return duplicate;
@@ -2106,7 +2098,7 @@ static int rewrite_call(
         export = find_export(current_module, call->name);
         if (!export) {
             // 入口文件（current_module == NULL）自己的函数保持裸名，后端直接找得到。
-            if (current_module == NULL && find_function(program->functions, call->name)) {
+            if (current_module == NULL && tap_find_function(program, call->name)) {
                 return 0;
             }
             // 再看单成员 / 通配导入（`import mod.fn` / `import mod.*`）：命中就按裸名用。

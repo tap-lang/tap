@@ -150,6 +150,29 @@ EnumNode *tap_find_enum(ProgramNode *program, const char *name) {
     return NULL;
 }
 
+FunctionNode *tap_find_function_from(ASTNode *functions, const char *name) {
+    if (!name) return NULL;
+    for (ASTNode *node = functions; node; node = node->next) {
+        if (node->type != NODE_FUNCTION) continue;
+        FunctionNode *function = (FunctionNode *)node;
+        if (function->name && strcmp(function->name, name) == 0) return function;
+    }
+    return NULL;
+}
+
+FunctionNode *tap_find_function(ProgramNode *program, const char *name) {
+    if (!program) return NULL;
+    return tap_find_function_from(program->functions, name);
+}
+
+const char *tap_strip_module_prefix(const char *name) {
+    if (!name) return "";
+    if (strncmp(name, "__tap_module_", 13) != 0) return name;
+    // 只切第一个点：`__tap_module_0.E.B` 要留成 `E.B`，不能切成 `B`。
+    const char *dot = strchr(name, '.');
+    return dot ? dot + 1 : name;
+}
+
 StructFieldNode *tap_find_struct_field(StructNode *structure, const char *name,
                                        unsigned *index_out) {
     if (!structure || !name) return NULL;

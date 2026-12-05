@@ -66,22 +66,6 @@ static int is_scalar_type(const VarTypeNode *type) {
            !type->is_array && !type->is_pointer && !type->is_function_pointer;
 }
 
-static FunctionNode *find_function(ProgramNode *program, const char *name) {
-    if (!program || !name) return NULL;
-    for (ASTNode *node = program->functions; node; node = node->next) {
-        if (node->type != NODE_FUNCTION) continue;
-        FunctionNode *function = (FunctionNode *)node;
-        if (function->name && strcmp(function->name, name) == 0) return function;
-    }
-    return NULL;
-}
-
-// 去掉模块前缀，只留最后一段（`__tap_module_0.peek$r_i32` → `peek$r_i32`）。
-static const char *function_base_name(const char *name) {
-    const char *dot = strrchr(name, '.');
-    return dot ? dot + 1 : name;
-}
-
 // 方法实现在单态化里被改名成 `method$Type`（`show$Box$i32`），所以按照「基名
 // 匹配 + 首参能接住接收者」反查，和 borrow.c / codegen.c 的口径一致。
 //
@@ -103,7 +87,7 @@ static FunctionNode *find_method_function(SemaContext *context,
             continue;
         }
 
-        const char *base = function_base_name(function->name);
+        const char *base = tap_strip_module_prefix(function->name);
         const char *dollar = strchr(base, '$');
         size_t length = dollar ? (size_t)(dollar - base) : strlen(base);
         if (strlen(method_name) == length &&
@@ -214,7 +198,7 @@ static VarTypeNode *compute_expression_type(SemaContext *context, ASTNode *expre
             // 有接收者就是方法调用，不能再按名字查自由函数：方法的实现本身就是
             // 同名的顶层函数，名字对上了但签名里多一个接收者参数。
             if (!call->receiver) {
-                FunctionNode *function = find_function(context->program, call->name);
+                FunctionNode *function = tap_find_function(context->program, call->name);
                 if (function) {
                     return function->return_type
                         ? tap_type_clone(function->return_type) : NULL;

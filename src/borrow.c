@@ -420,15 +420,10 @@ static void resolve_lvalue(BorrowContext *context, ASTNode *expression,
 // 函数解析：借用怎么跨函数传递
 // ---------------------------------------------------------------------------
 
-static const char *function_base_name(const char *name) {
-    const char *dot = strrchr(name, '.');
-    return dot ? dot + 1 : name;
-}
-
 // 诊断里用的名字：去掉模块前缀（`__tap_module_0.peek`）和单态化后缀（`peek$r_i32`）。
 // 两者都是编译器造的，用户源码里写的只有 `peek`。
 static const char *diagnostic_name(const char *name, char *buffer, size_t size) {
-    const char *base = function_base_name(name);
+    const char *base = tap_strip_module_prefix(name);
     const char *suffix = strchr(base, '$');
     size_t length = suffix ? (size_t)(suffix - base) : strlen(base);
     if (length >= size) length = size - 1;
@@ -469,7 +464,7 @@ static FunctionNode *find_method_function_for(BorrowContext *context,
         const VarTypeNode *first = function_parameter_type(function, 0);
         if (!first || !tap_receiver_type_matches(first, receiver_type)) continue;
 
-        const char *base = function_base_name(function->name);
+        const char *base = tap_strip_module_prefix(function->name);
         const char *dollar = strchr(base, '$');
         size_t length = dollar ? (size_t)(dollar - base) : strlen(base);
         if (strlen(method_name) == length &&
