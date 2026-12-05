@@ -179,6 +179,14 @@ TAP_RUNTIME_API int32_t __tap_file_remove(const String *path);
 TAP_RUNTIME_API int32_t __tap_printf(const char *format, ...);
 TAP_RUNTIME_API int32_t __tap_eprintf(const char *format, ...);
 
+// Prelude 的 print 专用入口。
+//
+// 和 __tap_printf 的区别在**调用方**，不在实现：print 的模板在编译期就被改写成 `%s` 序列
+// （`{}` 逐个替换、实参转成 String），运行时拿到的已经是 C 格式串。分两个符号是为了让 ABI
+// 上能区分两条路径 —— printf 收原始 C 格式串，print 只收编译器改写过的模板；将来 print
+// 要做行缓冲或更宽的格式支持时，只改这里，不动 printf。
+TAP_RUNTIME_API int32_t __tap_print(const char *template, ...);
+
 // 目录遍历：打开时读入全部条目名并排序（不含 "." 和 ".."）。
 // 名字由 Runtime 持有，__tap_dir_close 之后失效。
 TAP_RUNTIME_API void *__tap_dir_open(const String *path);

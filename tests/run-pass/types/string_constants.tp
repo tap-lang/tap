@@ -7,6 +7,7 @@
 //
 // 顺带钉住「全局常量当方法接收者」：`A.len()` 原先只查局部符号表，找不到就报
 // undefined variable——全局常量不在里面。
+import std.io.printf;
 const EMPTY: String = "";
 const A: String = "alpha";
 const B: String = "beta";
@@ -20,21 +21,21 @@ fn take(value: String): String {
 
 fn main(): i32 {
     // 空串与长度
-    print("empty=[%s] len=%u\n", EMPTY, EMPTY.len());
-    print("len=%u %u %u\n", A.len(), B.len(), GREETING.len());
+    printf("empty=[%s] len=%u\n", EMPTY, EMPTY.len());
+    printf("len=%u %u %u\n", A.len(), B.len(), GREETING.len());
 
     // UTF-8 按字节计数：「中文」是 6 字节
-    print("wide=%s len=%u\n", WIDE, WIDE.len());
+    printf("wide=%s len=%u\n", WIDE, WIDE.len());
 
     // 方法调用：全局常量当接收者
-    print("byte=%u slice=%s\n", A.byte_at(0), A.slice(1, 3));
-    print("empty byte_at 越界不崩: len=%u\n", EMPTY.len());
+    printf("byte=%u slice=%s\n", A.byte_at(0), A.slice(1, 3));
+    printf("empty byte_at 越界不崩: len=%u\n", EMPTY.len());
 
     // 内容相同的两个常量各自独立
-    print("same=%s cmp=%d %d\n", SAME, A == SAME, A == B);
+    printf("same=%s cmp=%d %d\n", SAME, A == SAME, A == B);
 
     // 当值传给函数
-    print("take=%s\n", take(GREETING));
+    printf("take=%s\n", take(GREETING));
 
     return 0;
 }

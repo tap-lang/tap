@@ -8,6 +8,7 @@
 //
 // 路径按字段/下标逐段累积，写和读走同一套（`p.x = v` 现在也是字段访问节点）。
 
+import std.io.printf;
 struct Inner { value: i32 }
 struct Point { left: i32, right: i32, inner: Inner }
 
@@ -17,23 +18,23 @@ fn main(): i32 {
     // 握住 left 的独占借用，仍然可以写/读 right。
     let left: &mut i32 = &mut point.left;
     point.right = 20;
-    print("%d %d\n", left[0], point.right);
+    printf("%d %d\n", left[0], point.right);
 
     // 两个互不相交的字段可以同时独占借用。
     let right: &mut i32 = &mut point.right;
     right[0] = 30;
     left[0] = 10;
-    print("%d %d\n", left[0], right[0]);
+    printf("%d %d\n", left[0], right[0]);
 
     // 第三个兄弟字段照样能借：三条路径互不为前缀。
     let inner: &mut Inner = &mut point.inner;
-    print("%d\n", inner[0].value);
+    printf("%d\n", inner[0].value);
 
     // 常量下标：不同元素互不相干。
     let items: [i32; 3] = [1, 2, 3];
     let first: &mut i32 = &mut items[0];
     items[1] = 7;
-    print("%d %d\n", first[0], items[1]);
+    printf("%d %d\n", first[0], items[1]);
     return 0;
 }
 

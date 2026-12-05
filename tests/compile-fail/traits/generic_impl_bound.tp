@@ -2,6 +2,7 @@
 //
 // `impl Show for Box<T: Show>` 只对「T 自己也实现 Show」的实例成立；`Box<Plain>`
 // 不满足，方法查找阶段就应该拒绝，而不是让方法体里的 self.value.show() 落到运行时。
+import std.io.printf;
 trait Show {
     fn show(self): String;
 }
@@ -22,7 +23,7 @@ struct Plain {
 
 fn main(): i32 {
     let b: Box<Plain> = Box { value: Plain { n: 1 } };
-    print("%s\n", b.show());
+    printf("%s\n", b.show());
     return 0;
 }
 

@@ -8,6 +8,7 @@
 // 反方向由 compile-fail/borrow/borrow_live_across_block.tp 守着：引用在块里用过、
 // 后面还要用，源对象就动不了。
 
+import std.io.printf;
 struct Point { x: i32, y: i32 }
 
 fn take(point: Point): i32 {
@@ -29,7 +30,7 @@ fn nested_use(): i32 {
     let flag: bool = true;
     let r: &mut i32 = &mut value;
     if (flag) {
-        print("inner=%d\n", r[0]);
+        printf("inner=%d\n", r[0]);
     }
     // r 的最后一次使用在 if 里面，这里已经还回去了。
     value = 4;
@@ -37,8 +38,8 @@ fn nested_use(): i32 {
 }
 
 fn main(): i32 {
-    print("%d\n", field_then_whole());
-    print("%d\n", nested_use());
+    printf("%d\n", field_then_whole());
+    printf("%d\n", nested_use());
     return 0;
 }
 

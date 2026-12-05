@@ -1,3 +1,4 @@
+import std.io.printf;
 enum Direction {
     Up,
     Down
@@ -40,7 +41,7 @@ fn main(): i32 {
     let point: Point = identity(Point { x: 4, y: 2 });
     let direction: Direction = identity(Direction.Down);
 
-    print("%d %s %lld %s %d %d %d\n",
+    printf("%d %s %lld %s %d %d %d\n",
           number, text, wide, selected, countdown(3),
           point.x + point.y, direction);
     return 0;

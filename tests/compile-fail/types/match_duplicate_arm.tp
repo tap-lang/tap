@@ -1,3 +1,4 @@
+import std.io.printf;
 enum Shape {
     Circle(f64),
     Rect(f64, f64),
@@ -7,13 +8,13 @@ fn main(): i32 {
     let shape: Shape = Shape.Circle(1.0);
     match (shape) {
         Shape.Circle(radius) => {
-            print("%f\n", radius);
+            printf("%f\n", radius);
         }
         Shape.Circle(radius) => {
-            print("%f\n", radius);
+            printf("%f\n", radius);
         }
         Shape.Rect(width, height) => {
-            print("%f\n", width);
+            printf("%f\n", width);
         }
     }
     return 0;
@@ -22,7 +23,14 @@ fn main(): i32 {
 /** -- test
 - .stderr
 error: variant 'Shape.Circle' is matched more than once
---> tests/compile-fail/types/match_duplicate_arm.tp:9:9
+--> tests/compile-fail/types/match_duplicate_arm.tp:10:9
+    7  fn main(): i32 {
+    8      let shape: Shape = Shape.Circle(1.0);
+    9      match (shape) {
+-> 10          Shape.Circle(radius) => {
+   11              printf("%f\n", radius);
+   12          }
+   13          Shape.Circle(radius) => {
 - .exit
 1
 -- */

@@ -1,5 +1,6 @@
 // bool 作为泛型实参本身完全正常，只是不能和整数绑定到**同一个**类型参数。
 // 两次调用各自推断，生成两个独立实例（`identity$bool` / `identity$i32`）。
+import std.io.printf;
 fn identity<T>(value: T): T {
     return value;
 }
@@ -10,7 +11,7 @@ fn main(): i32 {
     if (flag) {
         print("flag ok\n");
     }
-    print("number: %d\n", number);
+    printf("number: %d\n", number);
     return 0;
 }
 

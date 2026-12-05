@@ -1,3 +1,4 @@
+import std.io.printf;
 fn main(): i32 {
     let i: i32 = 0;
     let sum: i32 = 0;
@@ -8,7 +9,7 @@ fn main(): i32 {
         }
         sum = sum + i;
     }
-    print("%d\n", sum);
+    printf("%d\n", sum);
     return 0;
 }
 

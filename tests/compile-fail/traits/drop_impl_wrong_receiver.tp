@@ -4,13 +4,14 @@
 // 早一步跑，`find_trait` 查不到 `Drop`，整条 impl 会被当成未知 trait 静默跳过，
 // 下面这个 `&self` 的析构函数就会被当合法写法收下 —— 而它改不到句柄，关闭之后
 // 原变量看起来还开着。
+import std.io.printf;
 struct Handle {
     id: i32,
 }
 
 impl Drop for Handle {
     fn drop(&self) {
-        print("close %d\n", self.id);
+        printf("close %d\n", self.id);
     }
 }
 

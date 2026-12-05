@@ -2,6 +2,7 @@
 //
 // `let r = p.peek();` 之后 r 就别名了 p，这时再写 p 必须报错 —— 否则 r 会读到
 // 一个「既不是旧值也不是新值」的中间状态。
+import std.io.printf;
 trait Peek {
     fn peek(&self): &i32;
 }
@@ -18,7 +19,7 @@ fn main(): i32 {
     let p: Point = Point { x: 1 };
     let r: &i32 = p.peek();
     p.x = 2;
-    print("%d\n", *r);
+    printf("%d\n", *r);
     return 0;
 }
 

@@ -9,23 +9,24 @@ import modules.clash_a as a;
 import modules.clash_b as b;
 import modules.payload as payload;
 import std.vec as vec;
+import std.io.printf;
 
 fn main(): i32 {
     // ① 类型标注 + ② 结构体字面量：两个同名结构体各取各的。
     let p: a.Point = a.Point { x: 3 };
     let q: b.Point = b.Point { y: 4 };
-    print("%d %d\n", p.x, q.y);
+    printf("%d %d\n", p.x, q.y);
 
     // ③ 限定名当泛型实参。
     let items: vec.Vec<b.Point> = vec.new();
     items.push(q);
-    print("len=%d y=%d\n", items.len(), items.get(0).y);
+    printf("len=%d y=%d\n", items.len(), items.get(0).y);
 
     // ④ 限定名的枚举构造 + match 模式（模式里的枚举名带前缀）。
     let choice: payload.Choice = payload.Choice.Some(5);
     match (choice) {
-        payload.Choice.Some(value) => { print("some %d\n", value); }
-        payload.Choice.None(value) => { print("none %d\n", value); }
+        payload.Choice.Some(value) => { printf("some %d\n", value); }
+        payload.Choice.None(value) => { printf("none %d\n", value); }
     }
     return 0;
 }

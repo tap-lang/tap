@@ -7,6 +7,7 @@
 import std.vec as vec;
 import std.vec.Vec;
 import std.memory as memory;
+import std.io.printf;
 
 struct Symbol {
     name: String,
@@ -36,9 +37,9 @@ fn main(): i32 {
     b.value = 22;
     table.push(b);
 
-    print("alpha: %d\n", lookup(&table, "alpha"));
-    print("beta: %d\n", lookup(&table, "beta"));
-    print("missing: %d\n", lookup(&table, "gamma"));
+    printf("alpha: %d\n", lookup(&table, "alpha"));
+    printf("beta: %d\n", lookup(&table, "beta"));
+    printf("missing: %d\n", lookup(&table, "gamma"));
     return 0;
 }
 

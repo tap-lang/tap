@@ -1,5 +1,6 @@
+import std.io.printf;
 fn main(): i32 {
-    print("%llu\n", sizeof(Missing));
+    printf("%llu\n", sizeof(Missing));
     return 0;
 }
 

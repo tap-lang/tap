@@ -1,5 +1,6 @@
 // match 的表达式形式：分支写成 `模式 => 值`，整个 match 求出一个值。
 // 和结构体字面量一样需要目标类型，所以变量声明必须写类型标注。
+import std.io.printf;
 enum Shape {
     Dot(Point),
     Empty,
@@ -45,27 +46,27 @@ fn main(): i32 {
         Result.Ok(number) => number,
         Result.Err(message) => -1,
     };
-    print("value=%d fallback=%d\n", value, fallback);
+    printf("value=%d fallback=%d\n", value, fallback);
 
     // 分支值也能是 String。
     let message: String = match (bad) {
         Result.Ok(number) => "fine",
         Result.Err(reason) => reason,
     };
-    print("message=%s\n", message);
+    printf("message=%s\n", message);
 
     let dot: Shape = Shape.Dot(Point { x: 3, y: 4 });
     let copy: Point = match (dot) {
         Shape.Dot(point) => point,
         Shape.Empty => Point { x: -1, y: -1 },
     };
-    print("copy=%d,%d\n", copy.x, copy.y);
+    printf("copy=%d,%d\n", copy.x, copy.y);
 
     // 字段链上不能直接调方法，先绑定变量。
     let from_empty: Point = origin(Shape.Empty);
-    print("origin=%d,%d\n", from_empty.x, from_empty.y);
-    print("sum=%d\n", sum_or_zero(dot));
-    print("sum_empty=%d\n", sum_or_zero(Shape.Empty));
+    printf("origin=%d,%d\n", from_empty.x, from_empty.y);
+    printf("sum=%d\n", sum_or_zero(dot));
+    printf("sum_empty=%d\n", sum_or_zero(Shape.Empty));
 
     // 嵌套：外层分支的值又是一个 match。
     let nested: i32 = match (dot) {
@@ -75,7 +76,7 @@ fn main(): i32 {
         },
         _ => -1,
     };
-    print("nested=%d\n", nested);
+    printf("nested=%d\n", nested);
     return 0;
 }
 

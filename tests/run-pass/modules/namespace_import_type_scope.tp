@@ -5,6 +5,7 @@
 // 兜底，入口文件（走到重写链时 module 为 NULL，第②级查不到自己的声明）会被它劫持成
 // 模块里的同名类型，症状是「struct 'Point' has no field 'mine'」——很难联想到是导入引起。
 import modules.clash_a as a;
+import std.io.printf;
 
 struct Point {
     mine: i32,
@@ -13,7 +14,7 @@ struct Point {
 fn main(): i32 {
     let local: Point = Point { mine: 7 };
     let imported: a.Point = a.make();
-    print("%d %d\n", local.mine, imported.x);
+    printf("%d %d\n", local.mine, imported.x);
     return 0;
 }
 

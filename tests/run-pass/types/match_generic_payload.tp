@@ -8,6 +8,7 @@
 // 两条分支体都要覆盖：单载荷（`Item(inner)`）和多载荷（`Pair(items, n)`）。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 enum Holder {
     Item(Vec<i32>),
@@ -17,8 +18,8 @@ enum Holder {
 
 fn describe(h: Holder) {
     match (h) {
-        Holder.Item(inner) => { print("item len=%u\n", inner.len()); }
-        Holder.Pair(items, n) => { print("pair %u %d\n", items.len(), n); }
+        Holder.Item(inner) => { printf("item len=%u\n", inner.len()); }
+        Holder.Pair(items, n) => { printf("pair %u %d\n", items.len(), n); }
         Holder.Empty => { print("empty\n"); }
     }
 }

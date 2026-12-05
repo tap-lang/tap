@@ -4,6 +4,7 @@
 // `self.x` 走的就是引用变量的字段访问 —— 和手写 `fn f(v: &Point)` 完全一样，
 // Codegen 那边一行特例都没有。
 
+import std.io.printf;
 trait Shape {
     fn area(&self): i32;
     fn grow(&mut self, delta: i32);
@@ -32,11 +33,11 @@ impl Shape for Rect {
 
 fn main(): i32 {
     let r: Rect = Rect { width: 3, height: 4 };
-    print("area=%d\n", r.area());
+    printf("area=%d\n", r.area());
     r.grow(1);
-    print("area=%d\n", r.area());
+    printf("area=%d\n", r.area());
     let w: &i32 = r.width();
-    print("width=%d\n", *w);
+    printf("width=%d\n", *w);
     return 0;
 }
 

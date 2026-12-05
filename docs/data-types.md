@@ -149,10 +149,10 @@ let nested = Box { value: Box { value: 9 } };   // Box<Box<i32>>
   `let count: i32 = 1.5;` 会报类型不匹配。
 - 四则运算 `+`、`-`、`*`、`/` 和取模 `%` 都按浮点语义执行；两侧类型不同时提升到 `f64`。
 - 比较运算符按浮点语义求值。NaN 参与比较时六种运算符的结果都是 `false`。
-- 输出浮点值使用 `%f`，例如 `print("%f\n", value)`。`print` / `printf` 这类变参调用
-  都会按 C 的默认实参提升规则处理实参：`f32` 提升为 `double`，位宽小于 32 的整数提升为
-  `i32`（`bool` 的 `i1` 零扩展成 `0` / `1`）。分工见
-  [标准库文档](std.md#printf-与-print-的分工)。
+- 输出浮点值用 `{}`（最短表示，`2.5`）或 `%f`（固定 6 位小数，`2.500000`），例如
+  `print("{}\n", value)`。`print` / `printf` 这类变参调用都会按 C 的默认实参提升规则
+  处理实参：`f32` 提升为 `double`，位宽小于 32 的整数提升为 `i32`（`bool` 的 `i1`
+  零扩展成 `0` / `1`）。分工见[标准库文档](std.md#print-与-printf)。
 - 当前没有浮点类型后缀，类型由声明位置或表达式上下文确定。
 
 浮点行为由以下运行测试覆盖：
@@ -188,7 +188,7 @@ let c: char = 'a';
 let zh: char = '中';
 let emoji: char = '😀';
 print(c);                 // a
-print("%s", zh as String); // 中
+print("{}", zh as String); // 中
 ```
 
 `char` 在赋值和传参时不与整数类型隐式转换；需要数值转换时使用 `as`。
@@ -223,7 +223,7 @@ fn type_size<T>(): uint {
 }
 
 fn main(): i32 {
-    print("%llu %llu\n", sizeof(i32), sizeof([u16; 3]));
+    print("{} {}\n", sizeof(i32), sizeof([u16; 3]));
     let values: *i32 = memory.malloc(sizeof(i32) * 8);
     return memory.free(values);
 }
@@ -352,10 +352,10 @@ let empty: Shape = Shape.Empty;
 ```text
 match (shape) {
     Shape.Circle(radius) => {
-        print("circle %f\n", radius);
+        print("circle {}\n", radius);
     }
     Shape.Rect(width, height) => {
-        print("rect %f\n", width * height);
+        print("rect {}\n", width * height);
     }
     Shape.Empty => {
         print("empty\n");
@@ -367,7 +367,7 @@ match (shape) {
 
 ```text
 match (message) {
-    Message.Move(x, y) => print("move %d,%d\n", x, y);
+    Message.Move(x, y) => print("move {},{}\n", x, y);
     _ => print("other\n");
 }
 ```
@@ -506,11 +506,11 @@ fn unwrap_or(value: Option<i32>, fallback: i32): i32 {
 let values: [i32; 4] = [10, 20, 30, 40];
 let zeros: [i32; 4] = [0; 4];
 values[1] = 99;
-print("%d\n", values[1]);
+print("{}\n", values[1]);
 
 let matrix: [[i32; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
 matrix[1][0] = 40;
-print("%d\n", matrix[1][0]);
+print("{}\n", matrix[1][0]);
 ```
 
 - 数组字面量能推断时不必写标注：`let values = [10, 20, 30, 40];` 推成 `[i32; 4]`，元素类型
@@ -548,7 +548,7 @@ fn main(): i32 {
     let values: *String = memory.malloc(64);
     values[0] = "hello";
     values[1] = "tap";
-    print("%s %s\n", values[0], values[1]);
+    print("{} {}\n", values[0], values[1]);
 
     values = memory.realloc(values, 128);
     return memory.free(values);
@@ -569,7 +569,7 @@ fn main(): i32 {
 let count: i32 = 0;
 let p: *i32 = &count;
 *p = 5;                 // 等价于 C 的 *p = 5
-print("%d\n", *p);      // 5
+print("{}\n", *p);      // 5
 ```
 
 `p[0]` 是等价的写法（就是 `*(p + 0)`），两种都能用。`*p = v` 在解析期脱糖成 `p[0] = v`，
@@ -597,7 +597,7 @@ fn length_of(text: &String): uint {
 fn main(): i32 {
     let count: i32 = 41;
     increment(&mut count);        // 独占借用，借用期内 count 不能被别处读写
-    print("%d\n", length_of(&count));
+    print("{}\n", length_of(&count));
     return 0;
 }
 ```
@@ -619,7 +619,7 @@ fn main(): i32 {
 let x: i32 = 41;
 let a: &i32 = &x;
 let b: &&i32 = &a;
-print("%d\n", b[0][0]);        // 41
+print("{}\n", b[0][0]);        // 41
 
 let m: &mut i32 = &mut x;
 let w: &mut &mut i32 = &mut m;
@@ -638,7 +638,7 @@ w[0][0] = 7;                   // 两层都是独占，可以写
 let value: i32 = 1;
 let r: &mut i32 = &mut value;
 *r = 7;                 // 合法
-print("%d\n", r[0]);    // 合法：等价于 *r
+print("{}\n", r[0]);    // 合法：等价于 *r
 r[1] = 5;               // error: a reference to a single value can only be indexed with [0]
 
 let arr: [i32; 3] = [1, 2, 3];
@@ -661,7 +661,7 @@ ar[1] = 9;              // 合法：写的是 arr[1]，越界会 panic
 ```tap
 // 无返回值：落到末尾就是 ret void
 fn report(label: c_string) {
-    print("%s\n", label);
+    print("{}\n", label);
 }
 
 // 无返回值函数可以写裸 return; 提前退出，但不能带值
@@ -766,8 +766,8 @@ pub trait Display {
 }
 ```
 
-实现它之后，`print(value)` 会调用 `to_string()` 再按 `%s` 输出；`std.vec` 也为
-`Vec<T: Display>` 提供了实现。规则和边界见[标准库](std.md#display-与自定义类型)。
+实现它之后，`print(value)` 和 `print("v={}", value)` 都会调用 `to_string()`；`std.vec`
+也为 `Vec<T: Display>` 提供了实现。规则和边界见[标准库](std.md#display-与自定义类型)。
 
 ```tap
 struct Point { x: i32, y: i32 }
@@ -905,7 +905,7 @@ struct Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        print("close %d\n", self.id);
+        print("close {}\n", self.id);
     }
 }
 ```
@@ -945,7 +945,7 @@ fn main(): i32 {
     let values: Vec<String> = vec.new();
     values.push("hello");
     values.push("tap");
-    print("%s\n", values.get(1));
+    print("{}\n", values.get(1));
     values.free();
     return 0;
 }

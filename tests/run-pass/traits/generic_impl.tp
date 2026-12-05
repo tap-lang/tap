@@ -11,6 +11,7 @@
 //   * 方法自己还能再带类型参数，顺序是「impl 的在前、方法自己的在后」
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 trait Show {
     fn show(&self): String;
@@ -50,12 +51,12 @@ impl Describe for Vec<T> {
 fn main(): i32 {
     let a: Box<i32> = Box { value: 7 };
     let b: Box<String> = Box { value: "s" + "t" };
-    print("%s %s\n", a.show(), b.show());
-    print("%d %s\n", a.unwrap(), a.pair(1.5));
+    printf("%s %s\n", a.show(), b.show());
+    printf("%d %s\n", a.unwrap(), a.pair(1.5));
 
     let numbers: Vec<i32> = vec.new();
     let names: Vec<String> = vec.new();
-    print("%s %s\n", numbers.describe(), names.describe());
+    printf("%s %s\n", numbers.describe(), names.describe());
     return 0;
 }
 

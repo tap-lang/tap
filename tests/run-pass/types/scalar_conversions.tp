@@ -8,6 +8,7 @@
 //   - 浮点之间互相兼容
 //   - 整数可以变浮点，反方向不行
 //   - bool 只和 bool 兼容
+import std.io.printf;
 fn takes_f64(v: f64): f64 {
     return v;
 }
@@ -30,7 +31,7 @@ fn main(): i32 {
     let argument: f64 = takes_f64(3);
     let returned: f64 = gives_f64();
 
-    print("%lld %u %f %f %f %d %s %d %f %f\n",
+    printf("%lld %u %f %f %f %d %s %d %f %f\n",
           widened, narrowed, from_int, f32_literal, f32_to_f64,
           same_bool, same_string, unsigned_to_signed, argument, returned);
     return 0;

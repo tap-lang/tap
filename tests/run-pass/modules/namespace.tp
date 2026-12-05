@@ -1,5 +1,6 @@
 import modules.conflict;
 import modules.min;
+import std.io.printf;
 
 fn conflict(): i32 {
     return 2;
@@ -11,7 +12,7 @@ fn min(a: i32, b: i32): i32 {
 }
 
 fn main(): i32 {
-    print("%d %d %d %d\n", conflict.conflict(), conflict(), min.min(), min(1, 2));
+    printf("%d %d %d %d\n", conflict.conflict(), conflict(), min.min(), min(1, 2));
     return 0;
 }
 

@@ -1,4 +1,5 @@
 import std.memory as memory;
+import std.io.printf;
 
 fn main(): i32 {
     let values: *String = memory.malloc<String>(16);
@@ -6,12 +7,12 @@ fn main(): i32 {
 
     values = memory.realloc(values, 32);
     values[1] = "second";
-    print("%s %s\n", values[0], values[1]);
+    printf("%s %s\n", values[0], values[1]);
 
     let numbers: *i32 = memory.malloc(8);
     numbers[0] = 20;
     numbers[1] = 22;
-    print("%d\n", numbers[0] + numbers[1]);
+    printf("%d\n", numbers[0] + numbers[1]);
 
     memory.free(values);
     return memory.free(numbers);

@@ -1,0 +1,16 @@
+// print 里混用 C 风格占位符时报错，提示改用 printf。
+fn main(): i32 {
+    let value: i32 = 7;
+
+    print("value={} and %d\n", value, value);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: print uses `{}` placeholders; C-style '%d' belongs to printf
+--> tests/compile-fail/functions/print_braces_mixed.tp:5:5
+-> 5      print("value={} and %d\n", value, value);
+- .exit
+1
+-- */

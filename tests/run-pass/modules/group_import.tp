@@ -2,9 +2,10 @@
 // 组内可以照常写 as。展开后等价于四条独立的 import。
 import modules.math.{self, double};
 import modules.math.{self as m, double as twice};
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d %d %d %d\n", double(21), twice(21), m.double(3), math.double(10));
+    printf("%d %d %d %d\n", double(21), twice(21), m.double(3), math.double(10));
     return 0;
 }
 

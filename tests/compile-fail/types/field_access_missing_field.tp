@@ -6,19 +6,27 @@
 //
 // 位置盖在**字段名**上（parser 的后缀链用 member_loc 盖章，names.c 的链按段偏移
 // 算列），所以 `o.inner.w` 指到 `w`，而不是整条链的起点 `o`。
+import std.io.printf;
 struct Inner { value: i32 }
 struct Outer { inner: Inner }
 
 fn main(): i32 {
     let outer: Outer = Outer { inner: Inner { value: 1 } };
-    print("%d\n", outer.inner.nope);
+    printf("%d\n", outer.inner.nope);
     return 0;
 }
 
 /** -- test
 - .stderr
 error: struct 'Inner' has no field 'nope'
---> tests/compile-fail/types/field_access_missing_field.tp:14:31
+--> tests/compile-fail/types/field_access_missing_field.tp:15:32
+   12  
+   13  fn main(): i32 {
+   14      let outer: Outer = Outer { inner: Inner { value: 1 } };
+-> 15      printf("%d\n", outer.inner.nope);
+   16      return 0;
+   17  }
+   18  
 - .exit
 1
 -- */

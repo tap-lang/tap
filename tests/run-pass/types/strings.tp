@@ -1,3 +1,4 @@
+import std.io.printf;
 fn echo(value: String): String {
     return value;
 }
@@ -5,10 +6,10 @@ fn echo(value: String): String {
 fn main(): i32 {
     let greeting: String = "Hello";
     let name = echo("tap");
-    print("%s, %s!\n", greeting, name);
+    printf("%s, %s!\n", greeting, name);
 
     greeting = "line 1\nline 2";
-    print("%s\n", greeting);
+    printf("%s\n", greeting);
     print("tab:\tquote:\" slash:\\\n");
     return 0;
 }

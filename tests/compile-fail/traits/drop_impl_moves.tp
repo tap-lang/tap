@@ -3,20 +3,21 @@
 // 这条不是可有可无的附加语义 —— 少了它，`let b = a;` 会复制出一份，两个变量退出
 // 作用域时各调一次 drop，同一份资源释放两次。所以 Drop impl 必须同时满足
 // 「非 Copy」和「需要析构」两个判定（types.c 的两个 is_owned 分支）。
+import std.io.printf;
 struct Conn {
     id: i32,
 }
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        print("close %d\n", self.id);
+        printf("close %d\n", self.id);
     }
 }
 
 fn main(): i32 {
     let a: Conn = Conn { id: 1 };
     let b: Conn = a;
-    print("%d\n", a.id);
+    printf("%d\n", a.id);
     return 0;
 }
 

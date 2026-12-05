@@ -8,6 +8,7 @@
 // 这里三段各自覆盖一条路：Ok 搬 owned 载荷、Err 传回 String 载荷、String 计数回基线。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 extern fn __tap_string_live_count(): u64;
 
@@ -32,7 +33,7 @@ fn move_vec(): Result<i32, String> {
     let r: Result<Vec<i32>, String> = make_vec();
     let v: Vec<i32> = r?;
     v.push(7);
-    print("len=%d\n", v.len() as i32);
+    printf("len=%d\n", v.len() as i32);
     return Result<i32, String>.Ok(1);
 }
 
@@ -40,14 +41,14 @@ fn move_vec(): Result<i32, String> {
 fn move_holder(): Result<i32, String> {
     let r: Result<Holder, String> = make_holder();
     let h: Holder = r?;
-    print("%s\n", h.name);
+    printf("%s\n", h.name);
     return Result<i32, String>.Ok(2);
 }
 
 fn fail_holder(): Result<i32, String> {
     let r: Result<Holder, String> = make_err();
     let h: Holder = r?;
-    print("%s\n", h.name);
+    printf("%s\n", h.name);
     return Result<i32, String>.Ok(3);
 }
 
@@ -56,23 +57,23 @@ fn main(): i32 {
 
     let first: Result<i32, String> = move_vec();
     match (first) {
-        Result.Ok(value) => { print("ok=%d\n", value); }
-        Result.Err(reason) => { print("err=%s\n", reason); }
+        Result.Ok(value) => { printf("ok=%d\n", value); }
+        Result.Err(reason) => { printf("err=%s\n", reason); }
     }
 
     let second: Result<i32, String> = move_holder();
     match (second) {
-        Result.Ok(value) => { print("ok=%d\n", value); }
-        Result.Err(reason) => { print("err=%s\n", reason); }
+        Result.Ok(value) => { printf("ok=%d\n", value); }
+        Result.Err(reason) => { printf("err=%s\n", reason); }
     }
 
     let third: Result<i32, String> = fail_holder();
     match (third) {
-        Result.Ok(value) => { print("ok=%d\n", value); }
-        Result.Err(reason) => { print("err=%s\n", reason); }
+        Result.Ok(value) => { printf("ok=%d\n", value); }
+        Result.Err(reason) => { printf("err=%s\n", reason); }
     }
 
-    print("strings=%lld\n", (__tap_string_live_count() - baseline) as i64);
+    printf("strings=%lld\n", (__tap_string_live_count() - baseline) as i64);
     return 0;
 }
 

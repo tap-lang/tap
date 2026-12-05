@@ -1,8 +1,9 @@
 // 单成员导入 + 别名 `import mod.member as name`：源成员 double 以 twice 的名字绑定。
 import modules.math.double as twice;
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d\n", twice(21));
+    printf("%d\n", twice(21));
     return 0;
 }
 

@@ -3,13 +3,14 @@
 //
 // 回归点：`1 << 32` 以前在常量折叠下折出 644870 这种垃圾值、运行时走硬件又得到 1，
 // 同一表达式两种结果。现在统一报错。
+import std.io.printf;
 fn shift(a: i32, b: i32): i32 {
     return a << b;
 }
 
 fn main(): i32 {
     let amount: i32 = 32;
-    print("%d\n", shift(1, amount));
+    printf("%d\n", shift(1, amount));
     return 0;
 }
 

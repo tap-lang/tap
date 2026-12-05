@@ -1,6 +1,7 @@
 // 用值拼出聚合也是搬走：Vec 已经装进 Pair 里了，原变量不能再碰。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 struct Pair {
     left: Vec<i32>,
@@ -11,7 +12,7 @@ fn main(): i32 {
     let left: Vec<i32> = vec.new<i32>();
     let right: Vec<i32> = vec.new<i32>();
     let pair: Pair = Pair { left: left, right: right };
-    print("%llu\n", left.len());
+    printf("%llu\n", left.len());
     vec.free(pair.left);
     vec.free(pair.right);
     return 0;

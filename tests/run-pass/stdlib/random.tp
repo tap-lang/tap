@@ -1,10 +1,11 @@
 import std.random;
+import std.io.printf;
 
 fn main(): i32 {
     // random.random(1) can only be 0; a wider range is always within [0, 1000).
     let first: i32 = random.random(1);
     let second: i32 = random.random(1000);
-    print("%d %d\n", first, second >= 0 && second < 1000);
+    printf("%d %d\n", first, second >= 0 && second < 1000);
     return 0;
 }
 

@@ -2,6 +2,7 @@
 //
 // 条件刻意用变量而不是 true/false 常量：常量条件会让 LLVM 把整条链折叠掉，
 // 那样验证到的只是常量传播，而不是 tap 自己的分支生成。
+import std.io.printf;
 fn classify(value: i32): i32 {
     if (value < 0) {
         return -1;
@@ -27,9 +28,9 @@ fn describe(value: i32): i32 {
 }
 
 fn main(): i32 {
-    print("classify: %d %d %d %d\n",
+    printf("classify: %d %d %d %d\n",
         classify(-5), classify(0), classify(5), classify(50));
-    print("describe: %d %d %d %d\n",
+    printf("describe: %d %d %d %d\n",
         describe(1), describe(2), describe(3), describe(9));
 
     // 两种写法可以在同一条链上混用：三个条件依次为假、假、真。
@@ -44,7 +45,7 @@ fn main(): i32 {
     } else {
         mixed = 4;
     }
-    print("mixed: %d\n", mixed);
+    printf("mixed: %d\n", mixed);
 
     // 没有最终 else 时，链尾不执行任何分支。
     let no_else: i32 = 9;
@@ -53,7 +54,7 @@ fn main(): i32 {
     } else if (probe > 6) {
         no_else = 1;
     }
-    print("no else: %d\n", no_else);
+    printf("no else: %d\n", no_else);
     return 0;
 }
 

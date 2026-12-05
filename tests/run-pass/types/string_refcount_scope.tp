@@ -5,6 +5,7 @@
 // 每个存储位置销毁时 release，归零即 free。
 //
 // 这个用例用 Runtime 的存活计数断言「回到基线」：泄漏会立刻显形，不必去量 RSS。
+import std.io.printf;
 extern fn __tap_string_live_count(): u64;
 
 // 循环体每轮结束、以及函数返回时都要把临时值释放干净。
@@ -36,18 +37,18 @@ fn main(): i32 {
     let baseline: u64 = __tap_string_live_count();
 
     let total: i64 = churn(5000);
-    print("%lld\n", total);
+    printf("%lld\n", total);
 
     // 循环体与函数作用域都结束了，存活数必须回到基线。
-    print("%lld\n", (__tap_string_live_count() - baseline) as i64);
+    printf("%lld\n", (__tap_string_live_count() - baseline) as i64);
 
     // 同一个值反复覆盖：旧值必须被释放，不能每轮泄漏一份。
     let slot: String = "";
     for (let i: i32 = 0; i < 2000; i++) {
         slot = "value-" + "x".repeat(4);
     }
-    print("%s\n", slot);
-    print("%lld\n", (__tap_string_live_count() - baseline) as i64);
+    printf("%s\n", slot);
+    printf("%lld\n", (__tap_string_live_count() - baseline) as i64);
 
     return 0;
 }

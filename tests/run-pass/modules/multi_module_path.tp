@@ -1,9 +1,10 @@
 // TAP_MODULE_PATH 支持多目录：第二个根来自 fixtures-extra。
 import extra.lib;
 import modules.math;
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d %d\n", lib.marker(), math.double(3));
+    printf("%d %d\n", lib.marker(), math.double(3));
     return 0;
 }
 

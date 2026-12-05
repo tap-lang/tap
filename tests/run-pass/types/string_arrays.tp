@@ -1,12 +1,13 @@
+import std.io.printf;
 fn main(): i32 {
     let names: [String; 3] = ["Alice", "Bob", "Carol"];
-    print("%s %s %s\n", names[0], names[1], names[2]);
+    printf("%s %s %s\n", names[0], names[1], names[2]);
 
     names[1] = "David";
-    print("%s\n", names[1]);
+    printf("%s\n", names[1]);
 
     let blanks: [String; 3] = ["empty"; 3];
-    print("%s %s %s\n", blanks[0], blanks[1], blanks[2]);
+    printf("%s %s %s\n", blanks[0], blanks[1], blanks[2]);
     return 0;
 }
 

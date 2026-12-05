@@ -1,4 +1,5 @@
 // 泛型函数的类型参数带了 `T: Show` 约束，但 Point 没有实现 Show —— 实例化时报错。
+import std.io.printf;
 trait Show {
     fn show(self): String;
 }
@@ -11,7 +12,7 @@ fn describe<T: Show>(value: T): String {
 
 fn main(): i32 {
     let p: Point = Point { x: 1 };
-    print("%s\n", describe<Point>(p));
+    printf("%s\n", describe<Point>(p));
     return 0;
 }
 

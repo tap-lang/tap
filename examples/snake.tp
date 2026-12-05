@@ -2,6 +2,7 @@ import std.io.clear_screen;
 import std.io.read_key;
 import std.random.random;
 import std.thread.sleep_ms;
+import std.io.printf;
 
 fn main(): i32 {
     // The board keeps a one-cell border, so playable coordinates start at one.
@@ -47,7 +48,7 @@ fn main(): i32 {
     for (; game_over == 0;) {
         // Two terminal columns per cell compensate for characters being roughly twice as tall.
         clear_screen();
-        print("tap Snake | WASD/arrows: move | q: quit | score: %d\n", score);
+        printf("tap Snake | WASD/arrows: move | q: quit | score: %d\n", score);
         for (let border_x: i32 = 0; border_x < width; border_x++) {
             // A cactus emoji fills one two-column wall cell.
             print("🌵");
@@ -241,6 +242,6 @@ fn main(): i32 {
     }
 
     // The final message remains visible after normal collision or q termination.
-    print("Game over. Final score: %d\n", score);
+    printf("Game over. Final score: %d\n", score);
     return 0;
 }

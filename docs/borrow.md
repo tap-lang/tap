@@ -23,10 +23,10 @@ fn length_of(text: &String): uint {
 fn main(): i32 {
     let count: i32 = 41;
     increment(&mut count);
-    print("%d\n", count);      // 42
+    print("{}\n", count);      // 42
 
     let name: String = "tap";
-    print("%llu\n", length_of(&name));
+    print("{}\n", length_of(&name));
     return 0;
 }
 ```
@@ -163,7 +163,7 @@ if (first == 1) {
 ```text
 let exclusive: &mut i32 = &mut value;
 let other: &mut i32 = &mut value;   // error: already mutably borrowed
-print("%d\n", value);               // error: mutably borrowed and cannot be used
+print("{}\n", value);               // error: mutably borrowed and cannot be used
 ```
 
 共享借用之间可以并存，但和独占借用互斥：
@@ -365,7 +365,7 @@ fn bad_array(values: &i32): &i32 {
 let a: Vec<i32> = vec.new();
 a.push(1);
 let b: Vec<i32> = a;     // a 的值搬进 b
-print("%llu\n", a.len());   // error: use of moved value 'a'
+print("{}\n", a.len());   // error: use of moved value 'a'
 ```
 
 以前 `let b = a;` 只是把 `{data, len, cap}` 逐字节复制一份，两个变量指向同一块
@@ -475,7 +475,7 @@ let b: Buffer = a;          // error: cannot move out of 'a' because it is borro
 ```text
 let items: Vec<Json> = value.items;      // 只搬走 items
 let keys: Vec<String> = value.keys;      // 合法：兄弟字段还在
-print("%d\n", value.kind);              // 合法：标量字段没被动过
+print("{}\n", value.kind);              // 合法：标量字段没被动过
 let copy: Json = value;                  // error: use of partially moved value 'value'
 ```
 
@@ -497,7 +497,7 @@ struct Conn { id: i32 }
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        print("close %d\n", self.id);
+        print("close {}\n", self.id);
     }
 }
 ```
@@ -583,20 +583,20 @@ pub fn __tap_drop_ptr<T>(data: *T, index: uint) { }          // 单个槽位
 ```text
 let exclusive: &mut i32 = &mut value;
 exclusive[0] = 1;
-print("%d\n", value);      // 合法：exclusive 之后不再使用
+print("{}\n", value);      // 合法：exclusive 之后不再使用
 ```
 
 反过来，只要后面还会用到引用，源对象就不能碰：
 
 ```text
 let exclusive: &mut i32 = &mut value;
-print("%d\n", value);      // error: mutably borrowed and cannot be used here
+print("{}\n", value);      // error: mutably borrowed and cannot be used here
 exclusive[0] = 1;          // 这句还要用 exclusive
 ```
 
 判定方式是「引用变量最后一次出现在哪条语句」：编译期先扫一遍函数体，给每条语句
 编号、记下每个名字的最后一个使用点，再把借用的失效点设成那个编号。同一句里的使用
-也算在内 —— `print("%d %d\n", value, exclusive[0])` 仍然冲突。
+也算在内 —— `print("{} {}\n", value, exclusive[0])` 仍然冲突。
 
 ### 什么时候不放宽
 
@@ -613,7 +613,7 @@ exclusive[0] = 1;          // 这句还要用 exclusive
 
 ```text
 let held: &Vec<i32> = &values;
-print("%llu\n", held.len());
+print("{}\n", held.len());
 values.push(2);            // 合法：held 最后一次使用就是上一句
 ```
 
@@ -629,7 +629,7 @@ p = 2;                     // error: 'p' is borrowed and cannot be assigned here
 ```text
 let r: &mut i32 = &mut value;
 let s: &mut i32 = r;
-print("%d\n", value);      // error：s 后面还要写 value
+print("{}\n", value);      // error：s 后面还要写 value
 s[0] = 9;
 ```
 
@@ -663,7 +663,7 @@ if (flag) {
 
 ```text
 increment(&mut count);     // 借用到此为止
-print("%d\n", count);      // 合法
+print("{}\n", count);      // 合法
 ```
 
 ## 什么时候用哪个

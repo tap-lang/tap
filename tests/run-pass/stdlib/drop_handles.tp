@@ -10,6 +10,7 @@ import std.fs as fs;
 import std.fs.Dir;
 import std.net as net;
 import std.net.Socket;
+import std.io.printf;
 
 fn main(): i32 {
     let dir_base: uint = fs.live_dir_count();
@@ -20,7 +21,7 @@ fn main(): i32 {
             return 1;
         }
     }
-    print("dirs=%lld\n", fs.live_dir_count() as i64 - dir_base as i64);
+    printf("dirs=%lld\n", fs.live_dir_count() as i64 - dir_base as i64);
 
     let socket_base: uint = net.live_socket_count();
     for (let i: i32 = 0; i < 20; i++) {
@@ -30,12 +31,12 @@ fn main(): i32 {
             return 1;
         }
     }
-    print("sockets=%lld\n", net.live_socket_count() as i64 - socket_base as i64);
+    printf("sockets=%lld\n", net.live_socket_count() as i64 - socket_base as i64);
 
     // 显式关闭之后再进作用域，不应该被析构第二次（close 之后句柄是空的）。
     let server: Socket = unwrap(net.listen_on("127.0.0.1", 0, 8));
     net.close_socket(&mut server);
-    print("after_manual_close=%d\n", net.is_open(&server));
+    printf("after_manual_close=%d\n", net.is_open(&server));
 
     // 句柄作为 match 载荷：留在分支里用完就关，不搬出去也不该漏。
     let matched_base: uint = net.live_socket_count();
@@ -45,7 +46,7 @@ fn main(): i32 {
             Result.Err(reason) => 0 as u16,
         };
     }
-    print("matched_sockets=%lld\n",
+    printf("matched_sockets=%lld\n",
           net.live_socket_count() as i64 - matched_base as i64);
     return 0;
 }

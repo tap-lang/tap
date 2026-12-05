@@ -3,6 +3,7 @@
 import std.fs as fs;
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 fn main(): i32 {
     let directory: String = "std_fs_中文.tmp";
@@ -12,32 +13,32 @@ fn main(): i32 {
     fs.remove_entry(path);
     fs.remove_entry(directory);
 
-    print("make_dir=%d\n", fs.make_dir(directory));
-    print("is_dir=%d\n", fs.is_dir(directory));
+    printf("make_dir=%d\n", fs.make_dir(directory));
+    printf("is_dir=%d\n", fs.is_dir(directory));
 
-    print("write=%lld\n", fs.write_text(path, "中文内容"));
+    printf("write=%lld\n", fs.write_text(path, "中文内容"));
     let loaded: Result<String, String> = fs.read_text(path);
     let text: String = match (loaded) {
         Result.Ok(value) => value,
         Result.Err(reason) => "读取失败",
     };
-    print("read=%s\n", text);
+    printf("read=%s\n", text);
 
     let listing: Result<Vec<String>, String> = fs.read_dir(directory);
     let entries: Vec<String> = match (listing) {
         Result.Ok(value) => value,
         Result.Err(reason) => vec.new<String>(),
     };
-    print("entries=%u\n", entries.len());
+    printf("entries=%u\n", entries.len());
     if (entries.len() > 0) {
-        print("entry=%s\n", entries.get(0));
+        printf("entry=%s\n", entries.get(0));
     }
     vec.free(entries);
 
-    print("writable=%d\n", fs.make_writable(path));
-    print("remove=%d\n", fs.remove_entry(path));
-    print("remove_dir=%d\n", fs.remove_entry(directory));
-    print("still_dir=%d\n", fs.is_dir(directory));
+    printf("writable=%d\n", fs.make_writable(path));
+    printf("remove=%d\n", fs.remove_entry(path));
+    printf("remove_dir=%d\n", fs.remove_entry(directory));
+    printf("still_dir=%d\n", fs.is_dir(directory));
     return 0;
 }
 

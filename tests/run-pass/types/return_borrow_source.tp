@@ -4,6 +4,7 @@
 //   1. 实参是字段 —— 借的只是那一个字段，写别的字段不受影响；
 //   2. NLL —— 引用最后一次用过之后，源对象随便改；
 //   3. 接收者形态（`p.pick()` 就是 `pick(&p)`）判定与实参形态一致。
+import std.io.printf;
 struct Pair { left: i32, right: i32 }
 
 fn identity(p: &i32): &i32 {
@@ -31,7 +32,7 @@ fn main(): i32 {
     let second: i32 = r[0];
     p.left = 7;
 
-    print("%d %d %d\n", first, second, p.left);
+    printf("%d %d %d\n", first, second, p.left);
     return 0;
 }
 

@@ -1,9 +1,10 @@
 // 通配导入 `import mod.*`：模块全部 pub 成员按裸名直接用，不用模块前缀。
 // 常量和函数都在其列。
 import modules.constants.*;
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d %d %d %d\n", SCALE, scaled(4), step(), offset(4));
+    printf("%d %d %d %d\n", SCALE, scaled(4), step(), offset(4));
     return 0;
 }
 

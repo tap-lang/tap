@@ -1,14 +1,15 @@
 import std.memory as memory;
+import std.io.printf;
 
 fn main(): i32 {
     let values: *String = memory.malloc(64);
     values[0] = "alpha";
     values[1] = "beta";
-    print("%s %s\n", values[0], values[1]);
+    printf("%s %s\n", values[0], values[1]);
 
     values = memory.realloc(values, 128);
     values[2] = "gamma";
-    print("%s\n", values[2]);
+    printf("%s\n", values[2]);
     return memory.free(values);
 }
 

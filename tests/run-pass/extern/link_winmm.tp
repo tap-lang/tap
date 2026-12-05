@@ -31,6 +31,7 @@
 // 带出来，不用写死；i128 的 __divti3 只能来自 compiler-rt 的 builtins，所以显式列上。
 // MSVC 那行有两处不同：`-lwinmm` 被翻译成 winmm.lib 当输入文件（不加 -l 前缀），
 // ws2_32.lib 是 Runtime 自带的 winsock 依赖，固定排在用户库之前。
+import std.io.printf;
 extern fn timeGetTime(): u32;
 
 fn main(): i32 {
@@ -46,7 +47,7 @@ fn main(): i32 {
 
     // timeGetTime 的返回值是 u32，打印出来确认不是垃圾值。
     // 范围检查：系统启动时间至少 > 0（机器开了才能跑测试）。
-    print("%u\n", t1 > 0);
+    printf("%u\n", t1 > 0);
     return 0;
 }
 

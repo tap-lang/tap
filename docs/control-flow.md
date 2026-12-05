@@ -31,7 +31,7 @@ while (i < 5) {
 
 ```text
 for (let i: i32 = 0; i < 10; i++) {
-    print("%d\n", i);
+    print("{}\n", i);
 }
 ```
 
@@ -62,5 +62,5 @@ let index: i32 = 99;
 for (let index: i32 = 0; index < 3; index++) {
     // 这里的 index 是循环变量
 }
-print("%d\n", index);   // 99，不是 3
+print("{}\n", index);   // 99，不是 3
 ```

@@ -6,6 +6,7 @@
 //   * 每轮循环新建一个值再搬走（循环迭代之间互不影响）。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 // 按值收：函数内负责释放，调用方交出去就不再管了。
 fn total(values: Vec<i32>): i64 {
@@ -21,12 +22,12 @@ fn main(): i32 {
     let v: Vec<i32> = vec.new();
     v.push(1);
     v.push(2);
-    print("first=%lld\n", total(v));
+    printf("first=%lld\n", total(v));
 
     // 搬走之后重新赋值：槽里又有值了，可以继续用。
     v = vec.new();
     v.push(7);
-    print("second=%lld\n", total(v));
+    printf("second=%lld\n", total(v));
 
     // 每轮新建一个再搬走：每个值只被搬一次。
     let sum: i64 = 0;
@@ -35,7 +36,7 @@ fn main(): i32 {
         each.push(i);
         sum = sum + total(each);
     }
-    print("loop=%lld\n", sum);
+    printf("loop=%lld\n", sum);
     return 0;
 }
 

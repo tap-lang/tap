@@ -1,5 +1,6 @@
+import std.io.printf;
 fn observe(value: int): int {
-    print("observed %d\n", value);
+    printf("observed %d\n", value);
     return value;
 }
 

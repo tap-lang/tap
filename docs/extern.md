@@ -40,7 +40,7 @@ const RAW_GREETING: c_string = "tap";
 fn main(): i32 {
     let text: String = "hello";
     let raw: c_string = text;      // String 隐式借出 data 指针
-    print("%llu\n", strlen(raw));
+    print("{}\n", strlen(raw));
     let restored: String = raw as String;  // 走 __tap_string_from_c 重新量长度
     return 0;
 }
@@ -79,7 +79,7 @@ extern fn get_point(): *Point;
 
 fn main(): i32 {
     let p: *Point = get_point();
-    print("%d\n", p[0].x);
+    print("{}\n", p[0].x);
     p[0].x = 42;
     return 0;
 }

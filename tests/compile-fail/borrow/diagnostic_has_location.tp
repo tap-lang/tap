@@ -1,10 +1,11 @@
 // 诊断必须带位置。二元表达式的操作数（`value == 1` 里的 value）以前没有 loc，
 // 错误只能打一行没有 `--> 文件:行:列` 的消息，看不出是哪儿出的问题。
+import std.io.printf;
 fn main(): int {
     let value: i32 = 1;
     let r: &mut i32 = &mut value;
     if (value == 1) {
-        print("%d\n", 2);
+        printf("%d\n", 2);
     }
     r[0] = 1;
     return 0;
@@ -13,7 +14,14 @@ fn main(): int {
 /** -- test
 - .stderr
 error: 'value' is mutably borrowed and cannot be used here
-diagnostic_has_location.tp:6:9
+--> tests/compile-fail/borrow/diagnostic_has_location.tp:7:9
+    4  fn main(): int {
+    5      let value: i32 = 1;
+    6      let r: &mut i32 = &mut value;
+->  7      if (value == 1) {
+    8          printf("%d\n", 2);
+    9      }
+   10      r[0] = 1;
 - .exit
 1
 -- */

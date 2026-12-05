@@ -1,0 +1,54 @@
+// print 的花括号格式：{} 按出现顺序消费实参，按类型转成文本再输出。
+//
+// 覆盖三件事：标量 / String / char 的自动转换、具名类型走 Display 的 to_string、
+// 以及 {{ }} 与字面量 % 的转义。
+import std.vec.{self as vec, Vec};
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl Display for Point {
+    fn to_string(&self): String {
+        return "(" + (self.x as String) + ", " + (self.y as String) + ")";
+    }
+}
+
+struct Box<T> {
+    value: T,
+}
+
+impl Display for Box<T: Display> {
+    fn to_string(&self): String {
+        return "<" + self.value.to_string() + ">";
+    }
+}
+
+fn main(): i32 {
+    let points: Vec<Point> = vec.new<Point>();
+    points.push(Point { x: 3, y: 4 });
+    points.push(Point { x: 5, y: 6 });
+    let boxed: Box<Point> = Box<Point> { value: Point { x: 1, y: 2 } };
+    print("points: {}\nboxed: {}\n", points, boxed);
+
+    let name: String = "tap";
+    let count: i32 = 42;
+    let ratio: f64 = 2.5;
+    let flag: bool = true;
+    let letter: char = 'q';
+    print("{} {} {} {} {}\n", name, count, ratio, flag, letter);
+
+    print("braces {{}} and 100% done\n");
+    return 0;
+}
+
+/** -- test
+- .stdout
+points: [(3, 4), (5, 6)]
+boxed: <(1, 2)>
+tap 42 2.5 true q
+braces {} and 100% done
+- .exit
+0
+-- */

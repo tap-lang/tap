@@ -8,6 +8,7 @@
 //   * 结构体字面量：`Conn { .. }`
 //   * 方法调用的返回类型：`vec.new<i32>()`（要按接收者找实现，只查自由函数找不到）
 import std.vec as vec;
+import std.io.printf;
 
 extern fn __tap_string_live_count(): u64;
 
@@ -17,7 +18,7 @@ struct Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        print("close %s\n", self.label);
+        printf("close %s\n", self.label);
     }
 }
 
@@ -27,13 +28,13 @@ fn main(): i32 {
     // 没有标注：搬家之后 first 不该再析构一次。
     let first = Conn { label: "one" };
     let second = first;
-    print("%s\n", second.label);
+    printf("%s\n", second.label);
 
     let numbers = vec.new<i32>();
     vec.push(&mut numbers, 7);
-    print("len=%d\n", vec.len(&numbers));
+    printf("len=%d\n", vec.len(&numbers));
 
-    print("leaked=%llu\n", __tap_string_live_count() - base);
+    printf("leaked=%llu\n", __tap_string_live_count() - base);
     return 0;
 }
 

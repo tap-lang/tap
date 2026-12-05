@@ -5,6 +5,7 @@
 //
 // 「拥有资源」由 `impl Drop` 声明 —— 语言里已经没有 `struct T owned` 这个写法了。
 // 有了它，Buffer 就被排除在 Copy 之外，按值使用一律按搬走处理。
+import std.io.printf;
 struct Buffer {
     data: *i32,
     length: uint,
@@ -19,8 +20,8 @@ impl Drop for Buffer {
 fn main(): i32 {
     let a: Buffer = Buffer { data: null, length: 3 };
     let b: Buffer = a;
-    print("%llu\n", a.length);
-    print("%llu\n", b.length);
+    printf("%llu\n", a.length);
+    printf("%llu\n", b.length);
     return 0;
 }
 

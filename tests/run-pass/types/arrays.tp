@@ -1,7 +1,8 @@
+import std.io.printf;
 fn main(): i32 {
     let values: [i32; 4] = [10, 20, 30, 40];
     let array: i32 = 7;
-    print("%d %d\n", values[0], values[3]);
+    printf("%d %d\n", values[0], values[3]);
 
     values[1] = 99;
     let sum: i32 = 0;
@@ -9,7 +10,7 @@ fn main(): i32 {
         sum = sum + values[i];
     }
 
-    print("%d %d %d\n", sum, values[1], array);
+    printf("%d %d %d\n", sum, values[1], array);
     return 0;
 }
 

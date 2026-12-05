@@ -9,6 +9,7 @@
 import std.vec as vec;
 import std.vec.Vec;
 import std.memory as memory;
+import std.io.printf;
 
 extern fn __tap_string_live_count(): u64;
 
@@ -38,7 +39,7 @@ fn main(): i32 {
         let kind: Kind = make();
         match (kind) {
             Kind.Hold(holder) => {
-                print("kept=%s %llu\n", holder.name, holder.items.len());
+                printf("kept=%s %llu\n", holder.name, holder.items.len());
             }
             Kind.Empty => {
                 print("empty\n");
@@ -52,7 +53,7 @@ fn main(): i32 {
             Kind.Hold(holder) => holder,
             Kind.Empty => Holder { name: "", items: vec.new<i32>() },
         };
-        print("moved=%s %llu\n", moved.name, moved.items.len());
+        printf("moved=%s %llu\n", moved.name, moved.items.len());
     }
 
     // 同一个变量 match 之后再重新赋值：上一次「载荷已搬走」的标记必须作废，
@@ -61,7 +62,7 @@ fn main(): i32 {
         let reused: Kind = make();
         match (reused) {
             Kind.Hold(holder) => {
-                print("reused=%s\n", holder.name);
+                printf("reused=%s\n", holder.name);
             }
             Kind.Empty => {
                 print("empty\n");
@@ -70,7 +71,7 @@ fn main(): i32 {
         reused = make();
         match (reused) {
             Kind.Hold(holder) => {
-                print("reused=%s\n", holder.name);
+                printf("reused=%s\n", holder.name);
             }
             Kind.Empty => {
                 print("empty\n");
@@ -78,8 +79,8 @@ fn main(): i32 {
         }
     }
 
-    print("strings=%lld\n", (__tap_string_live_count() - string_base) as i64);
-    print("allocs=%lld\n", (memory.live_alloc_count() - alloc_base) as i64);
+    printf("strings=%lld\n", (__tap_string_live_count() - string_base) as i64);
+    printf("allocs=%lld\n", (memory.live_alloc_count() - alloc_base) as i64);
     return 0;
 }
 

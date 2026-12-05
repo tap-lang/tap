@@ -1,12 +1,13 @@
+import std.io.printf;
 fn main(): i32 {
     let values: [i32; 3] = [10, 20, 30];
-    print("%d\n", values[3]);
+    printf("%d\n", values[3]);
     return 0;
 }
 
 /** -- test
 - .stdout
-Array index out of bounds: index=3, length=3 at tests/run-fail/arrays/out_of_bounds.tp:3:19
+Array index out of bounds: index=3, length=3 at tests/run-fail/arrays/out_of_bounds.tp:4:20
 - .exit
 1
 -- */

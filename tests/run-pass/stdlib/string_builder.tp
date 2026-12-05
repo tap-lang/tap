@@ -1,5 +1,6 @@
 import std.string_builder as builder;
 import std.string_builder.StringBuilder;
+import std.io.printf;
 
 fn main(): i32 {
     let output: StringBuilder = builder.with_capacity(1);
@@ -8,13 +9,13 @@ fn main(): i32 {
     output.append("\"");
     output.append_byte(125);
 
-    print("%llu\n", output.len());
-    print("%s\n", output.to_string());
+    printf("%llu\n", output.len());
+    printf("%s\n", output.to_string());
 
     let snapshot: String = output.to_string();
     output.clear();
     output.append("reset");
-    print("%s | %s\n", snapshot, output.to_string());
+    printf("%s | %s\n", snapshot, output.to_string());
 
     let negative_i64: i64 = -9;
     let negative_i128: i128 = -11;
@@ -50,7 +51,7 @@ fn main(): i32 {
     values.append(true);
     values.append(",");
     values.append(false);
-    print("%s\n", values.to_string());
+    printf("%s\n", values.to_string());
     values.free();
     return output.free();
 }

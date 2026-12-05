@@ -7,6 +7,7 @@ import std.vec as vec;
 import std.vec.Vec;
 import std.memory as memory;
 import std.fs;
+import std.io.printf;
 
 fn fail_fast(): Result<i32, String> {
     let buffer: Vec<i32> = vec.new<i32>();
@@ -26,8 +27,8 @@ fn main(): i32 {
             errors = errors + 1;
         }
     }
-    print("errors=%d\n", errors);
-    print("leak=%lld\n", memory.live_alloc_count() as i64 - base as i64);
+    printf("errors=%d\n", errors);
+    printf("leak=%lld\n", memory.live_alloc_count() as i64 - base as i64);
     return 0;
 }
 

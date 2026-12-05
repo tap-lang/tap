@@ -7,6 +7,7 @@
 // 这里用「同名遮蔽」来暴露它：三个函数都返回一个外层变量，修复前会被内层的
 // 同名声明改掉，修复后必须保持原值。
 
+import std.io.printf;
 enum Shape {
     Dot(i32),
     Empty,
@@ -49,9 +50,9 @@ fn payload_is_local(): i32 {
 }
 
 fn main(): i32 {
-    print("classify: %d %d\n", classify(0), classify(1));
-    print("shadowed_counter: %d\n", shadowed_counter());
-    print("payload_is_local: %d\n", payload_is_local());
+    printf("classify: %d %d\n", classify(0), classify(1));
+    printf("shadowed_counter: %d\n", shadowed_counter());
+    printf("payload_is_local: %d\n", payload_is_local());
     return 0;
 }
 

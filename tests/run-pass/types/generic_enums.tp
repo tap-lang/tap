@@ -1,4 +1,5 @@
 // 泛型载荷枚举：Option<T>、Result<T, E>，多种实例化共存与嵌套实例化。
+import std.io.printf;
 enum Option<T> {
     Some(T),
     None,
@@ -35,19 +36,19 @@ fn make_some(value: i32): Option<i32> {
 fn main(): i32 {
     let present: Option<i32> = Option.Some(42);
     let absent: Option<i32> = Option.None;
-    print("unwrap: %d %d\n", value_or(present, -1), value_or(absent, -1));
+    printf("unwrap: %d %d\n", value_or(present, -1), value_or(absent, -1));
 
     let ok: Result<i32, String> = Result.Ok(200);
     let err: Result<i32, String> = Result.Err("boom");
-    print("status: %d %d\n", status_code(ok), status_code(err));
+    printf("status: %d %d\n", status_code(ok), status_code(err));
 
-    print("made: %d\n", value_or(make_some(7), -1));
+    printf("made: %d\n", value_or(make_some(7), -1));
 
     // 同一个泛型枚举的不同实例化可以共存。
     let text: Option<String> = Option.Some("tap");
     match (text) {
         Option.Some(value) => {
-            print("text: %s\n", value);
+            printf("text: %s\n", value);
         }
         Option.None => {
             print("text: <none>\n");
@@ -58,14 +59,14 @@ fn main(): i32 {
     let nested: Option<Result<i32, String>> = Option.Some(Result.Ok(5));
     match (nested) {
         Option.Some(inner) => {
-            print("nested status: %d\n", status_code(inner));
+            printf("nested status: %d\n", status_code(inner));
         }
         Option.None => {
             print("nested: <none>\n");
         }
     }
 
-    print("sizes: %llu %llu\n", sizeof(Option<i32>), sizeof(Option<String>));
+    printf("sizes: %llu %llu\n", sizeof(Option<i32>), sizeof(Option<String>));
     return 0;
 }
 

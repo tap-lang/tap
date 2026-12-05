@@ -8,6 +8,7 @@
 // 否则 `Vec<&i32>` 和 `Vec<*i32>` 会撞进同一个实例。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 fn sum(refs: &Vec<&i32>): i32 {
     let total: i32 = 0;
@@ -27,29 +28,29 @@ fn main(): i32 {
     let refs: Vec<&i32> = vec.new();
     refs.push(&first);
     refs.push(&second);
-    print("len: %llu\n", refs.len());
-    print("get: %d\n", refs.get(0)[0]);
-    print("index: %d\n", refs.get(1)[0]);
-    print("sum: %d\n", sum(&refs));
+    printf("len: %llu\n", refs.len());
+    printf("get: %d\n", refs.get(0)[0]);
+    printf("index: %d\n", refs.get(1)[0]);
+    printf("sum: %d\n", sum(&refs));
 
     // `&mut T` 收窄成 `&T` 存进去（能力收窄，方向允许）
     let mutable: i32 = 7;
     refs.push(&mut mutable);
-    print("narrowed: %d\n", refs.get(2)[0]);
+    printf("narrowed: %d\n", refs.get(2)[0]);
 
     // 独占引用元素：取出来就能写回
     let exclusive: Vec<&mut i32> = vec.new();
     exclusive.push(&mut mutable);
     let slot: &mut i32 = exclusive.get(0);
     slot[0] = slot[0] + 1;
-    print("mutated: %d\n", mutable);
+    printf("mutated: %d\n", mutable);
 
     // 引用元素和裸指针元素是两个独立的实例，不能互相覆盖
     let raw: *i32 = &mutable;
     let raw_refs: Vec<*i32> = vec.new();
     raw_refs.push(raw);
-    print("raw: %d\n", raw_refs.get(0)[0]);
-    print("still: %d\n", refs.get(0)[0]);
+    printf("raw: %d\n", raw_refs.get(0)[0]);
+    printf("still: %d\n", refs.get(0)[0]);
     return 0;
 }
 

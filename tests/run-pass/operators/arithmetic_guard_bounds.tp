@@ -5,6 +5,7 @@
 //   - 移位量 = 位宽 - 1（31）合法，= 位宽（32）非法
 //   - 负数移位量按无符号比较会变成巨大值，要挡住
 //   - 无符号除法只需查零，不该套 MIN / -1 的逻辑
+import std.io.printf;
 fn divide(a: i32, b: i32): i32 {
     return a / b;
 }
@@ -31,13 +32,13 @@ fn main(): i32 {
     let eight: u32 = 8;
 
     // 移位：位宽 - 1 是合法上界
-    print("shift31=%d\n", shift_left(one, last_valid));
-    print("shr=%d %d\n", shift_right(-8, one), shift_right(8, one));
+    printf("shift31=%d\n", shift_left(one, last_valid));
+    printf("shr=%d %d\n", shift_right(-8, one), shift_right(8, one));
 
     // 除法：负数、零被除数、无符号都正常
-    print("div=%d %d %d\n", divide(7, 2), divide(-7, 2), divide(0, 5));
-    print("udiv=%u\n", unsigned_divide(100, eight));
-    print("mod=%d %d\n", modulo(7, 3), modulo(-7, 3));
+    printf("div=%d %d %d\n", divide(7, 2), divide(-7, 2), divide(0, 5));
+    printf("udiv=%u\n", unsigned_divide(100, eight));
+    printf("mod=%d %d\n", modulo(7, 3), modulo(-7, 3));
 
     return 0;
 }

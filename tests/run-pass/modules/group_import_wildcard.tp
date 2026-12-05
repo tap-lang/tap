@@ -1,8 +1,9 @@
 // 分组导入里的 `*`：等价于 `import modules.math.*;`，pub 成员按裸名访问。
 import modules.math.{*};
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d\n", double(21));
+    printf("%d\n", double(21));
     return 0;
 }
 

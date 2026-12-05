@@ -1,3 +1,4 @@
+import std.io.printf;
 fn return_from_loop(): i32 {
     for (;;) {
         return 7;
@@ -20,7 +21,7 @@ fn main(): i32 {
     for (count = 0; count < 2; count = count + 1) {
     }
 
-    print("%d %d %d %d\n", sum, descending, count, return_from_loop());
+    printf("%d %d %d %d\n", sum, descending, count, return_from_loop());
     return 0;
 }
 

@@ -2,13 +2,14 @@
 import std.env;
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 fn main(): i32 {
     let values: Vec<String> = env.vars();
     if (env.var("TAP_STD_PATH").len() > 0) {
         print("std path set\n");
     }
-    print("missing len %u\n", env.var("TAP_ENV_VAR_DOES_NOT_EXIST").len());
+    printf("missing len %u\n", env.var("TAP_ENV_VAR_DOES_NOT_EXIST").len());
     if (env.varc() > 0) {
         print("env count set\n");
     }

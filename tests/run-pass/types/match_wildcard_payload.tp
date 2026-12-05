@@ -11,6 +11,7 @@ import std.string_builder as sb;
 import std.string_builder.StringBuilder;
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 enum FromModule {
     Text(StringBuilder),
@@ -31,7 +32,7 @@ fn main(): i32 {
 
     let b: FromGeneric = FromGeneric.Empty;
     match (b) {
-        FromGeneric.Items(items) => { print("items %u\n", items.len()); }
+        FromGeneric.Items(items) => { printf("items %u\n", items.len()); }
         _ => { print("generic wildcard\n"); }
     }
     return 0;

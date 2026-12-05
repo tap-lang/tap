@@ -1,4 +1,5 @@
 // 字符串内建方法：trim 系、find / rfind、repeat、ASCII 大小写、按字符反转。
+import std.io.printf;
 fn make_padded(): String {
     return "  value  ";
 }
@@ -9,29 +10,29 @@ struct Holder {
 
 fn main(): i32 {
     let padded: String = "  hello  ";
-    print("[%s]\n", padded.trim());
-    print("[%s]\n", padded.trim_start());
-    print("[%s]\n", padded.trim_end());
-    print("[%s]\n", "\t\n 中文 \r\n".trim());
-    print("[%s]\n", "".trim());
+    printf("[%s]\n", padded.trim());
+    printf("[%s]\n", padded.trim_start());
+    printf("[%s]\n", padded.trim_end());
+    printf("[%s]\n", "\t\n 中文 \r\n".trim());
+    printf("[%s]\n", "".trim());
 
     // 接收者可以是任意表达式：函数返回值、结构体字段、字面量。
-    print("[%s]\n", make_padded().trim());
+    printf("[%s]\n", make_padded().trim());
     let holder: Holder = Holder { name: "  tap  " };
-    print("[%s]\n", holder.name.trim());
-    print("[%s]\n", "  literal  ".trim());
+    printf("[%s]\n", holder.name.trim());
+    printf("[%s]\n", "  literal  ".trim());
 
-    print("%lld %lld %lld\n",
+    printf("%lld %lld %lld\n",
           "abcabc".find("bc"), "abcabc".rfind("bc"), "abc".find("z"));
-    print("%lld %lld\n", "abc".find(""), "abc".rfind(""));
-    print("%lld %lld\n", "你好世界".find("世界"), "你好世界".rfind("你"));
+    printf("%lld %lld\n", "abc".find(""), "abc".rfind(""));
+    printf("%lld %lld\n", "你好世界".find("世界"), "你好世界".rfind("你"));
 
-    print("[%s] %llu\n", "ab".repeat(3), "ab".repeat(0).len());
-    print("[%s]\n", "-".repeat(5));
+    printf("[%s] %llu\n", "ab".repeat(3), "ab".repeat(0).len());
+    printf("[%s]\n", "-".repeat(5));
 
-    print("[%s][%s]\n", "Tap 2 中文".to_upper_ascii(), "Tap 2 中文".to_lower_ascii());
-    print("[%s]\n", "你好abc🙂".reverse());
-    print("[%s]\n", "".reverse());
+    printf("[%s][%s]\n", "Tap 2 中文".to_upper_ascii(), "Tap 2 中文".to_lower_ascii());
+    printf("[%s]\n", "你好abc🙂".reverse());
+    printf("[%s]\n", "".reverse());
     return 0;
 }
 

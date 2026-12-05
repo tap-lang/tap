@@ -8,13 +8,14 @@
 import modules.clash_a as a;
 import modules.clash_b.Point;
 import modules.clash_b as b;
+import std.io.printf;
 
 fn main(): i32 {
     let p: Point = b.make();
-    print("%d\n", p.y);
+    printf("%d\n", p.y);
 
     // 命名空间限定照常可用，和裸名走的是两条路。
-    print("%d\n", a.make().x);
+    printf("%d\n", a.make().x);
     return 0;
 }
 

@@ -5,6 +5,7 @@
 // `struct expression type mismatch`。这个用例把几种组合都钉住。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 // 分支值是泛型调用，载荷是非泛型的
 fn from_plain(source: Result<i32, String>): Vec<String> {
@@ -35,24 +36,24 @@ fn with_ops(source: Result<i32, String>): Vec<String> {
 fn main(): i32 {
     let plain: Result<i32, String> = Result<i32, String>.Ok(1);
     let a: Vec<String> = from_plain(plain);
-    print("plain=%u\n", a.len());
+    printf("plain=%u\n", a.len());
     vec.free(a);
 
     let seeded: Vec<String> = vec.new();
     vec.push(&mut seeded, "first");
     let generic: Result<Vec<String>, String> = Result<Vec<String>, String>.Ok(seeded);
     let b: Vec<String> = from_generic(generic);
-    print("generic=%u %s\n", b.len(), b.get(0));
+    printf("generic=%u %s\n", b.len(), b.get(0));
     vec.free(b);
 
     let ops: Vec<String> = with_ops(plain);
-    print("ops=%u %s\n", ops.len(), ops.get(0));
+    printf("ops=%u %s\n", ops.len(), ops.get(0));
     vec.free(ops);
 
     // 失败路径也要能走通
     let bad: Result<Vec<String>, String> = Result<Vec<String>, String>.Err("boom");
     let c: Vec<String> = from_generic(bad);
-    print("bad=%u\n", c.len());
+    printf("bad=%u\n", c.len());
     vec.free(c);
     return 0;
 }

@@ -4,6 +4,7 @@
 // 查找、借用检查、Codegen 都不需要区分这两种来源。区别只在 trait 侧：固有 impl 不写进
 // `(trait, type)` 表，因此不满足任何泛型约束。
 
+import std.io.printf;
 struct Counter {
     value: i32,
 }
@@ -34,13 +35,13 @@ impl Reset for Counter {
 
 fn main(): i32 {
     let c: Counter = Counter { value: 10 };
-    print("get=%d\n", c.get());
+    printf("get=%d\n", c.get());
     c.bump(5);
-    print("get=%d\n", c.get());
+    printf("get=%d\n", c.get());
     let s: &i32 = c.slot();
-    print("slot=%d\n", *s);
+    printf("slot=%d\n", *s);
     c.reset();
-    print("after reset=%d\n", c.get());
+    printf("after reset=%d\n", c.get());
     return 0;
 }
 

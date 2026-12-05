@@ -1,3 +1,4 @@
+import std.io.printf;
 fn returned_string(): String {
     return "returned";
 }
@@ -8,19 +9,19 @@ fn identity<T>(value: T): T {
 
 fn main(): i32 {
     let value: String = "hello";
-    print("%u %u\n", value.byte_at(0), value.byte_at(4));
-    print("%s|%s|%s\n", value.slice(1, 4), "world".slice(0, 5),
+    printf("%u %u\n", value.byte_at(0), value.byte_at(4));
+    printf("%s|%s|%s\n", value.slice(1, 4), "world".slice(0, 5),
           returned_string().slice(0, 6));
 
     let utf8: String = "你好";
-    print("%u %u %s\n", utf8.byte_at(0), utf8.byte_at(3), utf8.slice(0, 3));
+    printf("%u %u %s\n", utf8.byte_at(0), utf8.byte_at(3), utf8.slice(0, 3));
 
     let values: [String; 1] = ["array"];
-    print("%u %s\n", values[0].byte_at(0), values[0].slice(1, 4));
-    print("%s\n", identity("generic").slice(0, 3));
+    printf("%u %s\n", values[0].byte_at(0), values[0].slice(1, 4));
+    printf("%s\n", identity("generic").slice(0, 3));
 
     let copied: String = value.slice(0, value.len());
-    print("%d %d %d %d %d %d\n",
+    printf("%d %d %d %d %d %d\n",
           copied == "hello",
           copied != "world",
           "apple" < "banana",

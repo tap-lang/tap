@@ -1,3 +1,4 @@
+import std.io.printf;
 fn add_i8(a: i8, b: i8): i8 {
     return a + b;
 }
@@ -28,7 +29,7 @@ fn main(): i32 {
     let quotient: u64 = divide_u64(100, 4);
 
     if (is_greater_u64(value_u64, 1)) {
-        print("%d %u %d %u %d %u %lld %llu %lld %llu %d %llu\n",
+        printf("%d %u %d %u %d %u %lld %llu %lld %llu %d %llu\n",
               value_i8, value_u8, value_i16, value_u16,
               value_i32, value_u32, value_i64, value_u64,
               value_int, value_uint, sum, quotient);

@@ -4,9 +4,10 @@
 // 同一目录下两者同名时以 .tp 为准。
 import modules.suffix;
 import modules.plain;
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d %d\n", suffix.marker(), plain.doubled());
+    printf("%d %d\n", suffix.marker(), plain.doubled());
     return 0;
 }
 

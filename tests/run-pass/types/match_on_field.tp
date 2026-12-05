@@ -5,6 +5,7 @@
 // 现在补了 NODE_FIELD_ACCESS 分支，并且顺手把解析期的 enum_name 归一成降级后的
 // 结构体名（不归一化同样找不到内部结构体）。
 
+import std.io.printf;
 enum Shape { Dot, Line(i32), Rect(i32, i32) }
 
 struct Canvas { shape: Shape, label: String }
@@ -23,16 +24,16 @@ fn main(): i32 {
     let c: Canvas = Canvas { shape: Shape.Rect(3, 4), label: "c" };
     match (c.shape) {
         Shape.Dot => { print("dot\n"); }
-        Shape.Line(len) => { print("line %d\n", len); }
-        Shape.Rect(w, h) => { print("rect %d %d\n", w, h); }
+        Shape.Line(len) => { printf("line %d\n", len); }
+        Shape.Rect(w, h) => { printf("rect %d %d\n", w, h); }
     }
-    print("%d\n", area(c));
+    printf("%d\n", area(c));
 
     // 嵌套字段
     let f: Frame = Frame { canvas: Canvas { shape: Shape.Line(7), label: "f" } };
     match (f.canvas.shape) {
         Shape.Dot => { print("dot\n"); }
-        Shape.Line(len) => { print("nested line %d\n", len); }
+        Shape.Line(len) => { printf("nested line %d\n", len); }
         Shape.Rect(w, h) => { print("rect\n"); }
     }
 
@@ -40,7 +41,7 @@ fn main(): i32 {
     let p: *Frame = &f;
     match (p[0].canvas.shape) {
         Shape.Dot => { print("dot\n"); }
-        Shape.Line(len) => { print("ptr line %d\n", len); }
+        Shape.Line(len) => { printf("ptr line %d\n", len); }
         Shape.Rect(w, h) => { print("rect\n"); }
     }
     return 0;

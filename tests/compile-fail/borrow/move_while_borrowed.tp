@@ -1,6 +1,7 @@
 // 值被借出去期间不能搬走：借用方手里的地址会立刻悬垂。
 //
 // `impl Drop` 是「这个类型不是 Copy」的唯一声明点（以前写成 `struct T owned`）。
+import std.io.printf;
 struct Buffer {
     data: *i32,
     length: uint,
@@ -20,8 +21,8 @@ fn main(): i32 {
     let a: Buffer = Buffer { data: null, length: 3 };
     let view: &Buffer = &a;
     let b: Buffer = a;
-    print("%llu\n", measure(view));
-    print("%llu\n", b.length);
+    printf("%llu\n", measure(view));
+    printf("%llu\n", b.length);
     return 0;
 }
 

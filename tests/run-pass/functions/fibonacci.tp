@@ -1,7 +1,8 @@
 
+import std.io.printf;
 fn main(): i32 {
     let n: i32 = 3;
-    print("Fibonacci number at position %d is %d\n", n, fibonacci(n));
+    printf("Fibonacci number at position %d is %d\n", n, fibonacci(n));
     return 0;
 }
 

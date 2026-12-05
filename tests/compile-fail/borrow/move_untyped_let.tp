@@ -4,27 +4,35 @@
 // 标注时它是 NULL，而 `tap_type_is_copy(NULL)` 返回 1（当 Copy）—— `let b = a;`
 // 之后 a 还能继续用，两边都以为自己拥有同一个资源。现在 Sema 会在借用检查之前
 // 把推断出来的类型写回声明，符号类型不再是 NULL。
+import std.io.printf;
 struct Conn {
     name: String,
 }
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        print("close %s\n", self.name);
+        printf("close %s\n", self.name);
     }
 }
 
 fn main(): i32 {
     let a = Conn { name: "db" };
     let b = a;
-    print("%s\n", a.name);
+    printf("%s\n", a.name);
     return 0;
 }
 
 /** -- test
 - .stderr
 error: use of moved value 'a'
-move_untyped_let.tp:20:21
+--> tests/compile-fail/borrow/move_untyped_let.tp:21:22
+   18  fn main(): i32 {
+   19      let a = Conn { name: "db" };
+   20      let b = a;
+-> 21      printf("%s\n", a.name);
+   22      return 0;
+   23  }
+   24  
 - .exit
 1
 -- */

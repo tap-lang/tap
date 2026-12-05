@@ -70,7 +70,7 @@ let greeting: String = "Hello";
 let name = "tap";
 
 greeting = "Hi";
-print("%s, %s!\n", greeting, name);
+print("{}, {}!\n", greeting, name);
 ```
 
 字符串常量必须显式标注类型，初始化后不能重新赋值：
@@ -90,7 +90,7 @@ fn echo(value: String): String {
 
 fn main(): i32 {
     let value = echo("Hello");
-    print("%s\n", value);
+    print("{}\n", value);
     return 0;
 }
 ```
@@ -284,7 +284,7 @@ assert("apple" < "banana");
 
 ```text
 let value: String = "Hello";
-print("%s\n", value);
+print("{}\n", value);
 ```
 
 格式占位符必须与后续参数类型和数量匹配。格式串是字面量时编译器会在编译期检查：
@@ -292,14 +292,13 @@ print("%s\n", value);
 `%d` 系列只接受整数，`%f` 系列只接受浮点，`%p` 只接受指针；不匹配直接报错，不会等到
 运行时踩未定义行为。格式串是运行时拼出来的变量时无法静态检查，仍由调用者保证匹配。
 写 `%%` 输出一个百分号。单实参
-`print(value)` 会自动为 `String` 选择 `%s`；和其他内容一起输出时显式给出格式串：
+`print("{}", value)` 直接把字符串填进占位符；单实参的 `print(value)` 是它的简写：
 
 ```text
-print("%s", value);
+print("name={}", value);
 ```
 
-需要精确控制格式（宽度、精度、进制）时改用 `std.io` 的 `printf`（要 `import std.io;`）。
-两者行为一致，只是 `print` 多一个单实参自动挑格式的便利，而且不需要导入：
+需要精确控制格式（宽度、精度、进制）时改用 `std.io` 的 `printf`（要 `import std.io;`）：
 
 ```text
 import std.io;
@@ -307,7 +306,7 @@ import std.io;
 io.printf("name=%-8s hex=%06x\n", value, 255);
 ```
 
-分工详见[标准库文档](std.md#printf-与-print-的分工)。
+分工详见[标准库文档](std.md#print-与-printf)。
 
 `assert` 的可选消息也支持字符串，但当前必须是字符串字面量：
 
@@ -346,14 +345,14 @@ let message: String = "Hello, " + name + "!";
 
 ```text
 let names: [String; 3] = ["Alice", "Bob", "Carol"];
-print("%s %s %s\n", names[0], names[1], names[2]);
+print("{} {} {}\n", names[0], names[1], names[2]);
 ```
 
 可以通过下标读取或替换单个元素：
 
 ```text
 names[1] = "David";
-print("%s\n", names[1]);
+print("{}\n", names[1]);
 ```
 
 重复初始化语法同样适用于字符串数组：
@@ -383,7 +382,7 @@ fn main(): i32 {
     let values: Vec<String> = vec.new();
     values.push("Alice");
     values.push("Bob");
-    print("%s\n", values.get(1));
+    print("{}\n", values.get(1));
     values.free();
     return 0;
 }

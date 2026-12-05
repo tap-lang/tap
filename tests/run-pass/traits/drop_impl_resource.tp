@@ -5,6 +5,7 @@
 // 自动调用 drop，而 drop 里真的把堆块还回去了 —— 用 Runtime 的存活计数断言，
 // 循环里只分配不显式释放，退出循环后必须回到基线。
 import std.memory as memory;
+import std.io.printf;
 
 struct Buffer {
     data: *i32,
@@ -29,7 +30,7 @@ fn main(): i32 {
     for (let i: i32 = 0; i < 10; i++) {
         let buffer: Buffer = make_buffer(8);
     }
-    print("leaked=%lld\n", memory.live_alloc_count() as i64 - base as i64);
+    printf("leaked=%lld\n", memory.live_alloc_count() as i64 - base as i64);
     return 0;
 }
 

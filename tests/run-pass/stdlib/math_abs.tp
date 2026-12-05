@@ -1,25 +1,26 @@
 // std.math 的 abs 也是泛型：整数和浮点都能用，无符号类型也能实例化
 //（`value < 0` 恒为假，原样返回）。
 import std.math;
+import std.io.printf;
 
 fn main(): i32 {
-    print("i32: %d %d\n", math.abs(-7), math.abs(7));
-    print("zero: %d\n", math.abs(0));
+    printf("i32: %d %d\n", math.abs(-7), math.abs(7));
+    printf("zero: %d\n", math.abs(0));
 
     let wide: i64 = -9;
-    print("i64: %lld\n", math.abs(wide));
+    printf("i64: %lld\n", math.abs(wide));
 
     let small: u16 = 5;
-    print("u16: %d\n", math.abs(small));
+    printf("u16: %d\n", math.abs(small));
 
     let double: f64 = -1.5;
-    print("f64: %f\n", math.abs(double));
+    printf("f64: %f\n", math.abs(double));
 
     let single: f32 = -2.5;
-    print("f32: %f\n", math.abs(single));
+    printf("f32: %f\n", math.abs(single));
 
     // 也可以显式指定类型实参。
-    print("explicit: %lld\n", math.abs<i64>(-3));
+    printf("explicit: %lld\n", math.abs<i64>(-3));
     return 0;
 }
 

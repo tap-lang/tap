@@ -429,7 +429,7 @@ while (i < 10) {
 }
 
 for (let i = 0; i < 10; i++) {   // 三段都可以省略：for (;;) { }
-    print("%d\n", i);
+    print("{}\n", i);
 }
 
 for (; index < size; index = index + 1) { ... }   // 更新部分也可以是一条语句
@@ -443,7 +443,7 @@ for (; index < size; index = index + 1) { ... }   // 更新部分也可以是一
 ```tap
 match (color) {
     Color.Red => { print("red\n"); }
-    Color.Custom(r, g, b) => { print("%d\n", r); }   // 绑定载荷
+    Color.Custom(r, g, b) => { print("{}\n", r); }   // 绑定载荷
     _ => { print("other\n"); }
 }
 ```
@@ -619,7 +619,7 @@ fn main(): i32 {
 自动加载（`prelude`）：
 
 ```text
-print(format: String, ...): i32        // 格式化输出，格式化符号见下
+print(template: String, ...): i32        // 格式化输出，{} 占位符见下
 panic(message: String): i32
 exit(code: i32): i32
 is_ok<T, E>(r: Result<T, E>): bool
@@ -635,12 +635,13 @@ enum Result<T, E> { Ok(T), Err(E) }    // prelude 内声明，全程序可见
 （按 `io.read_key()` 调用），或 `import std.io.read_key;` 之后写裸名。
 `sleep_ms` 同理，在 `std.thread` 里。
 
-`print` 的格式化符号：`%d`（整数）、`%u`（无符号）、`%s`（String / c_string）、
-`%f`（浮点）、`%c`（char/整数当字符）、`%x`/`%X`（十六进制）、`%p`（指针）、`%%`（百分号）。
+`print` 用 `{}` 占位符，按出现顺序消费实参，并按实参类型转成文本：`String` / `c_string`
+直接输出；整数 / 浮点 / `bool` / `char` 走 `as String`；实现了 `Display` 的 struct / enum
+调用 `to_string()`。`{{` / `}}` 输出字面量花括号。格式串必须是字面量 —— 编译器按 `{}`
+的个数检查实参数量，对不上直接报错。
 
-格式串写成字面量时，编译器会检查占位符个数与实参类型（`%s` 要字符串、`%d` 系列要整数、
-`%f` 系列要浮点、`%p` 要指针），对不上直接报错；`%n` 不支持。格式串是运行时拼出来的
-变量时没法静态检查，仍由调用者保证匹配。
+C 风格的 `%d` / `%05.2f` / `%x` 归 `printf`（要 `import std.io;`）。`print` 里出现这些
+转换符直接报错；运行时拼出来的格式串也不接受 —— 编译器看不到里面的 `{}`。
 
 按需 import 的模块：
 
@@ -733,25 +734,25 @@ fn area(shape: Shape): i32 {
 
 fn main(): i32 {
     let p: Point = Point { x: 1, y: 2 };
-    print("%s sum=%d\n", p.describe(), p.sum() * SCALE);
+    print("{} sum={}\n", p.describe(), p.sum() * SCALE);
 
     let q = p;              // 值拷贝
     q.shift(1, 1);
-    print("p=%d q=%d\n", p.sum(), q.sum());
+    print("p={} q={}\n", p.sum(), q.sum());
 
     let n = area(Shape.Rect(3, 4));
-    print("area=%d\n", n);
+    print("area={}\n", n);
 
     let values: Vec<i32> = vec.new<i32>();
     vec.push(&mut values, 10);
     vec.push(&mut values, 20);
     for (let i = 0; i < vec.len(&values); i++) {
-        print("%d ", vec.get(&values, i));
+        print("{} ", vec.get(&values, i));
     }
     print("\n");
 
     let chars = "tap😀";
-    print("bytes=%d chars=%d\n", chars.len(), chars.char_count());
+    print("bytes={} chars={}\n", chars.len(), chars.char_count());
     return 0;
 }
 ```

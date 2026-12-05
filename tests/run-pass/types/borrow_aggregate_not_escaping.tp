@@ -1,6 +1,7 @@
 // 「值里藏着本帧借用」这条规则的**反面**：只认聚合值整体，不该把「从聚合值里
 // 取出一个普通字段/元素」也当成借用逃逸 —— `h.value` 是 i32，`r[0]` 也是 i32，
 // 它们都是拷贝，返回值里没有指针。
+import std.io.printf;
 struct Holder { src: &i32, value: i32 }
 
 // 取普通字段：不是借用。
@@ -30,11 +31,11 @@ fn sum(): i32 {
 
 fn main(): int {
     let x: i32 = 5;
-    print("%d\n", pick_value());
-    print("%d\n", deref(&x));
+    printf("%d\n", pick_value());
+    printf("%d\n", deref(&x));
     let h: Holder = wrap(&x);
-    print("%d\n", h.src[0]);
-    print("%d\n", sum());
+    printf("%d\n", h.src[0]);
+    printf("%d\n", sum());
     return 0;
 }
 

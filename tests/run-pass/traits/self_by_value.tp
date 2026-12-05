@@ -3,6 +3,7 @@
 // 不写类型标注是必要的 —— `self` 的类型由 impl 的目标类型决定，用户不该重复一遍。
 // 注意和 `&self` 的区别：按值接收改的是副本，调用方看不到。
 
+import std.io.printf;
 struct Counter {
     value: i32,
 }
@@ -28,9 +29,9 @@ impl Api for Counter {
 
 fn main(): i32 {
     let counter: Counter = Counter { value: 7 };
-    print("%d %d\n", counter.value(), counter.scaled(3));
+    printf("%d %d\n", counter.value(), counter.scaled(3));
     counter.bump();
-    print("%d\n", counter.value());
+    printf("%d\n", counter.value());
     return 0;
 }
 

@@ -2,9 +2,10 @@
 // modules/notmember.tp 存在，但它没有 inner 成员，所以 `modules.notmember.inner`
 // 只能是模块路径，直接导入即可。早期实现会因为「两个文件都在」直接报歧义。
 import modules.notmember.inner;
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d\n", inner.other());
+    printf("%d\n", inner.other());
     return 0;
 }
 

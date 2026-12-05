@@ -26,6 +26,7 @@ import std.io.clear_screen;
 import std.io.read_key;
 import std.random.random;
 import std.thread.sleep_ms;
+import std.io.printf;
 
 const WIDTH: i32 = 10;
 const HEIGHT: i32 = 20;
@@ -233,7 +234,7 @@ fn draw(board: *i32, px: i32, py: i32, kind: i32, rot: i32, ghost_y: i32,
             }
             if (value == 0) { print("  "); }
             if (value == -1) { print("░░"); }
-            if (value > 0) { print("%s", cell_glyph(value)); }
+            if (value > 0) { printf("%s", cell_glyph(value)); }
         }
         print("│");
 
@@ -250,15 +251,15 @@ fn draw(board: *i32, px: i32, py: i32, kind: i32, rot: i32, ghost_y: i32,
                     }
                 }
                 if (preview_color != 0) {
-                    print("%s", cell_glyph(preview_color));
+                    printf("%s", cell_glyph(preview_color));
                 } else {
                     print("  ");
                 }
             }
         }
-        if (y == 4) { print("    分数 %d", score); }
-        if (y == 5) { print("    消行 %d", lines); }
-        if (y == 6) { print("    等级 %d", level); }
+        if (y == 4) { printf("    分数 %d", score); }
+        if (y == 5) { printf("    消行 %d", lines); }
+        if (y == 6) { printf("    等级 %d", level); }
         if (y == 7 && show_ghost != 0) { print("    落点 开"); }
         if (y == 7 && show_ghost == 0) { print("    落点 关"); }
         print("\n");
@@ -411,6 +412,6 @@ fn main(): i32 {
     // 收尾再画一帧，把最终的棋盘留在屏幕上（结束时不再画落点提示）。
     draw(&board[0], piece_x, piece_y, piece_kind, piece_rot, piece_y, 0,
          next_kind, score, lines, level, 0);
-    print("\n  游戏结束！最终分数 %d，共消 %d 行，到达等级 %d。\n", score, lines, level);
+    printf("\n  游戏结束！最终分数 %d，共消 %d 行，到达等级 %d。\n", score, lines, level);
     return 0;
 }

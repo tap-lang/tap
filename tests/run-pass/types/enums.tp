@@ -1,3 +1,4 @@
+import std.io.printf;
 enum Direction {
     Up,
     Down,
@@ -15,7 +16,7 @@ fn turn(value: Direction): Direction {
 fn main(): i32 {
     let direction: Direction = Direction.Left;
     if (turn(direction) == Direction.Right) {
-        print("%d %d\n", Direction.Up, Direction.Right);
+        printf("%d %d\n", Direction.Up, Direction.Right);
         return 0;
     }
     return 1;

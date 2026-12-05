@@ -1,9 +1,10 @@
 
+import std.io.printf;
 fn main() {
     print("斐波那契数列的递归实现\n");
     let n = 10;
     for(let i = 0; i <= n; i++) {
-        print("fib(%d) = %d\n", i, fibonacci_recursive(i));
+        printf("fib(%d) = %d\n", i, fibonacci_recursive(i));
     }
 }
 

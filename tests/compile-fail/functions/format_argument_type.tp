@@ -1,11 +1,18 @@
+import std.io.printf;
 fn main() {
-    print("value = %s\n", 42);
+    printf("value = %s\n", 42);
 }
 
 /** -- test
 - .stderr
 error: format '%s' expects a String value, but argument 1 is i32
---> tests/compile-fail/functions/format_argument_type.tp:2:27
+--> tests/compile-fail/functions/format_argument_type.tp:3:28
+   1  import std.io.printf;
+   2  fn main() {
+-> 3      printf("value = %s\n", 42);
+   4  }
+   5  
+   6  /** -- test
 - .exit
 1
 -- */

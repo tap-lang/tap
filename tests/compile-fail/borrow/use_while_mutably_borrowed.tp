@@ -1,7 +1,8 @@
+import std.io.printf;
 fn main(): i32 {
     let value: i32 = 1;
     let exclusive: &mut i32 = &mut value;
-    print("%d\n", value);
+    printf("%d\n", value);
     return exclusive[0];
 }
 

@@ -12,6 +12,7 @@
 // 运行：tap run examples/json_poc.tp
 
 import std.json as json;
+import std.io.printf;
 import std.parse as parse;
 import std.vec as vec;
 import std.vec.Vec;
@@ -308,25 +309,25 @@ fn main(): i32 {
     let source: String = "{\"name\":\"tap\",\"nums\":[1,2.5,-3e2],\"ok\":true,\"none\":null,\"nested\":{\"a\":[[]]}}";
 
     let root: Json = parse_value(source, 0);
-    print("parsed kind=%d pos=%llu len=%llu\n", root.kind, root.pos, source.len());
+    printf("parsed kind=%d pos=%llu len=%llu\n", root.kind, root.pos, source.len());
 
     let out: StringBuilder = sb.new();
     write_json(&mut out, &root);
-    print("reserialized: %s\n", out.to_string());
+    printf("reserialized: %s\n", out.to_string());
 
     // 新运算符让「找某个键」变得直接
     let keys: Vec<String> = root.keys;
     let values: Vec<Json> = root.values;
-    print("keys=%llu\n", keys.len());
+    printf("keys=%llu\n", keys.len());
     let i: uint = 0;
     while (i < keys.len()) {
         let v: &Json = values.get_ref(i);
         if (v.kind == 4 || v.kind == 5) {
-            print("  %s -> 容器 kind %d\n", keys.get(i), v.kind);
+            printf("  %s -> 容器 kind %d\n", keys.get(i), v.kind);
         } elseif (!(v.kind == 0)) {
-            print("  %s -> 标量 kind %d\n", keys.get(i), v.kind);
+            printf("  %s -> 标量 kind %d\n", keys.get(i), v.kind);
         } else {
-            print("  %s -> null\n", keys.get(i));
+            printf("  %s -> null\n", keys.get(i));
         }
         i++;
     }
@@ -350,7 +351,7 @@ fn main(): i32 {
 
     let built: StringBuilder = sb.new();
     write_json(&mut built, &document);
-    print("built: %s\n", built.to_string());
+    printf("built: %s\n", built.to_string());
 
     return 0;
 }

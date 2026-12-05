@@ -6,6 +6,7 @@
 import std.vec as vec;
 import std.vec.Vec;
 import std.memory as memory;
+import std.io.printf;
 
 struct Holder {
     inner: Vec<i32>,
@@ -20,9 +21,9 @@ fn main(): i32 {
         let v: Vec<i32> = vec.new();
         v.push(42);
         let h: Holder = Holder { inner: v, label: "held" };
-        print("%s=%d\n", h.label, h.inner.get(0));
+        printf("%s=%d\n", h.label, h.inner.get(0));
     }
-    print("after struct=%llu\n", memory.live_alloc_count() - baseline);
+    printf("after struct=%llu\n", memory.live_alloc_count() - baseline);
 
     // 数组元素：每个元素都是独立的 Vec。
     if (1 > 0) {
@@ -31,12 +32,12 @@ fn main(): i32 {
         let b: Vec<i32> = vec.new();
         b.push(2);
         let items: [Vec<i32>; 2] = [a, b];
-        print("items=%d,%d\n", items[0].get(0), items[1].get(0));
+        printf("items=%d,%d\n", items[0].get(0), items[1].get(0));
     }
-    print("after array=%llu\n", memory.live_alloc_count() - baseline);
+    printf("after array=%llu\n", memory.live_alloc_count() - baseline);
 
     // 数组作为函数实参整体移交。
-    print("after all=%llu\n", memory.live_alloc_count() - baseline);
+    printf("after all=%llu\n", memory.live_alloc_count() - baseline);
     return 0;
 }
 

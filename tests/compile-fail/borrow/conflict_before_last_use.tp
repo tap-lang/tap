@@ -1,8 +1,9 @@
 // NLL 只把借用的寿命缩到「最后一次使用」。在最后一次使用之前读源对象，照样报错。
+import std.io.printf;
 fn main(): int {
     let value: i32 = 1;
     let r: &mut i32 = &mut value;
-    print("%d\n", value);
+    printf("%d\n", value);
     r[0] = 5;
     return 0;
 }
@@ -10,7 +11,14 @@ fn main(): int {
 /** -- test
 - .stderr
 error: 'value' is mutably borrowed and cannot be used here
-conflict_before_last_use.tp:5:19
+--> tests/compile-fail/borrow/conflict_before_last_use.tp:6:20
+   3  fn main(): int {
+   4      let value: i32 = 1;
+   5      let r: &mut i32 = &mut value;
+-> 6      printf("%d\n", value);
+   7      r[0] = 5;
+   8      return 0;
+   9  }
 - .exit
 1
 -- */

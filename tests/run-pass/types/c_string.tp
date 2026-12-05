@@ -1,15 +1,16 @@
+import std.io.printf;
 extern fn strlen(value: c_string): uint;
 const RAW_GREETING: c_string = "tap";
 
 fn main(): i32 {
     let text: String = "hello";
     let raw: c_string = text;
-    print("%llu %s\n", strlen(raw), raw);
+    printf("%llu %s\n", strlen(raw), raw);
 
     let restored: String = raw as String;
-    print("%llu %s\n", restored.len(), restored);
-    print("%llu %s\n", strlen("literal"), RAW_GREETING);
-    print("%llu %llu\n", sizeof(c_string), sizeof(String));
+    printf("%llu %s\n", restored.len(), restored);
+    printf("%llu %s\n", strlen("literal"), RAW_GREETING);
+    printf("%llu %llu\n", sizeof(c_string), sizeof(String));
     return 0;
 }
 

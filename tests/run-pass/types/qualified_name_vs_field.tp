@@ -6,6 +6,7 @@
 // 以前 parser 把所有点号都拼成一个字符串，靠下游各自 strchr 猜；现在字段链是
 // NODE_FIELD_ACCESS，猜错了这里就会编译失败或算错值。
 import std.math as math;
+import std.io.printf;
 
 enum Color {
     Red,
@@ -38,17 +39,17 @@ fn main(): i32 {
     };
 
     // 字段链
-    print("value: %d\n", box.value);
-    print("nested: %d\n", box.label.value);
+    printf("value: %d\n", box.value);
+    printf("nested: %d\n", box.label.value);
 
     // 模块成员：函数和常量
-    print("abs: %d\n", math.abs(-7));
-    print("pi: %d\n", math.PI > 3.0);
+    printf("abs: %d\n", math.abs(-7));
+    printf("pi: %d\n", math.PI > 3.0);
 
     // 枚举成员和字段链在同一行里
-    print("red: %d\n", box.color == Color.Red);
+    printf("red: %d\n", box.color == Color.Red);
 
-    print("describe: %d\n", describe(&box));
+    printf("describe: %d\n", describe(&box));
     return 0;
 }
 

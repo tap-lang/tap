@@ -2,13 +2,14 @@
 // 这是借用检查对 Vec 最实际的一次拦截。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 fn main(): i32 {
     let values: Vec<i32> = vec.new();
     values.push(1);
     let held: &i32 = values.get_ref(0);
     values.push(2);
-    print("%d\n", *held);
+    printf("%d\n", *held);
     return 0;
 }
 

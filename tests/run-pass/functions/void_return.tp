@@ -5,11 +5,12 @@
 //
 // C 的 void 函数也终于能按真实签名声明（下面 srand 返回 void），
 // 不必借一个假的 `: i32` —— 假返回类型在 tap 侧读返回值时会读到寄存器垃圾。
+import std.io.printf;
 extern fn srand(seed: u32);
 
 // 无返回值函数：落到末尾就是 ret void。
 fn report(label: c_string) {
-    print("%s\n", label);
+    printf("%s\n", label);
 }
 
 // 裸 `return;`：无返回值函数里的提前退出。
@@ -28,7 +29,7 @@ fn twice(action: *fn(i32), value: i32) {
 }
 
 fn show(value: i32) {
-    print("value=%d\n", value);
+    printf("value=%d\n", value);
 }
 
 // void main：省略返回类型，进程以 0 退出。

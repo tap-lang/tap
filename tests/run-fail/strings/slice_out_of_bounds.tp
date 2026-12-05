@@ -1,6 +1,7 @@
+import std.io.printf;
 fn main(): i32 {
     let value: String = "hello";
-    print("%s\n", value.slice(1, 6));
+    printf("%s\n", value.slice(1, 6));
     return 0;
 }
 

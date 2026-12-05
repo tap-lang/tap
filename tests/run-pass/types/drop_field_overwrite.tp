@@ -11,6 +11,7 @@
 import std.vec as vec;
 import std.vec.Vec;
 import std.memory as memory;
+import std.io.printf;
 
 extern fn __tap_string_live_count(): u64;
 
@@ -30,16 +31,16 @@ fn main(): i32 {
         holder.name = "second" + "?";
         holder.items = vec.new<i32>();
         vec.push(&mut holder.items, 2);
-        print("%s %llu\n", holder.name, holder.items.len());
+        printf("%s %llu\n", holder.name, holder.items.len());
 
         // 数组元素：元素是 String。
         let names: [String; 2] = ["a" + "1", "b" + "2"];
         names[0] = "c" + "3";
-        print("%s %s\n", names[0], names[1]);
+        printf("%s %s\n", names[0], names[1]);
     }
 
-    print("strings=%lld\n", (__tap_string_live_count() - string_base) as i64);
-    print("allocs=%lld\n", (memory.live_alloc_count() - alloc_base) as i64);
+    printf("strings=%lld\n", (__tap_string_live_count() - string_base) as i64);
+    printf("allocs=%lld\n", (memory.live_alloc_count() - alloc_base) as i64);
     return 0;
 }
 

@@ -2,11 +2,12 @@
 import std.json;
 import std.string_builder as sb;
 import std.string_builder.StringBuilder;
+import std.io.printf;
 
 fn main(): i32 {
-    print("quoted: %s\n", json.escape_quoted("hi"));
-    print("bare: %s\n", json.escape("a\"b\\c"));
-    print("shorts: %s\n", json.escape("x\ty\nz"));
+    printf("quoted: %s\n", json.escape_quoted("hi"));
+    printf("bare: %s\n", json.escape("a\"b\\c"));
+    printf("shorts: %s\n", json.escape("x\ty\nz"));
 
     // 控制字符一律转义；0x7F 不是控制字符，按规范原样透传。
     let ctrl: StringBuilder = sb.new();
@@ -15,13 +16,13 @@ fn main(): i32 {
     ctrl.append_byte(12);
     ctrl.append_byte(31);
     let raw: String = ctrl.to_string();
-    print("ctrl: %s\n", json.escape_quoted(raw));
+    printf("ctrl: %s\n", json.escape_quoted(raw));
 
     let del: StringBuilder = sb.new();
     del.append_byte(127);
     let del_raw: String = del.to_string();
     let del_escaped: String = json.escape_quoted(del_raw);
-    print("del passthrough: len=%llu\n", del_escaped.len());
+    printf("del passthrough: len=%llu\n", del_escaped.len());
 
     // 反转义：短形式、\uXXXX（2 字节 / 3 字节）、代理对、\/。
     let nl: Result<String, String> = json.unescape("a\\nb");
@@ -31,10 +32,10 @@ fn main(): i32 {
     let nl_text: String = unwrap_or(nl, "");
     let uni_text: String = unwrap_or(uni, "");
     let emoji_text: String = unwrap_or(emoji, "");
-    print("nl: ok=%d len=%llu\n", is_ok(nl), nl_text.len());
-    print("unicode: ok=%d text=%s len=%llu\n", is_ok(uni), uni_text, uni_text.len());
-    print("surrogate: ok=%d len=%llu\n", is_ok(emoji), emoji_text.len());
-    print("solidus: ok=%d\n", is_ok(solidus));
+    printf("nl: ok=%d len=%llu\n", is_ok(nl), nl_text.len());
+    printf("unicode: ok=%d text=%s len=%llu\n", is_ok(uni), uni_text, uni_text.len());
+    printf("surrogate: ok=%d len=%llu\n", is_ok(emoji), emoji_text.len());
+    printf("solidus: ok=%d\n", is_ok(solidus));
 
     // 非法输入：未知转义、孤立代理、截断、结尾裸反斜杠。
     let bad1: Result<String, String> = json.unescape("\\q");
@@ -42,7 +43,7 @@ fn main(): i32 {
     let bad3: Result<String, String> = json.unescape("\\uDE00");
     let bad4: Result<String, String> = json.unescape("\\u12");
     let bad5: Result<String, String> = json.unescape("\\");
-    print("invalid: %d %d %d %d %d\n",
+    printf("invalid: %d %d %d %d %d\n",
         is_err(bad1), is_err(bad2), is_err(bad3),
         is_err(bad4), is_err(bad5));
 
@@ -51,12 +52,12 @@ fn main(): i32 {
         Result.Ok(text) => "ok",
         Result.Err(message) => message,
     };
-    print("why: %s\n", why);
+    printf("why: %s\n", why);
 
     // escape 与 unescape 互为逆运算。
     let back: Result<String, String> = json.unescape(json.escape(raw));
     let back_text: String = unwrap_or(back, "");
-    print("roundtrip: ok=%d same=%d\n",
+    printf("roundtrip: ok=%d same=%d\n",
         is_ok(back), back_text.len() == raw.len());
     return 0;
 }

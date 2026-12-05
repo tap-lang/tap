@@ -8,6 +8,7 @@ import std.vec.Vec;
 import std.fs as fs;
 import std.fs.File;
 import std.memory as memory;
+import std.io.printf;
 
 fn main(): i32 {
     let path: String = "std_drop_owned.tmp";
@@ -19,7 +20,7 @@ fn main(): i32 {
     }
     let loaded: Result<String, String> = fs.read_text(path);
     let text: String = unwrap_or(loaded, "");
-    print("content=%s\n", text);
+    printf("content=%s\n", text);
     fs.remove(path);
 
     // Vec：作用域退出自动释放内部缓冲区。
@@ -28,9 +29,9 @@ fn main(): i32 {
         let v: Vec<i32> = vec.new();
         v.push(1);
         v.push(2);
-        print("vec len=%llu\n", v.len());
+        printf("vec len=%llu\n", v.len());
     }
-    print("live after scope=%llu\n", memory.live_alloc_count() - baseline);
+    printf("live after scope=%llu\n", memory.live_alloc_count() - baseline);
 
     // 循环：每轮新建的 Vec 都在本轮末尾释放，不随迭代次数累积。
     for (let i: i32 = 0; i < 8; i++) {
@@ -38,7 +39,7 @@ fn main(): i32 {
         v.push(i);
         v.push(i + 1);
     }
-    print("live after loop=%llu\n", memory.live_alloc_count() - baseline);
+    printf("live after loop=%llu\n", memory.live_alloc_count() - baseline);
     return 0;
 }
 

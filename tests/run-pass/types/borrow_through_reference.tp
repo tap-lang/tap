@@ -9,6 +9,7 @@
 
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 struct Point { x: i32, y: i32 }
 
@@ -23,7 +24,7 @@ fn receiver_last_use(): i32 {
     let values: Vec<i32> = vec.new();
     values.push(1);
     let held: &Vec<i32> = &values;
-    print("%llu\n", held.len());
+    printf("%llu\n", held.len());
     // held 最后一次使用就是上面那句，借用已经还回去了。
     values.push(2);
     return 0;
@@ -31,7 +32,7 @@ fn receiver_last_use(): i32 {
 
 fn main(): i32 {
     let point: Point = Point { x: 1, y: 2 };
-    print("%d\n", sibling_field(&mut point));
+    printf("%d\n", sibling_field(&mut point));
     receiver_last_use();
     return 0;
 }

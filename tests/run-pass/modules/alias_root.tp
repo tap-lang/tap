@@ -4,9 +4,10 @@
 // 这里故意让 fixtures/aliasmod/only.tp 也存在（返回 99）：别名必须**独占**，
 // 不能被同名的普通根抢先，否则输出会变成 99。
 import aliasmod.only;
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d\n", only.marker());
+    printf("%d\n", only.marker());
     return 0;
 }
 

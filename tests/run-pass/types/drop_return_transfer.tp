@@ -8,6 +8,7 @@
 import std.vec as vec;
 import std.vec.Vec;
 import std.memory as memory;
+import std.io.printf;
 
 extern fn __tap_string_live_count(): u64;
 
@@ -43,7 +44,7 @@ fn main(): i32 {
             let kind: Kind = make_kind();
             match (kind) {
                 Kind.Hold(payload) => {
-                    print("%s %llu %s %llu\n", holder.name, holder.items.len(),
+                    printf("%s %llu %s %llu\n", holder.name, holder.items.len(),
                           payload.name, payload.items.len());
                 }
                 Kind.Empty => {
@@ -57,11 +58,11 @@ fn main(): i32 {
             Kind.Hold(payload) => payload,
             Kind.Empty => Holder { name: "", items: vec.new<i32>() },
         };
-        print("moved=%s %llu\n", moved.name, moved.items.len());
+        printf("moved=%s %llu\n", moved.name, moved.items.len());
     }
 
-    print("strings=%lld\n", (__tap_string_live_count() - string_base) as i64);
-    print("allocs=%lld\n", (memory.live_alloc_count() - alloc_base) as i64);
+    printf("strings=%lld\n", (__tap_string_live_count() - string_base) as i64);
+    printf("allocs=%lld\n", (memory.live_alloc_count() - alloc_base) as i64);
     return 0;
 }
 

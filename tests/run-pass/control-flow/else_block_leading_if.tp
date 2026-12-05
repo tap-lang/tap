@@ -8,6 +8,7 @@
 // 条件刻意取自函数参数，避免常量折叠把分支提前算掉。
 
 // else 块首条是 if，后面还有两条累加。
+import std.io.printf;
 fn leading_if(value: i32): i32 {
     let total: i32 = 0;
     if (value == 0) {
@@ -68,15 +69,15 @@ fn early_return(value: i32): i32 {
 }
 
 fn main(): i32 {
-    print("leading_if: %d %d %d\n",
+    printf("leading_if: %d %d %d\n",
         leading_if(0), leading_if(5), leading_if(20));
-    print("leading_chain: %d %d %d %d\n",
+    printf("leading_chain: %d %d %d %d\n",
         leading_chain(-1), leading_chain(0), leading_chain(1), leading_chain(5));
-    print("after_first_if: %d %d %d\n",
+    printf("after_first_if: %d %d %d\n",
         after_first_if<i32>(0, 7, 9),
         after_first_if<i32>(-1, 7, 9),
         after_first_if<i32>(5, 7, 9));
-    print("early_return: %d %d %d\n",
+    printf("early_return: %d %d %d\n",
         early_return(0), early_return(5), early_return(20));
     return 0;
 }

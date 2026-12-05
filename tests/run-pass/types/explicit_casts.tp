@@ -1,4 +1,5 @@
 // 显式标量转换：整数、bool、String，以及浮点数到 String。
+import std.io.printf;
 fn main(): i32 {
     let x: i32 = true as i32;
     let ok: bool = 1 as bool;
@@ -40,13 +41,13 @@ fn main(): i32 {
     let i128_text: String = i128_max as String;
     let u128_text: String = u128_max as String;
     let i128_negative_text: String = i128_negative as String;
-    print("%d %d %s %d %s %s %d %d\n",
+    printf("%d %d %s %d %s %s %d %d\n",
           x, ok, s, a, s2, b, b2, zero);
-    print("%d %d %s %d\n", false_i32, false_bool, false_text, false_from_text);
-    print("%s %s %s %s %s %s %s %s %s %s\n",
+    printf("%d %d %s %d\n", false_i32, false_bool, false_text, false_from_text);
+    printf("%s %s %s %s %s %s %s %s %s %s\n",
           int_text, uint_text, i8_text, u8_text, i16_text,
           u16_text, i32_text, u32_text, i64_text, u64_text);
-    print("%s\n%s\n%s\n%s\n", i128_text, u128_text, i128_negative_text, false_text);
+    printf("%s\n%s\n%s\n%s\n", i128_text, u128_text, i128_negative_text, false_text);
     return 0;
 }
 

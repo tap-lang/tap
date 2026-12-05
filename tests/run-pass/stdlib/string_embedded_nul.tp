@@ -1,5 +1,6 @@
 import std.byte_vec as bytes;
 import std.byte_vec.ByteVec;
+import std.io.printf;
 
 fn main(): i32 {
     let buffer: ByteVec = bytes.new();
@@ -8,14 +9,14 @@ fn main(): i32 {
     buffer.push(98);
 
     let value: String = buffer.to_string();
-    print("%llu %u %u %u\n", value.len(), value.byte_at(0),
+    printf("%llu %u %u %u\n", value.len(), value.byte_at(0),
           value.byte_at(1), value.byte_at(2));
 
     let middle: String = value.slice(1, 2);
-    print("%llu %u\n", middle.len(), middle.byte_at(0));
+    printf("%llu %u\n", middle.len(), middle.byte_at(0));
 
     let joined: String = value + "x";
-    print("%llu %u\n", joined.len(), joined.byte_at(1));
+    printf("%llu %u\n", joined.len(), joined.byte_at(1));
     return buffer.free();
 }
 

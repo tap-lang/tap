@@ -4,6 +4,7 @@
 // 只对 `&mut x` 字面量放行是不够的 —— 手里已经拿着一个 `&mut T` 变量时
 // （函数参数最常见）同样得能用。
 
+import std.io.printf;
 struct Point { x: i32 }
 
 trait Peek {
@@ -33,7 +34,7 @@ fn use_mut(point: &mut Point): i32 {
 
 fn main(): i32 {
     let point: Point = Point { x: 3 };
-    print("%d\n", use_mut(&mut point));
+    printf("%d\n", use_mut(&mut point));
     return 0;
 }
 

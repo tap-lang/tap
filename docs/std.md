@@ -26,7 +26,7 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 | --- | --- |
 | `panic(message: String): i32` | 打印 `panic: <message>` 到标准错误并以状态 `1` 终止；不会返回 |
 | `exit(code: i32): i32` | 以状态码 `code` 终止程序；不打印任何东西，不会返回 |
-| `print(format: String, ...): i32` | 写标准输出；单实参时按类型自动挑格式串，返回写出的字符数 |
+| `print(template: String, ...): i32` | 写标准输出；格式串用 `{}` 占位符（见下），返回写出的字符数 |
 | `Display` | 用户可读的文本表示；实现 `fn to_string(&self): String` 后 `print(value)` 会自动调用 |
 | `Result<T, E>` | 可恢复错误的类型：`Ok(T)` 或 `Err(E)` |
 | `is_ok(value): bool` / `is_err(value): bool` | 判断 `Result` 成功或失败 |
@@ -51,22 +51,38 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 
 两者都不会返回，都走 libc 的 `exit`，所以已经写进标准输出缓冲区、还没落盘的内容会被刷新出来。
 
-### printf 与 print 的分工
+### print 与 printf
 
-标准输出有两条路，底层都走 Runtime 的 `__tap_printf`（内部是 `vfprintf(stdout, ...)`）：
+分工是：`print` 用 `{}`，`printf` 用 C 风格。
 
-- **`print`**：在 Prelude 里，零导入。
-- **`printf`**：在 `std.io` 里，要 `import std.io;` 之后按 `io.printf(...)` 调用。
+| | 占位符 | 适用场合 |
+| --- | --- | --- |
+| `print` | `{}` | 日常输出、快速调试（零导入） |
+| `printf` | `%d` / `%05.2f` / `%x` / `%%` | 需要精确控制宽度、精度、进制（要 `import std.io`） |
 
-`__tap_printf` 的 extern 声明放在 Prelude（`print` 必须总能转发到它），`std.io` 的 `printf` 直接
-引用那份声明。两者都是「变参 + 一句纯转发」的普通函数：
+`print` 不接受 C 风格转换符，也不会静默降级：格式串里的 `%d` 直接报错并指向 `printf`。
+格式串还必须是字面量 —— 运行时拼出来的串编译器看不到里面的 `{}`，同样报错。
+
+```tap
+print("{} of {}\n", 3, 4);          // 3 of 4
+io.printf("%05.2f\n", 3.14159);     // 03.14
+```
+
+标准输出有两条路，Runtime 侧也分了两个入口（内部都是 `vfprintf(stdout, ...)`）：
+
+- **`print`**：在 Prelude 里，零导入，收 `{}` 模板 → `__tap_print`。
+- **`printf`**：在 `std.io` 里，要 `import std.io;` 之后按 `io.printf(...)` 调用，收 C 格式串 → `__tap_printf`。
+
+两个 `__tap_*` 的 extern 声明都放在 Prelude（`print` 必须总能转发到它），`std.io` 的 `printf`
+直接引用那份声明。tap 侧都是「变参 + 一句纯转发」的普通函数，但转发目标不同：
 
 ```text
 // std/prelude.tp
 extern fn __tap_printf(format: c_string, ...): i32;
+extern fn __tap_print(template: c_string, ...): i32;
 
-fn print(format: String, ...): i32 {
-    return __tap_printf(format, ...);
+fn print(template: String, ...): i32 {
+    return __tap_print(template, ...);
 }
 
 // std/io.tp
@@ -75,25 +91,41 @@ pub fn printf(format: String, ...): i32 {
 }
 ```
 
+两个入口的实现在 Runtime 里暂时相同，但语义不同：`__tap_print` 收到的模板已经被编译器
+改写干净（`{}` → `%s`、实参转成 String），`__tap_printf` 收到的是调用方原样写的 C 格式串。
+分成两个符号，是为了将来 `print` 做行缓冲或扩格式时不用动 `printf`。
+
 `print` 不是编译器内建语句，而是 Prelude 里的普通函数，所以它有返回值（写出的字符数）、
-也能出现在表达式位置（`let n = print("hi\n");` 是合法的）。
+也能出现在表达式位置（`let n = print("hi\n");` 是合法的）。不带格式串的 `print(value)`
+是 `print("{}", value)` 的简写。
 
-两者的差异只有一处：
+### `print` 的 `{}` 占位符
 
-| | 第一个实参不是字符串字面量时 | 适用场合 |
-| --- | --- | --- |
-| `print` | 编译器按实参类型自动挑格式串，`print(42)` 等价于 `printf("%d", 42)` | 日常输出、快速调试（零导入） |
-| `printf` | 照常当成格式串用，类型不匹配就报错 | 需要精确控制格式：`%05d`、`%.3f`、`%x`、`%c`、`%%`（要 `import std.io`） |
+`print` 面向日常输出，格式串里用 `{}`：
 
-其余情况（第一个实参是字符串字面量）两者**完全等价**，`print` 只是少打几个字母、少一个 import。
+```tap
+let name: String = "tap";
+let count: i32 = 42;
+print("{} rows from {}\n", count, name);
+```
 
-自动挑格式支持字符串变量：`print(value)` 等价于 `print("%s", value)`。需要和其他内容
-一起输出或精确控制格式时，仍应显式写格式串。
+每个 `{}` 按出现顺序消费一个实参，按类型转成文本：
+
+| 实参类型 | 转换方式 |
+| --- | --- |
+| `String` / `c_string` | 直接输出 |
+| 整数 / 浮点 / `bool` / `char` | `as String`（`2.5` 不会补成 `2.500000`） |
+| 实现了 `Display` 的 struct / enum | 调用 `to_string()` |
+| 指针 / 数组 / 未实现 `Display` 的类型 | 编译错误 |
+
+`{{` / `}}` 输出字面量花括号；单独的 `%`（后面不跟转换符）原样输出，所以 `"100% done"`
+不用转义。格式串**必须是字面量** —— 编译器要在编译期数出 `{}` 的个数、把对应实参转成
+字符串；运行时拼出来的串看不到内容，`{}` 不会被替换。
 
 ### Display 与自定义类型
 
-`print(value)` 的单实参形态遇到具名类型（struct / enum）时，会查找 `to_string` 方法；
-找到就调用它，再按 `%s` 输出。这个约定由 Prelude 的 `Display` trait 提供：
+`{}` 遇到具名类型（struct / enum）时，会查找 `to_string` 方法；找到就调用它，把返回的
+字符串填进占位符。这个约定由 Prelude 的 `Display` trait 提供：
 
 ```text
 pub trait Display {
@@ -111,7 +143,8 @@ impl Display for Point {
 }
 
 let p: Point = Point { x: 1, y: 2 };
-print(p);   // (1, 2)
+print(p);               // (1, 2)
+print("p={}\n", p);     // p=(1, 2)
 ```
 
 `std.vec` 为 `Vec<T: Display>` 实现了 `to_string`，所以元素类型实现了 Display 的 Vec
@@ -131,6 +164,8 @@ print(points);   // [(1, 2), (3, 4)]
   String，或显式拼格式串。
 - `print` 的改写发生在单态化阶段，所以 `to_string` 是泛型模板（`Vec<T>`、`Box<T>`）时
   也能正常实例化。
+- `{}` 里直接写结构体字面量会报 `cannot resolve the receiver`：方法接收者要求可寻址，
+  先绑定到变量再打印。
 
 ### `...` 与变参转发
 
@@ -324,7 +359,7 @@ import std.random;         // 也可以 import std.random.*; 或 import std.rand
 fn main(): i32 {
     // random 已不在 Prelude，必须显式导入。
     let value: i32 = random.random(100);
-    print("%d\n", value);
+    print("{}\n", value);
     return 0;
 }
 ```
@@ -336,7 +371,7 @@ import std.thread;           // 也可以 import std.thread.*; 或 import std.th
                              // 那样就能按裸名 sleep_ms(16) 调用。
 fn main(): i32 {
     // sleep_ms 已不在 Prelude，必须显式导入。
-    print("%d\n", thread.sleep_ms(16));
+    print("{}\n", thread.sleep_ms(16));
     return 0;
 }
 ```
@@ -350,12 +385,12 @@ import std.vec.Vec;
 
 fn main(): i32 {
     let values: Vec<String> = env.args();
-    print("%d\n", env.argc());
-    print("%s\n", values.get(1));
-    print("%s\n", env.var("PATH"));
+    print("{}\n", env.argc());
+    print("{}\n", values.get(1));
+    print("{}\n", env.var("PATH"));
 
     let entries: Vec<String> = env.vars();
-    print("%s\n", entries.get(0));
+    print("{}\n", entries.get(0));
 
     // 容器在堆上，用完要自己释放。
     vec.free(values);
@@ -406,7 +441,7 @@ fn main(): i32 {
     values.push(10);
     values.push(20);
     values.set(1, 22);
-    print("%llu %d\n", values.len(), values.get(1));
+    print("{} {}\n", values.len(), values.get(1));
     return values.free();
 }
 ```
@@ -459,8 +494,8 @@ fn main(): i32 {
     values.push("hello");
     values.push("tap");
 
-    print("%llu\n", values.len());
-    print("%s %s\n", values.get(0), values.get(1));
+    print("{}\n", values.len());
+    print("{} {}\n", values.get(0), values.get(1));
 
     values.free();
     return 0;
@@ -481,7 +516,7 @@ fn main(): i32 {
     let buffer: ByteVec = bytes.with_capacity(4);
     buffer.extend("hello");
     buffer.push(33);
-    print("%s\n", buffer.to_string());
+    print("{}\n", buffer.to_string());
     return buffer.free();
 }
 ```
@@ -502,7 +537,7 @@ fn main(): i32 {
     output.append("{\"name\":\"");
     output.append("tap");
     output.append("\"}");
-    print("%s\n", output.to_string());
+    print("{}\n", output.to_string());
     return output.free();
 }
 ```
@@ -520,15 +555,15 @@ import std.parse;
 
 fn main(): i32 {
     let parsed: Result<i64, String> = parse.parse_i64("-456");
-    print("value=%lld text=%s\n",
+    print("value={} text={}\n",
         unwrap_or(parsed, 0), parse.format_i64(unwrap_or(parsed, 0)));
 
     let ratio: Result<f64, String> = parse.parse_f64("1.5e-3");
-    print("ratio=%f\n", unwrap_or(ratio, 0.0));
+    print("ratio={}\n", unwrap_or(ratio, 0.0));
 
     // format_f64 取最短的、能往返的表示，不补齐到固定小数位。
     let tenth: Result<f64, String> = parse.parse_f64("0.1");
-    print("text=%s\n", parse.format_f64(unwrap_or(tenth, 0.0)));
+    print("text={}\n", parse.format_f64(unwrap_or(tenth, 0.0)));
     return 0;
 }
 ```
@@ -542,7 +577,7 @@ fn main(): i32 {
 
 ```text
 let parsed: Result<i64, String> = parse.parse_i64(text);
-print("%lld\n", unwrap_or(parsed, 0));
+print("{}\n", unwrap_or(parsed, 0));
 ```
 
 `format_f64` 取最短的、能往返的表示：`0.1` 输出 `0.1`，圆周率输出 `3.141592653589793`，
@@ -564,20 +599,20 @@ import std.string_builder.StringBuilder;
 
 fn main(): i32 {
     // 输出：转义并补上两侧引号，结果可以直接放进 JSON
-    print("%s\n", json.escape_quoted("say \"hi\"\n"));
+    print("{}\n", json.escape_quoted("say \"hi\"\n"));
 
     // 增量拼接时用 append_quoted，省掉每段字符串的临时对象
     let out: StringBuilder = sb.new();
     json.append_quoted(&mut out, "key");
     out.append(":");
     json.append_quoted(&mut out, "va\\lue");
-    print("%s\n", out.to_string());
+    print("{}\n", out.to_string());
 
     // 输入：反转义，非法转义序列通过 ok 报告
     let decoded: Result<String, String> = json.unescape("a\\u0041\\uD83D\\uDE00b");
     // 字段访问要先绑定到变量，不能在字段链上直接调方法。
     let text: String = unwrap_or(decoded, "");
-    print("len=%llu\n", text.len());
+    print("len={}\n", text.len());
     return 0;
 }
 ```
@@ -609,8 +644,8 @@ fn main(): i32 {
     let input: File = fs.open("notes.txt", "rb");
     let first: String = fs.read(&input, 5);
     let rest: String = fs.read_all(&input);
-    print("%s|%s eof=%d\n", first, rest, fs.eof(&input));
-    print("close=%d\n", fs.close(&mut input));
+    print("{}|{} eof={}\n", first, rest, fs.eof(&input));
+    print("close={}\n", fs.close(&mut input));
     return fs.remove("notes.txt");
 }
 ```
@@ -658,9 +693,9 @@ let notes: String = unwrap_or(loaded, "");
 import std.io;
 
 fn main(): i32 {
-    // print 在 Prelude 里，零导入；它不做格式串检查，单实参时按类型自动挑格式。
-    print("processing...\n");
-    // 需要自己写格式串时用 io.printf，语义和 libc 的 printf 一致。
+    // print 在 Prelude 里，零导入，格式串用 {} 占位符。
+    print("processing {} item(s)...\n", 1);
+    // 需要 C 风格格式（宽度、精度、进制）时用 io.printf，语义和 libc 的 printf 一致。
     io.printf("value=%d ratio=%.3f\n", 42, 1.5);
     // 诊断信息走标准错误。
     io.eprintf("warning: %s is missing, using default %d\n", "config", 0);
@@ -685,9 +720,9 @@ fn main(): i32 {
   `ENABLE_VIRTUAL_TERMINAL_PROCESSING`。输出被重定向到文件时转义序列会原样写进去，
   管道里的程序不要调用它。
 
-- **`printf` 不在 Prelude**，要显式导入。标准输出零导入的那条是 `print`：它同样是转发到
-  Runtime 的标准输出，只是不做格式串检查、单实参时按类型自动挑格式串。日常输出用 `print`，
-  需要精确控制格式（`%05d`、`%.3f`、`%x`、`%s`）用 `io.printf`。
+- **`printf` 不在 Prelude**，要显式导入。标准输出零导入的那条是 `print`，格式串用 `{}`：
+  每个 `{}` 按类型自动转成文本（标量走 `as String`，具名类型走 `Display` 的 `to_string`）。
+  日常输出用 `print`，需要精确控制格式（`%05d`、`%.3f`、`%x`）用 `io.printf`。
 - **`eprintf` 只写不终止**——要「报告并终止」用 `panic`（补 `panic: ` 前缀、退出码固定 `1`），
   要「可恢复的错误」仍应优先用 `Result` 交给调用方。
 
@@ -712,7 +747,7 @@ fn main(): i32 {
     net.send_text(&client, "ping");
     let buffer: [u8; 64] = [0; 64];
     let count: i64 = net.receive(&peer, &buffer[0], 64);
-    print("got %lld bytes\n", count);
+    print("got {} bytes\n", count);
 
     // 关闭是原地写回：fd 变成 -1，之后 is_open 立刻返回 false。
     net.close_socket(&mut client);
@@ -788,7 +823,7 @@ let value: i64 = match (parsed) {
     Result.Ok(number) => number,
     Result.Err(message) => 0,
 };
-print("%lld\n", unwrap_or(parsed, 0));
+print("{}\n", unwrap_or(parsed, 0));
 ```
 
 **失败就终止**用 `panic`（Prelude 提供，无需导入）：打印 `panic: <message>` 到标准错误，
@@ -799,17 +834,17 @@ print("%lld\n", unwrap_or(parsed, 0));
 
 ```text
 let number: Result<i64, String> = parse.parse_i64(text);
-print("%lld\n", unwrap(number));                       // 失败时 panic，用 Err 的信息
-print("%lld\n", expect(number, "config must be int")); // 失败时 panic，用指定的信息
+print("{}\n", unwrap(number));                       // 失败时 panic，用 Err 的信息
+print("{}\n", expect(number, "config must be int")); // 失败时 panic，用指定的信息
 ```
 
 辅助函数也可以写成**方法调用**：它们在 Prelude 里是无限定名的，而接收者类型匹配第一个
 参数，所以 `parsed.is_ok()` 会解析到 `is_ok(parsed)`。
 
 ```text
-print("%d\n", parsed.is_ok());
-print("%lld\n", parsed.unwrap_or(0));
-print("%lld\n", parsed.unwrap());
+print("{}\n", parsed.is_ok());
+print("{}\n", parsed.unwrap_or(0));
+print("{}\n", parsed.unwrap());
 ```
 
 注意 `unwrap` / `expect` 只对 `Result<T, String>` 生效；其他错误类型请自己 `match`。

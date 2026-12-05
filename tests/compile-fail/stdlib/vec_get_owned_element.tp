@@ -5,13 +5,14 @@
 // 引用拿出来用（get_ref）。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 fn main(): i32 {
     let inner: Vec<i32> = vec.new<i32>();
     let outer: Vec<Vec<i32>> = vec.new<Vec<i32>>();
     vec.push<Vec<i32>>(&mut outer, inner);
     let copy: Vec<i32> = vec.get<Vec<i32>>(&outer, 0);
-    print("%d\n", copy.get(0));
+    printf("%d\n", copy.get(0));
     return 0;
 }
 

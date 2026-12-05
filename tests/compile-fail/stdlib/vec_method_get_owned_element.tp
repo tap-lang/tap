@@ -5,6 +5,7 @@
 // 运行时 double free（examples/json_poc.tp 就是这么崩的，编译期一声不响）。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 struct Bag {
     label: String,
@@ -15,7 +16,7 @@ fn main(): i32 {
     let list: Vec<Bag> = vec.new<Bag>();
     vec.push(&mut list, Bag { label: "x", items: vec.new<i32>() });
     let copy: Bag = list.get(0);
-    print("%llu\n", copy.items.len());
+    printf("%llu\n", copy.items.len());
     return 0;
 }
 

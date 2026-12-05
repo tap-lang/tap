@@ -1512,6 +1512,23 @@ int32_t __tap_printf(const char *format, ...) {
     return written;
 }
 
+// Prelude 的 print 专用入口。
+//
+// 当前实现和 __tap_printf 一致，但两者是**不同语义的入口**：printf 收调用方写的 C 格式串，
+// print 收的是编译器改写过的模板（`{}` 已换成 `%s`、实参已转成 String）。分成两个符号，
+// 是为了让这层区别落在 ABI 上而不是只写在注释里 —— 将来 print 要做行缓冲、要支持更宽的
+// 格式，或者要把 `{}` 的展开挪到运行时，改这里就行，printf 的行为不受影响。
+//
+// 实现上仍走 vfprintf：print 的模板在编译期已经是合法的 C 格式串。
+int32_t __tap_print(const char *template, ...) {
+    if (!template) return -1;
+    va_list arguments;
+    va_start(arguments, template);
+    int written = vfprintf(stdout, template, arguments);
+    va_end(arguments);
+    return written;
+}
+
 // 格式化输出到标准错误，格式串语义和 printf 完全一致（内部是 vfprintf(stderr, ...)）。
 // 返回写出的字符数，出错时为负数。
 //

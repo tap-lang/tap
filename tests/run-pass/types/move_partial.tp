@@ -4,6 +4,7 @@
 // value.keys;` 这种「把一个结构体拆成几份拿走」的写法就没法写了。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 struct Pair {
     left: Vec<i32>,
@@ -27,7 +28,7 @@ fn main(): i32 {
     // 两个字段分别搬走，互不影响。
     let left: Vec<i32> = pair.left;
     let right: Vec<i32> = pair.right;
-    print("left=%lld right=%lld\n", drain(left), drain(right));
+    printf("left=%lld right=%lld\n", drain(left), drain(right));
     return 0;
 }
 

@@ -1,4 +1,5 @@
 // 浮点字面量的各种写法：指数记法、隐式 int -> float、f32 到 f64 的拓宽。
+import std.io.printf;
 fn main(): i32 {
     let big: f64 = 1e10;
     let small: f64 = 1.5e-3;
@@ -9,12 +10,12 @@ fn main(): i32 {
     // `float` 已不是关键字，可以作为普通标识符使用。
     let float: i32 = 7;
 
-    print("%f\n", big);
-    print("%f\n", small);
-    print("%f\n", upper);
-    print("%f\n", from_int);
-    print("%f\n", widened);
-    print("%d\n", float);
+    printf("%f\n", big);
+    printf("%f\n", small);
+    printf("%f\n", upper);
+    printf("%f\n", from_int);
+    printf("%f\n", widened);
+    printf("%d\n", float);
     return 0;
 }
 

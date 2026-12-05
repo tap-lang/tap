@@ -10,6 +10,9 @@
 // 下面这组 `extern fn` 是 Runtime 内部 ABI（符号名固定成 `__tap_*`），不面向用户，
 // 所以不写 pub。
 extern fn __tap_printf(format: c_string, ...): i32;
+// print 自己的入口：收的是编译器改写后的模板（`{}` 已换成 `%s`），不是调用方写的 C 格式串。
+// 和 __tap_printf 分两个符号，是为了让这两条路径在 ABI 上就分得开。
+extern fn __tap_print(template: c_string, ...): i32;
 extern fn __tap_panic(message: String): i32;
 extern fn __tap_exit(code: i32): i32;
 
@@ -64,20 +67,26 @@ pub fn exit(code: i32): i32 {
     return __tap_exit(code);
 }
 
-// 打印到标准输出。`...` 按 C 变参 ABI 转发到 Runtime 的 __tap_printf；i128/u128
-// 会先截断为低 64 位，使用 `%lld` 或 `%llu` 输出。
+// 打印到标准输出。
+//
+// 模板里用 `{}` 占位，每个 `{}` 按出现顺序消费一个实参，并按类型转成文本：
+// `String` / `c_string` 直接输出，整数 / 浮点 / `bool` / `char` 走 `as String`，
+// 实现了 Display 的 struct / enum 调用 to_string()。`{{` / `}}` 输出字面量花括号，
+// 单独的 `%` 当普通字符（所以 "100% done" 不用转义）。
+//
+// 模板必须是**字面量**：编译器在编译期数出 `{}` 的个数、把对应实参转成字符串，再把
+// 结果交给 __tap_printf。运行时拼出来的串看不到里面的 `{}`，会直接报错。
+//
+// 只传一个实参时是 `print("{}", value)` 的简写。
+//
+// 需要 C 风格的精确格式（`%05d`、`%.3f`、`%x`）用 std.io 的 printf —— 它不在 Prelude，
+// 要 `import std.io;` 之后按 io.printf(...) 调用。print 里出现这些转换符会报错。
 //
 // 函数体形态是硬性要求：变参的普通函数没法在运行时转发变参（LLVM 没有对应的指令），
 // 编译器只接受「一句纯转发」这种写法，并在编译期把对 print 的调用整个合并到目标函数上，
 // 所以没有额外的函数调用开销。转发时实参必须按顺序就是本函数的具名形参。
-//
-// 只传一个实参时按实参类型自动挑格式串 —— print(42) 等价于 printf("%d", 42)，
-// print(text) 等价于 printf("%s", text)。
-//
-// 需要精确控制格式（`%05d`、`%.3f`、`%x`、`%s`）用 std.io 的 printf —— 它不在 Prelude，
-// 要 `import std.io;` 之后按 io.printf(...) 调用。标准错误则用 std.io 的 eprintf。
-pub fn print(format: String, ...): i32 {
-    return __tap_printf(format, ...);
+pub fn print(template: String, ...): i32 {
+    return __tap_print(template, ...);
 }
 
 // 可恢复错误的标准表示：`Ok(T)` 携带成功值，`Err(E)` 携带错误信息，实践中 `E` 多为

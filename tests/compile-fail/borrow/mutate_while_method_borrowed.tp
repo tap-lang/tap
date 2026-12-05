@@ -1,5 +1,6 @@
 // `&mut self` 方法调用等于对接收者做一次临时独占借用。
 // 接收者已经被别处借走时，这次调用不成立。
+import std.io.printf;
 trait Peek {
     fn peek(&self): &i32;
     fn reset(&mut self);
@@ -20,7 +21,7 @@ fn main(): i32 {
     let p: Point = Point { x: 1 };
     let r: &i32 = p.peek();
     p.reset();
-    print("%d\n", *r);
+    printf("%d\n", *r);
     return 0;
 }
 

@@ -3,6 +3,7 @@
 //   2. 接收者本身就是引用 —— 直接用那个指针，不再取一次地址
 //   3. 方法里调另一个方法 —— 接收者是 self 本身（已经是引用）
 
+import std.io.printf;
 trait Counter {
     fn current(&self): i32;
     fn twice(&self): i32;
@@ -35,9 +36,9 @@ fn peek(p: &Box): i32 {
 
 fn main(): i32 {
     let b: Box = Box { value: 21 };
-    print("%d %d %d\n", b.twice(), describe(b), peek(&b));
+    printf("%d %d %d\n", b.twice(), describe(b), peek(&b));
     b.reset();
-    print("%d\n", b.current());
+    printf("%d\n", b.current());
     return 0;
 }
 

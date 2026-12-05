@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "helpers.h"
+#include "format.h"
 #include "string_methods.h"
 #include "types.h"
 
@@ -1888,16 +1889,153 @@ static VarTypeNode *infer_array_literal_type(
     return create_array_type(element_type, length);
 }
 
-// `print(value)` 的 Display 改写：把单参数、非字符串字面量的 print 改写成
-// `print("%s", value.to_string())`。
+// 给 `{}` 的一个实参包上「能交给 %s 的 String」。
 //
-// 为什么必须在单态化阶段做：`impl Display for Vec<T>` 的 `to_string` 是泛型模板，
-// 只有源码里出现一次调用，specialize_generics 才会实例化它。Codegen 里再合成调用
-// 已经太晚（模板在 specialize_generics 末尾就被删了），`Vec<Point>` 会找不到
-// `to_string$Vec$Point`。在这里改写，后面的 process_call 会照常处理这个新调用。
+//   String / c_string      直接用，不需要包装
+//   标量（整数 / 浮点 / bool / char）   `as String`，Codegen 已有一整套 __tap_format_*
+//   具名类型（struct / enum）          `to_string()`，也就是 Display
 //
-// 只处理具名类型（struct / enum）；标量、String、c_string、char 留给 Codegen 的
-// auto-format 分支，它们有各自的快速路径（`%d` / `%s` / `__tap_format_char`）。
+// 成功返回接管后的节点（调用方把它串进实参链表）；失败返回 NULL，error 里是诊断。
+static ASTNode *wrap_print_argument(GenericContext *context, FunctionCallNode *call,
+                                    ASTNode *argument,
+                                    char *error, size_t error_size) {
+    VarTypeNode *type = process_expression(context, argument, NULL);
+    if (!type) {
+        snprintf(error, error_size, "cannot infer the type of this `{}` argument");
+        return NULL;
+    }
+
+    if (type->type == LITERAL_STRING || type->type == LITERAL_C_STRING) {
+        free_ast((ASTNode *)type);
+        return argument;
+    }
+
+    int is_record = (type->struct_name || type->enum_name) &&
+        !type->is_reference && !type->is_pointer && !type->is_array;
+    if (is_record) {
+        FunctionCallNode *display = create_function_call("to_string");
+        display->receiver = argument;
+        // filename 必须自己复制一份：free_ast 会释放 FunctionCallNode 的 filename，
+        // 直接指向 print 调用的那份会造成二次释放，错误信息里的文件名变成乱码。
+        display->filename = call->filename ? strdup(call->filename) : NULL;
+        display->line = call->line;
+        display->column = call->column;
+
+        // 先试泛型模板（Vec<T>），再试已经脱糖好的具体方法（Point）。
+        FunctionNode *method = specialize_method_call(context, display, NULL);
+        if (!method) {
+            method = find_non_generic_method(context, display);
+        }
+        if (!method) {
+            char *described = describe_type(type);
+            snprintf(error, error_size,
+                     "type '%s' cannot be printed with `{}`: implement `Display` with "
+                     "`fn to_string(&self): String`", described);
+            free(described);
+            display->receiver = NULL;
+            free_ast((ASTNode *)display);
+            free_ast((ASTNode *)type);
+            return NULL;
+        }
+        free_ast((ASTNode *)type);
+        return (ASTNode *)display;
+    }
+
+    // 指针 / 引用 / 数组 / 函数指针 / null 都没有文本表示，别让它们溜进 %s。
+    if (type->is_pointer || type->is_reference || type->is_array ||
+        type->is_function_pointer || type->type_arguments ||
+        type->type == LITERAL_NULL) {
+        char *described = describe_type(type);
+        snprintf(error, error_size,
+                 "type '%s' has no text form; `{}` needs a value implementing `Display`",
+                 described);
+        free(described);
+        free_ast((ASTNode *)type);
+        return NULL;
+    }
+
+    // 剩下的都是标量：整数走 __tap_format_i64 / u64，浮点走 __tap_format_f64，
+    // bool / char 各有专门实现，全部产出 String。
+    CastNode *cast = create_cast(argument, create_var_type(LITERAL_STRING));
+    cast->filename = call->filename ? strdup(call->filename) : NULL;
+    cast->line = call->line;
+    cast->column = call->column;
+    free_ast((ASTNode *)type);
+    return (ASTNode *)cast;
+}
+
+// print 的花括号格式串：把 `print("a {} b {}\n", x, y)` 改写成
+// `print("a %s b %s\n", x as String, y.to_string())`。
+//
+// 改写发生在单态化阶段（而不是 Codegen），理由和单参数 Display 一样：
+// `impl Display for Vec<T>` 的 to_string 是泛型模板，必须有调用点才会被实例化。
+static void rewrite_print_braces(GenericContext *context, FunctionCallNode *call,
+                                 LiteralNode *format) {
+    char *rewritten = NULL;
+    size_t rewritten_length = 0;
+    char error[256];
+    error[0] = '\0';
+
+    int slots = format_rewrite_print_format(format->value.string_value,
+                                            format->string_length,
+                                            &rewritten, &rewritten_length,
+                                            error, sizeof(error));
+    if (slots < 0) {
+        report_error_at(call->filename, call->line, call->column, "%s", error);
+        return;
+    }
+    // 纯文本：既没有占位符也没有百分号，不需要重写，vfprintf 会原样输出。
+    if (!rewritten) return;
+
+    int argument_count = 0;
+    for (ASTNode *argument = format->base.next; argument; argument = argument->next) {
+        argument_count += 1;
+    }
+    if (argument_count != slots) {
+        report_error_at(call->filename, call->line, call->column,
+                        "print format has %d `{}` placeholder(s) but %d argument(s) "
+                        "were given", slots, argument_count);
+        free(rewritten);
+        return;
+    }
+
+    // 逐个包装实参。原来的节点被 cast / to_string 接管，所以不能在这里 free。
+    ASTNode *wrapped_head = NULL;
+    ASTNode **tail = &wrapped_head;
+    for (ASTNode *argument = format->base.next; argument; ) {
+        ASTNode *next = argument->next;
+        argument->next = NULL;
+        ASTNode *wrapped = wrap_print_argument(context, call, argument,
+                                               error, sizeof(error));
+        if (!wrapped) {
+            // 已经包装过的节点挂在 wrapped_head 上，交给 free_ast 统一回收。
+            free_ast(wrapped_head);
+            free_ast(argument);
+            free(rewritten);
+            report_error_at(call->filename, call->line, call->column, "%s", error);
+            return;
+        }
+        *tail = wrapped;
+        tail = &wrapped->next;
+        argument = next;
+    }
+
+    LiteralNode *replacement = create_string_literal_bytes(rewritten, rewritten_length);
+    replacement->base.next = wrapped_head;
+    format->base.next = NULL;
+    free_ast((ASTNode *)format);
+    free(rewritten);
+    call->arguments = (ASTNode *)replacement;
+}
+
+// `print` 的调用点改写。三条路径：
+//
+//   格式串是字面量        -> 花括号语义；`%` 一律当普通字符转义，C 转换符报错（归 printf）
+//   单参数、非字面量      -> `print(value)`，按类型自动挑格式（`print("{}", value)` 的简写）
+//   多参数、非字面量      -> 报错：运行时拼出来的格式串无法在编译期看到 `{}`
+//
+// 这里不再保留 C 风格回退：全仓（std / examples / tests）的 C 风格输出已经全部改用
+// printf，print 只认 `{}`。
 static void rewrite_print_display(GenericContext *context, FunctionCallNode *call,
                                   FunctionNode *print_function) {
     if (!print_function || !print_function->is_variadic) return;
@@ -1906,10 +2044,20 @@ static void rewrite_print_display(GenericContext *context, FunctionCallNode *cal
         !strstr(print_function->filename, "prelude.tp")) {
         return;
     }
-    if (!call->arguments || call->arguments->next) return;
-    // 字符串字面量本身就是格式串，保持原样。
+    if (!call->arguments) return;
+
+    // 首参是字符串字面量：交给花括号重写器，它会同时处理 `%` 与 `{}`。
     if (call->arguments->type == NODE_LITERAL &&
         ((LiteralNode *)call->arguments)->literal_type == LITERAL_STRING) {
+        rewrite_print_braces(context, call, (LiteralNode *)call->arguments);
+        return;
+    }
+
+    // 下面只剩「首参不是字符串字面量」的情况。
+    if (call->arguments->next) {
+        report_error_at(call->filename, call->line, call->column,
+                        "print requires a literal format string; a format string built "
+                        "at runtime cannot be checked for `{}` — use printf instead");
         return;
     }
 

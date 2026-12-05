@@ -4,6 +4,7 @@
 // 标识符接收者的一层访问（`a.b`）走的是 IdentifierNode 的名字拼接老路；这个用例覆盖
 // FieldAccessNode 那条路径（接收者不是标识符，或者点多于一个）。
 
+import std.io.printf;
 struct Inner { v: i32 }
 struct Outer { inner: Inner }
 struct Point { x: i32 }
@@ -16,21 +17,21 @@ fn make_point(x: i32): Point {
 fn main(): i32 {
     // 一、多级字段。
     let o: Outer = Outer { inner: Inner { v: 9 } };
-    print("%d\n", o.inner.v);
+    printf("%d\n", o.inner.v);
 
     // 二、索引结果取字段。
     let points: [Point; 2] = [Point { x: 1 }, Point { x: 2 }];
-    print("%d\n", points[1].x);
+    printf("%d\n", points[1].x);
 
     // 三、函数返回值取字段。
-    print("%d\n", make_point(8).x);
+    printf("%d\n", make_point(8).x);
 
     // 四、索引 + 多级混合。
     let lines: [Line; 2] = [Line { a: Point { x: 1 }, b: Point { x: 2 } }, Line { a: Point { x: 3 }, b: Point { x: 4 } }];
-    print("%d\n", lines[1].a.x);
+    printf("%d\n", lines[1].a.x);
 
     // 五、作为运算的操作数。
-    print("%d\n", points[0].x + make_point(10).x);
+    printf("%d\n", points[0].x + make_point(10).x);
 
     return 0;
 }

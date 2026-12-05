@@ -2,6 +2,7 @@
 // 覆盖「跨模块 trait + 入口 impl + 泛型约束 + 方法调用」这条完整路径：
 // 签名校验要在所有模块加载完、类型改名之后才跑，两边名字才对得上。
 import modules.shapes;
+import std.io.printf;
 
 struct Square { side: i32 }
 
@@ -20,7 +21,7 @@ fn describe<T: Shape>(value: T): String {
 
 fn main(): i32 {
     let s: Square = Square { side: 3 };
-    print("%s %d\n", describe(s), s.area());
+    printf("%s %d\n", describe(s), s.area());
     return 0;
 }
 

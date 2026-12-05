@@ -1,3 +1,4 @@
+import std.io.printf;
 fn step(value: i32): Result<i32, String> {
     return Result<i32, String>.Ok(value);
 }
@@ -5,7 +6,7 @@ fn step(value: i32): Result<i32, String> {
 fn main(): i32 {
     // 所在函数返回 i32，Err 带不出去。
     let value: i32 = step(1)?;
-    print("%d\n", value);
+    printf("%d\n", value);
     return 0;
 }
 

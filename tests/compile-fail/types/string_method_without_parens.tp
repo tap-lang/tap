@@ -2,16 +2,24 @@
 //
 // 回归点：以前 `s.len` 只说一句「字段不可访问（接收者可能不是结构体）」，看着像是
 // 类型系统出了问题；实际上只差一对括号。现在直接提示补括号。
+import std.io.printf;
 fn main(): i32 {
     let text = "hello";
-    print("%d\n", text.len);
+    printf("%d\n", text.len);
     return 0;
 }
 
 /** -- test
 - .stderr
-error: string method 'len' must be called with parentheses
---> tests/compile-fail/types/string_method_without_parens.tp:7:24
+error: string method 'len' must be called with parentheses: '.len(...)'
+--> tests/compile-fail/types/string_method_without_parens.tp:8:25
+    5  import std.io.printf;
+    6  fn main(): i32 {
+    7      let text = "hello";
+->  8      printf("%d\n", text.len);
+    9      return 0;
+   10  }
+   11  
 - .exit
 1
 -- */

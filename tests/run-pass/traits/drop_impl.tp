@@ -12,6 +12,7 @@
 //   * `&mut self` 真的能改到值（std 的 File / Socket 靠它把句柄置空）
 //   * 没有自己 Drop impl 的外层结构体，会递归析构掉字段
 //   * 析构函数里什么都不做时，String 字段的引用计数仍然要归零
+import std.io.printf;
 extern fn __tap_string_live_count(): u64;
 
 struct Counter {
@@ -22,7 +23,7 @@ struct Counter {
 impl Drop for Counter {
     fn drop(&mut self) {
         self.value = self.value + 1;
-        print("drop %s %d\n", self.label, self.value);
+        printf("drop %s %d\n", self.label, self.value);
     }
 }
 
@@ -33,7 +34,7 @@ struct Pair<T> {
 
 impl Drop for Pair<T> {
     fn drop(&mut self) {
-        print("drop pair %d\n", self.first);
+        printf("drop pair %d\n", self.first);
     }
 }
 
@@ -63,7 +64,7 @@ fn main(): i32 {
     for (let i: i32 = 0; i < 5; i++) {
         let named: Named = Named { label: "named-" + "x" };
     }
-    print("string_leaked=%llu\n", __tap_string_live_count() - string_base);
+    printf("string_leaked=%llu\n", __tap_string_live_count() - string_base);
 
     let last: Counter = Counter { label: "last", value: 10 };
     let pair: Pair<i32> = Pair { first: 1, second: 2 };

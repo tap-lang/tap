@@ -4,35 +4,36 @@
 // 正常结束时 remove 会删掉；万一中断，.gitignore 里的 *.tmp 兜底。
 import std.fs as fs;
 import std.fs.File;
+import std.io.printf;
 
 fn main(): i32 {
     let path: String = "std_file_test.tmp";
 
     // 写一个文件，关闭后重新打开读回。
     let out: File = fs.open(path, "wb");
-    print("open write=%d\n", fs.is_open(&out));
-    print("write1=%lld\n", fs.write(&out, "hello "));
-    print("write2=%lld\n", fs.write(&out, "tap"));
-    print("close=%d\n", fs.close(&mut out));
+    printf("open write=%d\n", fs.is_open(&out));
+    printf("write1=%lld\n", fs.write(&out, "hello "));
+    printf("write2=%lld\n", fs.write(&out, "tap"));
+    printf("close=%d\n", fs.close(&mut out));
 
     let input: File = fs.open(path, "rb");
-    print("open read=%d\n", fs.is_open(&input));
-    print("chunk=%s\n", fs.read(&input, 5));
-    print("rest=%s\n", fs.read_all(&input));
-    print("eof=%d\n", fs.eof(&input));
-    print("past_end=%llu\n", fs.read(&input, 8).len());
-    print("close=%d\n", fs.close(&mut input));
+    printf("open read=%d\n", fs.is_open(&input));
+    printf("chunk=%s\n", fs.read(&input, 5));
+    printf("rest=%s\n", fs.read_all(&input));
+    printf("eof=%d\n", fs.eof(&input));
+    printf("past_end=%llu\n", fs.read(&input, 8).len());
+    printf("close=%d\n", fs.close(&mut input));
 
     // 关闭之后的句柄应当被判定为无效，读写安全返回而不是崩溃。
-    print("closed is_open=%d\n", fs.is_open(&input));
-    print("closed write=%lld\n", fs.write(&input, "x"));
+    printf("closed is_open=%d\n", fs.is_open(&input));
+    printf("closed write=%lld\n", fs.write(&input, "x"));
 
     // 打开不存在的文件：句柄为空，但同样可以安全调用。
     let missing: File = fs.open("std_file_missing.tmp", "rb");
-    print("missing is_open=%d\n", fs.is_open(&missing));
+    printf("missing is_open=%d\n", fs.is_open(&missing));
 
-    print("remove=%d\n", fs.remove(path));
-    print("remove again=%d\n", fs.remove(path));
+    printf("remove=%d\n", fs.remove(path));
+    printf("remove again=%d\n", fs.remove(path));
     return 0;
 }
 

@@ -3,9 +3,10 @@
 // 应该胜过 fixtures-extra/extprec.tp。早期实现先把 .tp 在所有根上跑一遍，
 // 这里会错误地取到 2。
 import extprec;
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d\n", extprec.value());
+    printf("%d\n", extprec.value());
     return 0;
 }
 

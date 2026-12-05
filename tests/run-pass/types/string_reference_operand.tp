@@ -4,21 +4,22 @@
 // 内建方法（`.len()`）和 `%s` 变参都把指针当成 `{ ptr, i64 }` 去取字段，
 // LLVMBuildExtractValue 拿到指针直接把编译器打崩（segfault，没有任何诊断）。
 //
-// 现在这两条路都先把引用读成 String，`r.len()` / `print("%s", r)` 按「看一眼
+// 现在这两条路都先把引用读成 String，`r.len()` / `printf("%s", r)` 按「看一眼
 // 指向的字符串」工作。取值不 retain、不 release：引用只是借来的。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 fn main(): i32 {
     let text: String = "tap" + "!";
     let shared: &String = &text;
-    print("len=%llu %s\n", shared.len(), shared);
+    printf("len=%llu %s\n", shared.len(), shared);
 
     // Vec 的 get_ref 返回 &T：元素是 String 时同样能直接读。
     let names: Vec<String> = vec.new<String>();
     vec.push(&mut names, "alpha" + "1");
     let head: &String = vec.get_ref(&names, 0);
-    print("head=%s len=%llu\n", head, head.len());
+    printf("head=%s len=%llu\n", head, head.len());
     return 0;
 }
 

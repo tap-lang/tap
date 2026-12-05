@@ -1,5 +1,6 @@
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 struct Pair { left: i32, right: i32 }
 
@@ -27,13 +28,13 @@ fn main(): i32 {
     numbers.push(20);
 
     if (numbers.len() == 2) {
-        print("%d\n", first(&numbers)[0]);
-        print("%d\n", head_or(&numbers, 0));
+        printf("%d\n", first(&numbers)[0]);
+        printf("%d\n", head_or(&numbers, 0));
     }
     numbers.free();
 
     let pair: Pair = Pair { left: 7, right: 8 };
-    print("%d\n", left_of(&pair)[0]);
+    printf("%d\n", left_of(&pair)[0]);
     return 0;
 }
 

@@ -1,6 +1,7 @@
 // 只在一条分支里搬走，汇合后同样不能再读 —— 那条路走完，值已经不在槽里了。
 //
 // `impl Drop` 是「这个类型不是 Copy」的唯一声明点（以前写成 `struct T owned`）。
+import std.io.printf;
 struct Buffer {
     data: *i32,
     length: uint,
@@ -17,9 +18,9 @@ fn main(): i32 {
     let flag: i32 = 1;
     if (flag == 1) {
         let b: Buffer = a;
-        print("%llu\n", b.length);
+        printf("%llu\n", b.length);
     }
-    print("%llu\n", a.length);
+    printf("%llu\n", a.length);
     return 0;
 }
 

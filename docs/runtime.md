@@ -180,16 +180,22 @@ MinGW 下链接不再经过 gcc 驱动，也就没有 libgcc 了。LLVM 后端�
 
 | C ABI | 行为 |
 |---|---|
-| `__tap_printf(format, ...): i32` | 格式化输出到标准输出（内部是 `vfprintf(stdout, ...)`）；返回写出的字符数 |
+| `__tap_printf(format, ...): i32` | 格式化输出到标准输出（内部是 `vfprintf(stdout, ...)`）；返回写出的字符数。收调用方的 C 格式串 |
+| `__tap_print(template, ...): i32` | 同上是标准输出；收的是编译器改写过的模板（`{}` 已换成 `%s`），供 Prelude 的 `print` 使用 |
 | `__tap_eprintf(format, ...): i32` | 格式化输出到标准错误（内部是 `vfprintf(stderr, ...)`）；返回写出的字符数 |
 
-`__tap_printf` 由 Prelude 的 `print` 和 `std.io` 的 `printf` 共用，`__tap_eprintf` 由 `std.io`
-的 `eprintf` 封装。**流固定在 Runtime 侧是有原因的**：`stdout` / `stderr` 是 libc 的 `FILE *`
+`__tap_printf` 由 `std.io` 的 `printf` 使用，`__tap_print` 由 Prelude 的 `print` 使用，
+`__tap_eprintf` 由 `std.io` 的 `eprintf` 封装。前两者的实现暂时相同，但入口分开：`print` 的
+模板在编译期就被改写干净，`printf` 收到的是调用方原样写的格式串，将来两者要分叉时不用
+互相牵制。
+
+**流固定在 Runtime 侧是有原因的**：`stdout` / `stderr` 是 libc 的 `FILE *`
 全局量，tap 里拿不到；而 tap 的变参转发要求「一句纯转发、实参正好是具名形参」，中间插不进一个
 取流句柄的调用。把流放在 Runtime 里，tap 侧就只剩一句干净的转发。
 
-`__tap_printf` 的 extern 声明放在 Prelude —— `print` 是自动注入的，必须总能转发到它；`std.io`
-的 `printf` 直接引用那份声明而不重复声明（全局函数名唯一，同一个 extern 符号只能有一处声明）。
+`__tap_printf` / `__tap_print` 的 extern 声明都放在 Prelude —— `print` 是自动注入的，必须总能
+转发到对应的入口；`std.io` 的 `printf` 直接引用 `__tap_printf` 那份声明而不重复声明（全局函数名
+唯一，同一个 extern 符号只能有一处声明）。
 
 `stderr` 按 C 标准默认不带全缓冲，所以这里不需要额外的 flush。
 

@@ -6,6 +6,7 @@
 //
 // 已知未覆盖：`label.note = 新值` 覆写字段时旧值不释放（字段可能是未初始化的内存，
 // 盲目 release 会读到垃圾指针）。这是「安全方向的泄漏」，见 docs/todo/string.md。
+import std.io.printf;
 extern fn __tap_string_live_count(): u64;
 
 struct Label {
@@ -58,28 +59,28 @@ fn relay(index: i32): Result<String, String> {
 
 fn exercise() {
     let label: Label = make_label("alpha");
-    print("%s\n", describe(label));
+    printf("%s\n", describe(label));
 
     let names: [String; 3] = ["one", "two", "three"];
-    print("%s %s %s\n", names[0], names[1], names[2]);
+    printf("%s %s %s\n", names[0], names[1], names[2]);
 
-    print("%s %s %s\n", summarize(Message.Quit), summarize(Message.Write("hello")),
+    printf("%s %s %s\n", summarize(Message.Quit), summarize(Message.Write("hello")),
           summarize(Message.Rename(make_label("beta"))));
 
     match (relay(1)) {
         Result.Ok(text) => {
-            print("%s\n", text);
+            printf("%s\n", text);
         }
         Result.Err(reason) => {
-            print("%s\n", reason);
+            printf("%s\n", reason);
         }
     }
     match (relay(-1)) {
         Result.Ok(text) => {
-            print("%s\n", text);
+            printf("%s\n", text);
         }
         Result.Err(reason) => {
-            print("%s\n", reason);
+            printf("%s\n", reason);
         }
     }
 }
@@ -89,7 +90,7 @@ fn main(): i32 {
 
     // 聚合、数组、枚举、Result 全部走完生命周期后，计数回到基线。
     exercise();
-    print("%lld\n", (__tap_string_live_count() - baseline) as i64);
+    printf("%lld\n", (__tap_string_live_count() - baseline) as i64);
 
     return 0;
 }

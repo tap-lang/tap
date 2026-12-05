@@ -6,6 +6,7 @@
 // 现在写路径是 NODE_FIELD_ASSIGNMENT（target 是一条 FIELD_ACCESS 链），读和写共用
 // expression_address。
 
+import std.io.printf;
 struct Inner { value: i32 }
 struct Point { left: i32, inner: Inner }
 
@@ -36,32 +37,32 @@ fn main(): i32 {
     // 单层、多级。
     point.left = 10;
     point.inner.value = 20;
-    print("%d %d\n", point.left, point.inner.value);
+    printf("%d %d\n", point.left, point.inner.value);
 
     // 接收者是 &mut 引用参数。
     set_param(&mut point);
-    print("%d %d\n", point.left, point.inner.value);
+    printf("%d %d\n", point.left, point.inner.value);
 
     // 接收者是 &mut self。
     point.bump();
-    print("%d %d\n", point.left, point.inner.value);
+    printf("%d %d\n", point.left, point.inner.value);
 
     // 接收者是数组元素。
     let points: [Point; 2] = [make(), make()];
     points[0].left = 42;
     points[1].inner.value = 43;
-    print("%d %d\n", points[0].left, points[1].inner.value);
+    printf("%d %d\n", points[0].left, points[1].inner.value);
 
     // 接收者是解引用之后的指针（`*T` 用下标写法解引用）。
     let storage: Point = Point { left: 0, inner: Inner { value: 0 } };
     let target: *Point = &storage;
     target[0].left = 7;
     target[0].inner.value = 8;
-    print("%d %d\n", storage.left, storage.inner.value);
+    printf("%d %d\n", storage.left, storage.inner.value);
 
     // 链式：字段里的指针字段再取字段。
     target[0].inner = Inner { value: 99 };
-    print("%d\n", storage.inner.value);
+    printf("%d\n", storage.inner.value);
 
     return 0;
 }

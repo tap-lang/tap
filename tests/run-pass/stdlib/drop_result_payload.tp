@@ -12,6 +12,7 @@ import std.net as net;
 import std.net.Socket;
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 fn fd_count(): uint {
     let listing: Result<Vec<String>, String> = fs.read_dir("/proc/self/fd");
@@ -36,7 +37,7 @@ fn main(): i32 {
         // 不 match、不 close：让作用域结束时的析构接管。
         let server: Result<Socket, String> = net.listen_on("127.0.0.1", 0, 8);
     }
-    print("ok_payload=%lld\n",
+    printf("ok_payload=%lld\n",
           net.live_socket_count() as i64 - sockets_before as i64);
 
     let port: u16 = closed_port();
@@ -45,7 +46,7 @@ fn main(): i32 {
         // 这条 connect 必然失败：Ok 变体的 Socket 字段是零值占位。
         let refused: Result<Socket, String> = net.connect_to("127.0.0.1", port);
     }
-    print("stdin_kept=%d\n", fd_count() == fds_before);
+    printf("stdin_kept=%d\n", fd_count() == fds_before);
     return 0;
 }
 

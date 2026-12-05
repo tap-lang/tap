@@ -5,6 +5,7 @@
 // 现在两处对齐：Codegen 标记空壳不析构，借用检查在第二次 `?` 处报错。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 fn make(): Result<Vec<i32>, String> {
     return Result<Vec<i32>, String>.Ok(vec.new<i32>());
@@ -23,10 +24,10 @@ fn main(): i32 {
     let out: Result<i32, String> = relay();
     match (out) {
         Result.Ok(value) => {
-            print("ok=%d\n", value);
+            printf("ok=%d\n", value);
         }
         Result.Err(reason) => {
-            print("err=%s\n", reason);
+            printf("err=%s\n", reason);
         }
     }
     return 0;

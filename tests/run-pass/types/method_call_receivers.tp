@@ -8,6 +8,7 @@
 // 能求地址的都能当接收者，`&self` / `&mut self` 的自动取地址也跟着走同一条路。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 struct Point {
     x: i32,
@@ -50,7 +51,7 @@ fn shift(self: Point, delta: i32): Point {
 
 fn main(): i32 {
     // 1) 调用结果上调用方法，再取字段。
-    print("%d\n", make(8).shift(1).x);
+    printf("%d\n", make(8).shift(1).x);
 
     // 2) 按值接收者 + 字段链接收者。
     let board: Board = Board {
@@ -58,24 +59,24 @@ fn main(): i32 {
         origin: Point { x: 1, y: 2 },
         points: vec.new(),
     };
-    print("%d\n", board.origin.total());
+    printf("%d\n", board.origin.total());
 
     // 3) `&mut self` 作用在字段上：改的是 board.origin 本身。
     board.origin.bump();
-    print("%d\n", board.origin.x);
+    printf("%d\n", board.origin.x);
 
     // 4) 泛型容器字段：接收者是 `board.points`。
     board.points.push(Point { x: 3, y: 4 });
     board.points.push(Point { x: 5, y: 6 });
-    print("%llu %d\n", board.points.len(), board.points.get(1).total());
+    printf("%llu %d\n", board.points.len(), board.points.get(1).total());
 
     // 5) 数组元素当接收者。
     let points: [Point; 2] = [make(10), make(20)];
     points[1].bump();
-    print("%d %d\n", points[0].x, points[1].x);
+    printf("%d %d\n", points[0].x, points[1].x);
 
     // 6) 字符串字段当接收者。
-    print("%llu\n", board.name.len());
+    printf("%llu\n", board.name.len());
 
     return 0;
 }

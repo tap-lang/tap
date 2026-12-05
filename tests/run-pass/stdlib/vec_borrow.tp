@@ -4,6 +4,7 @@
 // 立刻悬垂。所以下面的元素引用都限制在块里，出块之后才能继续 push。
 import std.vec as vec;
 import std.vec.Vec;
+import std.io.printf;
 
 // 只读借用：函数内部不需要拷贝整个容器。
 fn sum(values: &Vec<i32>): i32 {
@@ -20,17 +21,17 @@ fn main(): i32 {
     values.push(2);
     values.push(3);
 
-    print("%d\n", sum(&values));
+    printf("%d\n", sum(&values));
 
     // 元素引用只活在这个 if 块里。
     if (values.len() > 0) {
         let first: &i32 = values.get_ref(0);
-        print("%d\n", *first);
+        printf("%d\n", *first);
     }
 
     // 出块之后借用已经结束，可以继续改。
     values.push(4);
-    print("%llu %d\n", values.len(), values.get(3));
+    printf("%llu %d\n", values.len(), values.get(3));
 
     values.free();
     return 0;

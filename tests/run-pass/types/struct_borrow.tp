@@ -1,3 +1,4 @@
+import std.io.printf;
 struct Pair { left: i32, right: i32 }
 struct View { src: &i32 }
 struct RawView { src: *i32 }
@@ -24,11 +25,11 @@ fn main(): i32 {
     let pair: Pair = Pair { left: 7, right: 8 };
 
     let view: View = left_view(&pair);
-    print("%d\n", view.src[0]);
-    print("%d\n", sum(&pair));
+    printf("%d\n", view.src[0]);
+    printf("%d\n", sum(&pair));
 
     let raw_view: RawView = forget(&pair);
-    print("%d\n", raw_view.src[0]);
+    printf("%d\n", raw_view.src[0]);
 
     return 0;
 }

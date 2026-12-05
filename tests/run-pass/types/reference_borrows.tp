@@ -1,3 +1,4 @@
+import std.io.printf;
 fn increment(value: &mut i32) {
     value[0] = value[0] + 1;
 }
@@ -15,19 +16,19 @@ fn shift(point: &mut Point) {
 fn main(): i32 {
     let count: i32 = 41;
     increment(&mut count);
-    print("%d\n", count);
+    printf("%d\n", count);
 
     let other: i32 = 1;
-    print("%d\n", sum(&count, &other));
+    printf("%d\n", sum(&count, &other));
 
     let point: Point = Point { x: 1, y: 2 };
     shift(&mut point);
-    print("%d %d\n", point.x, point.y);
+    printf("%d %d\n", point.x, point.y);
 
     // 借用可以退化成裸指针（遗忘借用），反方向不行。
     let reference: &i32 = &count;
     let raw: *i32 = reference;
-    print("%d\n", raw[0]);
+    printf("%d\n", raw[0]);
     return 0;
 }
 

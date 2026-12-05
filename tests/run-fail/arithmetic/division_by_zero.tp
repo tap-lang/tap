@@ -2,13 +2,14 @@
 // （和数组越界同一套处理）。
 //
 // 用参数挡住常量折叠，确保走的是运行时那条路。
+import std.io.printf;
 fn divide(a: i32, b: i32): i32 {
     return a / b;
 }
 
 fn main(): i32 {
     let zero: i32 = 0;
-    print("%d\n", divide(1, zero));
+    printf("%d\n", divide(1, zero));
     return 0;
 }
 

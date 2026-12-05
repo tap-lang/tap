@@ -3,9 +3,10 @@
 // 真实布局里搜索根是 <包根>/packages，第一段正好是包名。
 import foo.lib;
 import foo.internal;
+import std.io.printf;
 
 fn main(): i32 {
-    print("%d %d\n", lib.marker(), internal.inner());
+    printf("%d %d\n", lib.marker(), internal.inner());
     return 0;
 }
 

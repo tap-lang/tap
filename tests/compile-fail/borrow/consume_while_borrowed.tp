@@ -1,5 +1,6 @@
 // 按值接收的方法等于把接收者整个拿走（`consume(self)` 语义），
 // 此时调用方手里那个引用会立刻悬垂，必须拦下。
+import std.io.printf;
 trait Api {
     fn peek(&self): &i32;
     fn consume(self): i32;
@@ -19,8 +20,8 @@ impl Api for Buffer {
 fn main(): i32 {
     let b: Buffer = Buffer { value: 5 };
     let r: &i32 = b.peek();
-    print("%d\n", b.consume());
-    print("%d\n", *r);
+    printf("%d\n", b.consume());
+    printf("%d\n", *r);
     return 0;
 }
 

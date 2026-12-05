@@ -4,6 +4,7 @@
 // 标识符字符串，取地址走的是「按名字找字段」的老路，多级链在那里只算到一层。
 // 名字归一（names.c）之后字段链是 NODE_FIELD_ACCESS，`generate_reference` 直接用
 // `expression_address` 逐层求地址，多级和一级走同一条路。
+import std.io.printf;
 struct Inner {
     value: i32,
 }
@@ -22,20 +23,20 @@ fn main(): i32 {
 
     // 读：多级链取地址后解引用
     let read: &i32 = &point.inner.value;
-    print("read: %d\n", read[0]);
+    printf("read: %d\n", read[0]);
 
     // 写：通过多级链的独占借用改原值
     let write: &mut i32 = &mut point.inner.value;
     write[0] = 7;
-    print("write: %d\n", point.inner.value);
+    printf("write: %d\n", point.inner.value);
 
     // 当实参传给 `&mut T` 参数
     bump(&mut point.inner.value);
-    print("bump: %d\n", point.inner.value);
+    printf("bump: %d\n", point.inner.value);
 
     // 单层和多级混用，地址必须一致
     let whole: &mut Inner = &mut point.inner;
-    print("whole: %d\n", whole[0].value);
+    printf("whole: %d\n", whole[0].value);
     return 0;
 }
 

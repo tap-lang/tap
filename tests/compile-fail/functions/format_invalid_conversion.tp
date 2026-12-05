@@ -1,11 +1,12 @@
+import std.io.printf;
 fn main() {
-    print("progress 100%\n");
+    printf("progress 100%\n");
 }
 
 /** -- test
 - .stderr
 error: unsupported conversion '%\x0a' in format string
---> tests/compile-fail/functions/format_invalid_conversion.tp:2:5
+--> tests/compile-fail/functions/format_invalid_conversion.tp:3:5
 - .exit
 1
 -- */
