@@ -1,0 +1,22 @@
+// 没实现 Display 的 struct 放进 `{}` 时报错。
+import std.io.format;
+
+struct Secret {
+    value: i32,
+}
+
+fn main(): i32 {
+    let secret: Secret = Secret { value: 1 };
+    let text: String = format("secret={}\n", secret);
+    print("{}", text);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: type 'Secret' cannot be printed with `{}`: implement `Display` with `fn to_string(&self): String`
+--> tests/compile-fail/functions/format_no_display.tp:10:24
+-> 10      let text: String = format("secret={}\n", secret);
+- .exit
+1
+-- */

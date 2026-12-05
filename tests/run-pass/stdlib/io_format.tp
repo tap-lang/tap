@@ -1,0 +1,71 @@
+// std.io.format：{} 风格的格式化到字符串，实参转文本规则和 print 一致。
+//
+// 两种调用方式都要支持：单成员导入后的裸名 format(...)，以及名称空间导入的 io.format(...)。
+import std.io.format;
+import std.io;
+import std.vec.{self as vec, Vec};
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl Display for Point {
+    fn to_string(&self): String {
+        return "(" + (self.x as String) + ", " + (self.y as String) + ")";
+    }
+}
+
+fn main(): i32 {
+    let points: Vec<Point> = vec.new<Point>();
+    points.push(Point { x: 3, y: 4 });
+    points.push(Point { x: 5, y: 6 });
+
+    let positional: String = format("{} of {}", 3, 4);
+    print("{}\n", positional);
+
+    // 具名槽从作用域取同名变量，不占实参。
+    let done: i32 = 2;
+    let total: i32 = 5;
+    let named: String = format("{done}/{total} written");
+    print("{}\n", named);
+
+    // 模块限定调用，Vec<T: Display> 走 std.vec 的实现。
+    let rendered: String = io.format("points: {}\n", points);
+    print("{}", rendered);
+
+    // 具名类型直接进 `{}`：走具体方法（&self 接收者），不经过泛型模板。
+    let point: Point = Point { x: 7, y: 8 };
+    print("{}\n", format("point: {}", point));
+
+    // format 的结果可以再进 print / 再进 format（嵌套调用各自只改写一次）。
+    let inner: String = format("a{}b", 1);
+    print("[{}]\n", format("{}", inner));
+
+    // {{ }} 是字面量花括号，单独的 % 是普通字符。
+    let escaped: String = format("{{braces}} 100% done\n");
+    print("{}", escaped);
+
+    // 标量各走 as String：bool / char / 浮点 / 整数。
+    let scalars: String = format("{} {} {} {}\n", true, 'x', 2.5, 42);
+    print("{}", scalars);
+
+    // 纯文本模板不需要任何改写，原样返回。
+    let plain: String = format("plain text");
+    print("plain len={}\n", plain.len());
+    return 0;
+}
+
+/** -- test
+- .stdout
+3 of 4
+2/5 written
+points: [(3, 4), (5, 6)]
+point: (7, 8)
+[a1b]
+{braces} 100% done
+true x 2.5 42
+plain len=10
+- .exit
+0
+-- */

@@ -41,16 +41,20 @@ typedef struct {
     char name[64];  // 具名槽的标识符；位置槽为空串
 } FormatBraceSlot;
 
-// 把 print 的花括号模板重写成 vfprintf 能消费的形态。
+// 把 `{}` 风格模板重写成 vfprintf 能消费的形态。
 //
-// tap 的 print 面向用户，用 `{}` / `{name}` 占位；C 风格的 `%d` / `%s` 归 printf。这个函数
-// 负责在编译期完成转换，让 print 底层仍可以是一个纯转发的变参函数：
+// Prelude 的 print 和 std.io 的 format 都用 `{}` / `{name}` 占位；C 风格的 `%d` / `%s`
+// 归 printf / sprintf。这个函数负责在编译期完成转换，让这两个函数底层仍然可以是纯转发的
+// 变参函数。
+//
+// function_name / counterpart 只用于诊断文本：前者是 `print` / `format`，后者是它对应的
+// C 风格函数（`printf` / `sprintf`），写错转换符时用来指路。
 //
 //   `{}`       -> `%s`，按位置消费一个实参
 //   `{name}`   -> `%s`，编译期从作用域取同名变量（Rust 的隐式捕获）
 //   `{{`       -> `{`，`}}` -> `}`，都是字面量，不占实参
 //   `%%`       -> `%%`，单独的 `%`（后面不是转换符）也转义成 `%%`，当普通字符输出
-//   `%d` 这类 C 风格转换符 -> 报错并提示改用 printf
+//   `%d` 这类 C 风格转换符 -> 报错并提示改用 printf / sprintf
 //
 // slots 按出现顺序写入每个占位符的信息，容量不够直接报错（不做静默截断 —— 少解析出来的
 // 槽位会让实参和 `%s` 对不上，是运行时崩溃级别的错误）。
@@ -61,7 +65,9 @@ typedef struct {
 //             `{{}}` 这种只有转义、没有槽位的串返回 0，但 *out_data 非空 —— 判断「是否重写」
 //             要看 *out_data。
 //   0 且 *out_data 为 NULL  纯文本（既没有 `{}` 也没有 `%`），不需要重写。
-int format_rewrite_print_format(const char *data, size_t length,
+int format_rewrite_print_format(const char *function_name,
+                                const char *counterpart,
+                                const char *data, size_t length,
                                 char **out_data, size_t *out_length,
                                 FormatBraceSlot *slots, int capacity,
                                 char *error, size_t error_size);

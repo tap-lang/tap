@@ -1317,6 +1317,7 @@ FunctionCallNode *create_function_call(const char *name) {
     function_call->enum_type_arguments = NULL;
     function_call->arguments = NULL;
     function_call->forwards_variadic = 0;
+    function_call->template_rewritten = 0;
     return function_call;
 }
 

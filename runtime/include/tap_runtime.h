@@ -193,6 +193,11 @@ TAP_RUNTIME_API int32_t __tap_print(const char *template, ...);
 // `extern fn __tap_sprintf(format: c_string, ...): String`。
 TAP_RUNTIME_API void __tap_sprintf(String *out, const char *format, ...);
 
+// 同上，但收的是编译器改写过的 `{}` 模板（已换成 `%s`、实参已转成 String），供 std.io 的
+// format 使用。和 __tap_sprintf 分成两个入口，理由与 __tap_print / __tap_printf 相同：
+// 语义不同，将来只改一条路径时不会互相牵动。
+TAP_RUNTIME_API void __tap_format(String *out, const char *template, ...);
+
 // 目录遍历：打开时读入全部条目名并排序（不含 "." 和 ".."）。
 // 名字由 Runtime 持有，__tap_dir_close 之后失效。
 TAP_RUNTIME_API void *__tap_dir_open(const String *path);

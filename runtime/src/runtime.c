@@ -1529,28 +1529,24 @@ int32_t __tap_print(const char *template, ...) {
     return written;
 }
 
-// 把格式化结果写进一个新字符串并返回，语义和 __tap_printf 一致，只是不输出到流。
+// sprintf / format 共用的实现：把 vsnprintf 的结果收进一个新 String。
 //
 // 先量长度再分配：vsnprintf 传 NULL/0 会返回「写出完整结果需要多少字节」，据此一次分配
 // 到位，比自己倍增缓冲少一轮拷贝。
 //
 // 编码错误（返回负值）时给空串而不是 panic：调用方拿到的一定是合法 String，和 printf
 // 「出错返回负数」的宽松约定保持一致的风格。
-void __tap_sprintf(String *out, const char *format, ...) {
-    if (!out) return;
+static void tap_format_into(String *out, const char *format, va_list arguments) {
     if (!format) {
         *out = tap_allocate_string_copy("", 0);
         return;
     }
 
-    va_list arguments;
-    va_start(arguments, format);
     va_list measure;
     va_copy(measure, arguments);
     int length = vsnprintf(NULL, 0, format, measure);
     va_end(measure);
     if (length < 0) {
-        va_end(arguments);
         *out = tap_allocate_string_copy("", 0);
         return;
     }
@@ -1561,10 +1557,32 @@ void __tap_sprintf(String *out, const char *format, ...) {
         exit(1);
     }
     vsnprintf(buffer, (size_t)length + 1, format, arguments);
-    va_end(arguments);
 
     *out = tap_allocate_string_copy(buffer, (size_t)length);
     free(buffer);
+}
+
+// 把 C 风格格式串的格式化结果写进一个新字符串并返回，语义和 __tap_printf 一致，
+// 只是不输出到流。收的是调用方原写的 `%d` / `%s`。
+void __tap_sprintf(String *out, const char *format, ...) {
+    if (!out) return;
+    va_list arguments;
+    va_start(arguments, format);
+    tap_format_into(out, format, arguments);
+    va_end(arguments);
+}
+
+// 同上，但收的是编译器改写过的模板（`{}` 已换成 `%s`、实参已转成 String）。
+//
+// 和 __tap_sprintf 分成两个入口而不是共用：语义不同 —— 一个吃 C 格式串、一个吃 `{}` 模板。
+// 现在实现一样，将来 format 要做转义策略调整（比如 `{}` 里支持简短格式说明符）只动这边，
+// 不影响 sprintf。Prelude 的 print / std.io 的 printf 也是这么分的。
+void __tap_format(String *out, const char *template, ...) {
+    if (!out) return;
+    va_list arguments;
+    va_start(arguments, template);
+    tap_format_into(out, template, arguments);
+    va_end(arguments);
 }
 
 // 格式化输出到标准错误，格式串语义和 printf 完全一致（内部是 vfprintf(stderr, ...)）。

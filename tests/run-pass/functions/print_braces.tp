@@ -32,6 +32,10 @@ fn main(): i32 {
     let boxed: Box<Point> = Box<Point> { value: Point { x: 1, y: 2 } };
     print("points: {}\nboxed: {}\n", points, boxed);
 
+    // 具名类型直接进 `{}`：走具体方法（&self 接收者），不经过泛型模板。
+    let point: Point = Point { x: 7, y: 8 };
+    print("point: {}\n", point);
+
     let name: String = "tap";
     let count: i32 = 42;
     let ratio: f64 = 2.5;
@@ -47,6 +51,7 @@ fn main(): i32 {
 - .stdout
 points: [(3, 4), (5, 6)]
 boxed: <(1, 2)>
+point: (7, 8)
 tap 42 2.5 true q
 braces {} and 100% done
 - .exit

@@ -1,0 +1,18 @@
+// format 的模板必须是字面量：运行时拼出来的串看不到 `{}`。
+import std.io.format;
+
+fn main(): i32 {
+    let template: String = "value={}\n";
+    let text: String = format(template, 7);
+    print("{}", text);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: format requires a literal template string; a template built at runtime cannot be checked for `{}` — use sprintf instead
+--> tests/compile-fail/functions/format_dynamic_template.tp:6:24
+-> 6      let text: String = format(template, 7);
+- .exit
+1
+-- */

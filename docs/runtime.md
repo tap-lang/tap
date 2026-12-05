@@ -182,13 +182,15 @@ MinGW 下链接不再经过 gcc 驱动，也就没有 libgcc 了。LLVM 后端�
 |---|---|
 | `__tap_printf(format, ...): i32` | 格式化输出到标准输出（内部是 `vfprintf(stdout, ...)`）；返回写出的字符数。收调用方的 C 格式串 |
 | `__tap_print(template, ...): i32` | 同上是标准输出；收的是编译器改写过的模板（`{}` 已换成 `%s`），供 Prelude 的 `print` 使用 |
-| `__tap_sprintf(out, format, ...): void` | 把格式化结果写进 `*out`（String 经 sret 传出），语义同 `__tap_printf`，不输出 |
+| `__tap_sprintf(out, format, ...): void` | 把格式化结果写进 `*out`（String 经 sret 传出），语义同 `__tap_printf`，不输出。收调用方的 C 格式串 |
+| `__tap_format(out, template, ...): void` | 同上但不输出；收的是编译器改写过的 `{}` 模板，供 `std.io` 的 `format` 使用 |
 | `__tap_eprintf(format, ...): i32` | 格式化输出到标准错误（内部是 `vfprintf(stderr, ...)`）；返回写出的字符数 |
 
 `__tap_printf` 由 `std.io` 的 `printf` 使用，`__tap_print` 由 Prelude 的 `print` 使用，
-`__tap_eprintf` 由 `std.io` 的 `eprintf` 封装。前两者的实现暂时相同，但入口分开：`print` 的
-模板在编译期就被改写干净，`printf` 收到的是调用方原样写的格式串，将来两者要分叉时不用
-互相牵制。
+`__tap_sprintf` / `__tap_format` 由 `std.io` 的 `sprintf` / `format` 封装，`__tap_eprintf`
+由 `std.io` 的 `eprintf` 封装。同名对的实现暂时共用一份内部函数（`tap_format_into`），但入口
+分开：`*_print` / `*_format` 拿到的模板在编译期就被改写干净，`*_printf` / `*_sprintf` 收到的是
+调用方原样写的格式串。将来两条路要分叉（比如 `{}` 加上短的格式说明符）时不用互相牵制。
 
 **流固定在 Runtime 侧是有原因的**：`stdout` / `stderr` 是 libc 的 `FILE *`
 全局量，tap 里拿不到；而 tap 的变参转发要求「一句纯转发、实参正好是具名形参」，中间插不进一个

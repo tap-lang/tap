@@ -235,7 +235,9 @@ static int is_identifier_char(char value) {
     return is_identifier_start(value) || (value >= '0' && value <= '9');
 }
 
-int format_rewrite_print_format(const char *data, size_t length,
+int format_rewrite_print_format(const char *function_name,
+                                const char *counterpart,
+                                const char *data, size_t length,
                                 char **out_data, size_t *out_length,
                                 FormatBraceSlot *slots, int capacity,
                                 char *error, size_t error_size) {
@@ -244,6 +246,9 @@ int format_rewrite_print_format(const char *data, size_t length,
     if (!data) return 0;
     if (!error) error_size = 0;
     if (!slots) capacity = 0;
+    // 两个名字只进诊断文本；调用方一定传，这里兜一层空指针免得 snprintf 崩。
+    if (!function_name) function_name = "print";
+    if (!counterpart) counterpart = "printf";
 
     // 纯文本（没有花括号、也没有百分号）不需要重写，直接交给 vfprintf 原样输出。
     // 只要出现 `{` / `}` / `%` 就进入重写：`{}` 转成 `%s`，`%` 一律转义，C 转换符报错。
@@ -277,7 +282,8 @@ int format_rewrite_print_format(const char *data, size_t length,
             }
             if (slot_count >= capacity) {
                 snprintf(error, error_size,
-                         "print template has more than %d placeholders", capacity);
+                         "%s template has more than %d placeholders",
+                         function_name, capacity);
                 free(out);
                 return -1;
             }
@@ -294,8 +300,8 @@ int format_rewrite_print_format(const char *data, size_t length,
             // `{name}`：编译期从作用域取同名变量。
             if (index + 1 >= length || !is_identifier_start(data[index + 1])) {
                 snprintf(error, error_size,
-                         "print only supports `{}` or `{name}` placeholders; "
-                         "write `{{` for a literal brace");
+                         "%s only supports `{}` or `{name}` placeholders; "
+                         "write `{{` for a literal brace", function_name);
                 free(out);
                 return -1;
             }
@@ -304,15 +310,16 @@ int format_rewrite_print_format(const char *data, size_t length,
             while (cursor < length && is_identifier_char(data[cursor])) cursor += 1;
             if (cursor >= length || data[cursor] != '}') {
                 snprintf(error, error_size,
-                         "unterminated `{...}` in print template; "
-                         "only `{}` and `{name}` are supported");
+                         "unterminated `{...}` in %s template; "
+                         "only `{}` and `{name}` are supported", function_name);
                 free(out);
                 return -1;
             }
             size_t name_length = cursor - name_start;
             if (name_length >= sizeof(slots[0].name)) {
                 snprintf(error, error_size,
-                         "placeholder name in print template is too long");
+                         "placeholder name in %s template is too long",
+                         function_name);
                 free(out);
                 return -1;
             }
@@ -356,8 +363,9 @@ int format_rewrite_print_format(const char *data, size_t length,
                 describe_conversion(step < length ? data[step] : '?',
                                     described, sizeof(described));
                 snprintf(error, error_size,
-                         "print uses `{}` placeholders; "
-                         "C-style '%s' belongs to printf", described);
+                         "%s uses `{}` placeholders; "
+                         "C-style '%s' belongs to %s",
+                         function_name, described, counterpart);
                 free(out);
                 return -1;
             }

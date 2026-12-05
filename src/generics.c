@@ -1831,7 +1831,10 @@ static FunctionNode *find_non_generic_method(
         FunctionNode *function = (FunctionNode *)node;
         if (function->type_params || !function->param_types) continue;
         if (!function_base_matches(function->name, method_name)) continue;
-        if (tap_type_equal((VarTypeNode *)function->param_types, receiver_type)) {
+        // 首参通常写成 `&self`（类型是 `&Point`），而接收者表达式的类型是 `Point`：
+        // 两边都剥一层引用再比，否则所有 `&self` 方法都匹配不上。
+        if (tap_type_equal(receiver_core_type((VarTypeNode *)function->param_types),
+                           receiver_core_type(receiver_type))) {
             result = function;
             break;
         }
@@ -1964,8 +1967,8 @@ static ASTNode *wrap_print_argument(GenericContext *context, FunctionCallNode *c
     return (ASTNode *)cast;
 }
 
-// print 的花括号模板：把 `print("a {} b {}\n", x, y)` 改写成
-// `print("a %s b %s\n", x as String, y.to_string())`。
+// `{}` 模板的调用点改写：把 `print("a {} b {}\n", x, y)` 改写成
+// `print("a %s b %s\n", x as String, y.to_string())`（`format` 走同一条路）。
 //
 // 也支持隐式捕获：`print("{x} {y}\n")` 不带实参，`{x}` 在编译期从作用域里取同名变量。
 // 位置槽 `{}` 和具名槽 `{name}` 可以混用 —— 位置槽按出现顺序消费实参，具名槽不占实参。
@@ -1975,14 +1978,17 @@ static ASTNode *wrap_print_argument(GenericContext *context, FunctionCallNode *c
 #define MAX_PRINT_SLOTS 16
 
 static void rewrite_print_braces(GenericContext *context, FunctionCallNode *call,
-                                 LiteralNode *format) {
+                                 LiteralNode *format,
+                                 const char *function_name,
+                                 const char *counterpart) {
     char *rewritten = NULL;
     size_t rewritten_length = 0;
     FormatBraceSlot slots[MAX_PRINT_SLOTS];
     char error[256];
     error[0] = '\0';
 
-    int slot_count = format_rewrite_print_format(format->value.string_value,
+    int slot_count = format_rewrite_print_format(function_name, counterpart,
+                                                 format->value.string_value,
                                                  format->string_length,
                                                  &rewritten, &rewritten_length,
                                                  slots, MAX_PRINT_SLOTS,
@@ -2005,8 +2011,8 @@ static void rewrite_print_braces(GenericContext *context, FunctionCallNode *call
     }
     if (argument_count != positional_slots) {
         report_error_at(call->filename, call->line, call->column,
-                        "print format has %d `{}` placeholder(s) but %d argument(s) "
-                        "were given", positional_slots, argument_count);
+                        "%s template has %d `{}` placeholder(s) but %d argument(s) "
+                        "were given", function_name, positional_slots, argument_count);
         free(rewritten);
         return;
     }
@@ -2020,8 +2026,8 @@ static void rewrite_print_braces(GenericContext *context, FunctionCallNode *call
         if (slots[slot].is_named) {
             if (!find_symbol(context, slots[slot].name)) {
                 snprintf(error, sizeof(error),
-                         "print template refers to undeclared variable '%s'",
-                         slots[slot].name);
+                         "%s template refers to undeclared variable '%s'",
+                         function_name, slots[slot].name);
                 free_ast(wrapped_head);
                 free_ast(positional);
                 free(rewritten);
@@ -2029,7 +2035,7 @@ static void rewrite_print_braces(GenericContext *context, FunctionCallNode *call
                 return;
             }
             IdentifierNode *identifier = create_identifier((char *)slots[slot].name);
-            // loc.file 借用调用点的文件名：IdentifierNode 和 print 调用同属一棵 AST，
+            // loc.file 借用调用点的文件名：IdentifierNode 和这次调用同属一棵 AST，
             // 生命周期一致，不需要复制（free_ast 也不会释放 loc.file）。
             identifier->base.loc.file = call->filename;
             identifier->base.loc.line = (uint32_t)call->line;
@@ -2063,36 +2069,64 @@ static void rewrite_print_braces(GenericContext *context, FunctionCallNode *call
     call->arguments = (ASTNode *)replacement;
 }
 
-// `print` 的调用点改写。三条路径：
+// 判断这个变参函数是不是「收 `{}` 模板」的那两个内置函数，是的话返回它的裸名。
 //
-//   格式串是字面量        -> 花括号语义；`%` 一律当普通字符转义，C 转换符报错（归 printf）
-//   单参数、非字面量      -> `print(value)`，按类型自动挑格式（`print("{}", value)` 的简写）
-//   多参数、非字面量      -> 报错：运行时拼出来的格式串无法在编译期看到 `{}`
+// 必须连源文件一起核对：用户可以在自己的模块里定义同名的 print / format，那种不能被改写
+// （改写了会按 `%s` 消费实参，和用户自己的实现冲突）。函数名可能是模块私有改名后的形态
+// （`__tap_module_0.format`），所以只比较最后一段。
+static const char *brace_template_function(FunctionNode *function) {
+    if (!function || !function->is_variadic) return NULL;
+    if (!function->filename || !function->name) return NULL;
+
+    const char *leaf = strrchr(function->name, '.');
+    leaf = leaf ? leaf + 1 : function->name;
+
+    const char *slash = strrchr(function->filename, '/');
+    const char *backslash = strrchr(function->filename, '\\');
+    if (backslash && (!slash || backslash > slash)) slash = backslash;
+    const char *base = slash ? slash + 1 : function->filename;
+
+    if (strcmp(leaf, "print") == 0 && strcmp(base, "prelude.tp") == 0) return "print";
+    if (strcmp(leaf, "format") == 0 && strcmp(base, "io.tp") == 0) return "format";
+    return NULL;
+}
+
+// `print` / `format` 的调用点改写。三条路径：
 //
-// 这里不再保留 C 风格回退：全仓（std / examples / tests）的 C 风格输出已经全部改用
-// printf，print 只认 `{}`。
+//   首参是字符串字面量   -> `{}` 语义；`%` 一律当普通字符转义，C 转换符报错（归 printf）
+//   print 单参非字面量   -> `print(value)`，等价 `print("{}", value)` 的简写
+//   其余                 -> 报错：模板必须是字面量，运行时拼出来的串看不到 `{}`
+//
+// format 没有单参便利那条路：它的返回值就是 String，`format(x)` 不如直接 `x.to_string()`，
+// 而且容易和「模板」混淆，所以强制要求字面量模板。
+//
+// 这里不保留 C 风格回退：全仓（std / examples / tests）的 C 风格输出已经全部改用
+// printf / sprintf，print 与 format 只认 `{}`。
 static void rewrite_print_display(GenericContext *context, FunctionCallNode *call,
-                                  FunctionNode *print_function) {
-    if (!print_function || !print_function->is_variadic) return;
-    // 用户可以在模块里定义自己的 print 盖住 Prelude 的；只改写真正来自 Prelude 的那个。
-    if (!print_function->filename ||
-        !strstr(print_function->filename, "prelude.tp")) {
-        return;
-    }
+                                  const char *function_name,
+                                  const char *counterpart) {
+    // 同一个调用节点可能被走两遍：外层 print 的 wrap_print_argument 会为了推实参类型
+    // 先 process_expression 一遍，process_call 主体又遍历一遍实参。改写是一次性的
+    // （模板已变成 `%s`），第二遍必须直接跳过，否则会把 `%s` 当成用户写的 C 转换符报错。
+    if (call->template_rewritten) return;
+    call->template_rewritten = 1;
+
     if (!call->arguments) return;
 
     // 首参是字符串字面量：交给花括号重写器，它会同时处理 `%` 与 `{}`。
     if (call->arguments->type == NODE_LITERAL &&
         ((LiteralNode *)call->arguments)->literal_type == LITERAL_STRING) {
-        rewrite_print_braces(context, call, (LiteralNode *)call->arguments);
+        rewrite_print_braces(context, call, (LiteralNode *)call->arguments,
+                             function_name, counterpart);
         return;
     }
 
-    // 下面只剩「首参不是字符串字面量」的情况。
-    if (call->arguments->next) {
+    // 下面只剩「首参不是字符串字面量」的情况：只有 print 的单参形态有自动转换的便利。
+    if (strcmp(function_name, "print") != 0 || call->arguments->next) {
         report_error_at(call->filename, call->line, call->column,
-                        "print requires a literal format string; a format string built "
-                        "at runtime cannot be checked for `{}` — use printf instead");
+                        "%s requires a literal template string; a template built at "
+                        "runtime cannot be checked for `{}` — use %s instead",
+                        function_name, counterpart);
         return;
     }
 
@@ -2139,10 +2173,15 @@ static VarTypeNode *process_call(GenericContext *context,
     // 基础名，按名字查到模板会拿用户实参去推 T（`push(&mut Vec<T>, T)` 的 T 就推错了）。
     FunctionNode *function =
         call->receiver ? NULL : find_function(context->program, call->name);
-    // print(value) 在单态化阶段改写成 print("%s", value.to_string())，这样泛型容器
+    // print(value) / format("{}", value) 在单态化阶段改写成 `%s` 形态，这样泛型容器
     // （Vec<T>）的 to_string 模板也能被实例化。
-    if (function && !call->receiver && strcmp(call->name, "print") == 0) {
-        rewrite_print_display(context, call, function);
+    if (function && !call->receiver) {
+        const char *brace_function = brace_template_function(function);
+        if (brace_function) {
+            rewrite_print_display(context, call, brace_function,
+                                  strcmp(brace_function, "format") == 0
+                                      ? "sprintf" : "printf");
+        }
     }
     if (function && function->type_params) {
         function = specialize_call(context, call, function, expected);

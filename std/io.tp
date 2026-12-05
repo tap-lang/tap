@@ -59,6 +59,25 @@ pub fn sprintf(format: String, ...): String {
     return __tap_sprintf(format, ...);
 }
 
+// `{}` 风格的格式化到字符串：模板里用 `{}` / `{name}` 占位，返回拼好的 String。
+//
+// 模板必须是**字面量**：编译器在编译期数出 `{}` 的个数、把对应实参转成字符串，再把结果
+// 交给 __tap_format。运行时拼出来的串看不到里面的 `{}`，会直接报错。
+//
+// 实参转文本的规则和 Prelude 的 print 完全一致：`String` / `c_string` 直接输出，
+// 整数 / 浮点 / `bool` / `char` 走 `as String`，实现了 `Display` 的 struct / enum 调
+// `to_string()`。`{{` / `}}` 输出字面量花括号，单独的 `%` 当普通字符。
+//
+// 和 sprintf 的分工：日常拼接用 format（`{}`，不用记 `%lld` 该配哪种宽度），需要精确控制
+// 宽度、精度、进制时用 sprintf（C 风格 `%05.2f`）。format 里出现 C 转换符会报错。
+//
+//     let line: String = format("{} of {} done", done, total);
+extern fn __tap_format(template: c_string, ...): String;
+
+pub fn format(template: String, ...): String {
+    return __tap_format(template, ...);
+}
+
 // 格式化输出到标准错误，格式串语义和 printf 完全一致。
 //
 // 为什么叫 eprintf 而不是 printf：全局函数名必须唯一，同一个模块里不能再有一个叫 printf 的

@@ -1,0 +1,32 @@
+// std.io.sprintf：格式化到字符串，格式串语义和 printf 一致，只是结果不进流。
+import std.io.sprintf;
+
+fn main(): i32 {
+    let name: String = "tap";
+    let count: i32 = 42;
+
+    let text: String = sprintf("%s has %d items", name, count);
+    print("{}\n", text);
+
+    // 宽度和精度由 printf 解释，和 print 的 {} 不一样。
+    let padded: String = sprintf("[%05.2f]", 3.14159);
+    print("{}\n", padded);
+
+    // 先量长度再分配，长结果不会被截断。
+    let long: String = sprintf("%s", "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789");
+    print("long len={}\n", long.len());
+
+    let empty: String = sprintf("");
+    print("empty len={}\n", empty.len());
+    return 0;
+}
+
+/** -- test
+- .stdout
+tap has 42 items
+[03.14]
+long len=100
+empty len=0
+- .exit
+0
+-- */

@@ -436,6 +436,13 @@ typedef struct {
     ASTNode *enum_type_arguments; // 显式枚举类型实参，仅 Enum<T>.Member(...) 构造使用
     ASTNode *arguments;    // 参数列表
     int forwards_variadic; // 实参列表末尾带 `...`，表示把当前函数的变参原样转发给被调用者
+    // 单态化阶段是否已经做过 `{}` 模板改写（print / format 专用）。
+    //
+    // 改写后的模板已经变成 `%s` 形态，再改一次会被误判成「用户写了 C 风格转换符」。
+    // 嵌套调用 `print("{}\n", format("{}", 1))` 里，内层的 format 会被走两遍：一次是外层
+    // `wrap_print_argument` 推实参类型时，一次是 process_call 主体遍历实参时，所以需要这个
+    // 标记保证幂等。
+    int template_rewritten;
 } FunctionCallNode;
 
 // match 分支节点

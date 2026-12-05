@@ -644,6 +644,9 @@ enum Result<T, E> { Ok(T), Err(E) }    // prelude 内声明，全程序可见
 C 风格的 `%d` / `%05.2f` / `%x` 归 `printf`（要 `import std.io;`）。`print` 里出现这些
 转换符直接报错；运行时拼出来的格式串也不接受 —— 编译器看不到里面的 `{}`。
 
+同样的 `{}` 模板也能格式化到字符串：`std.io` 的 `format(template, ...): String` 规则与
+`print` 完全一致，只是把结果返回而不是写出去（对应 C 风格的 `sprintf`）。
+
 按需 import 的模块：
 
 | 模块 | 主要符号 |

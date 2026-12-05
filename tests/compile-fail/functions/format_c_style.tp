@@ -1,0 +1,17 @@
+// format 里写 C 风格转换符时报错，提示改用 sprintf。
+import std.io.format;
+
+fn main(): i32 {
+    let text: String = format("value=%d\n", 7);
+    print("{}", text);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: format uses `{}` placeholders; C-style '%d' belongs to sprintf
+--> tests/compile-fail/functions/format_c_style.tp:5:24
+-> 5      let text: String = format("value=%d\n", 7);
+- .exit
+1
+-- */

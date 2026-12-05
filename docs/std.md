@@ -57,7 +57,7 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 
 | | 占位符 | 适用场合 |
 | --- | --- | --- |
-| `print` | `{}` | 日常输出、快速调试（零导入） |
+| `print` | `{}` / `{name}` | 日常输出、快速调试（零导入） |
 | `printf` | `%d` / `%05.2f` / `%x` / `%%` | 需要精确控制宽度、精度、进制（要 `import std.io`） |
 
 `print` 不接受 C 风格转换符，也不会静默降级：格式串里的 `%d` 直接报错并指向 `printf`。
@@ -67,6 +67,9 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 print("{} of {}\n", 3, 4);          // 3 of 4
 io.printf("%05.2f\n", 3.14159);     // 03.14
 ```
+
+要把结果收进字符串而不是写出去，用同一套分工的另一半：`format` 收 `{}`、`sprintf` 收
+`%`（都是 `std.io` 里的函数，见下文 Modules）。
 
 标准输出有两条路，Runtime 侧也分了两个入口（内部都是 `vfprintf(stdout, ...)`）：
 
@@ -129,6 +132,10 @@ print("{} of {count}\n", count - 1);       // 混用
 `{{` / `}}` 输出字面量花括号；单独的 `%`（后面不跟转换符）原样输出，所以 `"100% done"`
 不用转义。模板**必须是字面量** —— 编译器要在编译期数出占位符、把对应值转成字符串；
 运行时拼出来的串看不到内容，`{}` 和 `{name}` 都不会被替换。
+
+这套规则对 `std.io` 的 `format(template, ...): String` 完全一致 —— 区别只在于结果是返回
+一个 String 而不是写到标准输出。想把 `{}` 的输出收进字符串时用它，诊断文本里指向
+`sprintf` 的地方也对应换成 `format`。
 
 ### Display 与自定义类型
 
@@ -225,9 +232,23 @@ fn main(): i32 {
     // 同样的格式串语义，结果收进字符串而不是流。
     let text: String = io.sprintf("%d/%s", small, name);
     print("{}\n", text);
+    // {} 风格：模板规则和 print 一样，只是把结果返回。
+    let line: String = io.format("{} -> {}\n", name, small);
+    print("{}", line);
     return 0;
 }
 ```
+
+`printf` / `sprintf` 收 C 风格 `%`，`format` 收 `{}` —— 和 Prelude 里 `print` 的分工完全对称：
+
+| | 写出去 | 收进 String |
+| --- | --- | --- |
+| `{}` 模板 | `print`（Prelude，零导入） | `io.format` |
+| C 风格 `%` | `io.printf` | `io.sprintf` |
+
+`format` 的模板同样是**字面量**要求：`{}` 在编译期就要换成 `%s`、实参要转成 String，运行时
+拼出来的串看不到内容，会直接报错并提示改用 `sprintf`。模板里出现 `%d` 这类 C 转换符也报错，
+指向 `sprintf`。
 
 覆盖用例见 [`printf.tp`](../tests/run-pass/stdlib/printf.tp)（各类型的提升结果，用 `io.printf`）和
 [`print.tp`](../tests/run-pass/stdlib/print.tp)（`print` 的两种形态）；自己声明变参
@@ -335,6 +356,7 @@ fn main(): i32 {
 | `std.fs` | `exists(path): bool` | 能否以只读方式打开；不存在或无权限返回 `false` |
 | `std.io` | `printf(format, ...): i32` | 格式化输出到标准输出，格式串语义同 libc `printf`；返回写出的字符数 |
 | `std.io` | `sprintf(format, ...): String` | 格式化到字符串并返回，格式串语义同 `printf`；结果不输出 |
+| `std.io` | `format(template, ...): String` | `{}` 风格格式化到字符串，模板规则同 `print`；结果不输出 |
 | `std.io` | `eprintf(format, ...): i32` | 格式化输出到标准错误，格式串语义同 `printf`；返回写出的字符数 |
 | `std.io` | `read_key(): i32` | 非阻塞读取真实键值；无按键或 stdin 不是终端时返回 `-1` |
 | `std.io` | `clear_screen(): i32` | 清空终端并将光标移动到左上角；成功返回 `0` |

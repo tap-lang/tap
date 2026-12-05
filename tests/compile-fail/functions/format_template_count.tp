@@ -1,0 +1,18 @@
+// format 的 `{}` 个数和实参个数对不上时报错。
+import std.io.format;
+
+fn main(): i32 {
+    let one: i32 = 1;
+    let text: String = format("{} and {}\n", one);
+    print("{}", text);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: format template has 2 `{}` placeholder(s) but 1 argument(s) were given
+--> tests/compile-fail/functions/format_template_count.tp:6:24
+-> 6      let text: String = format("{} and {}\n", one);
+- .exit
+1
+-- */

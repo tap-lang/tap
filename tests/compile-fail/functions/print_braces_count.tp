@@ -9,7 +9,7 @@ fn main(): i32 {
 
 /** -- test
 - .stderr
-error: print format has 3 `{}` placeholder(s) but 2 argument(s) were given
+error: print template has 3 `{}` placeholder(s) but 2 argument(s) were given
 --> tests/compile-fail/functions/print_braces_count.tp:6:5
 -> 6      print("a={} b={} c={}\n", first, second);
 - .exit
