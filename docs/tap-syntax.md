@@ -635,10 +635,11 @@ enum Result<T, E> { Ok(T), Err(E) }    // prelude 内声明，全程序可见
 （按 `io.read_key()` 调用），或 `import std.io.read_key;` 之后写裸名。
 `sleep_ms` 同理，在 `std.thread` 里。
 
-`print` 用 `{}` 占位符，按出现顺序消费实参，并按实参类型转成文本：`String` / `c_string`
+`print` 用 `{}` 或 `{name}` 占位：`{}` 按出现顺序消费一个实参，`{name}` 不占实参、直接
+从作用域取同名变量（两者可混用）。每个占位符按值的类型转成文本：`String` / `c_string`
 直接输出；整数 / 浮点 / `bool` / `char` 走 `as String`；实现了 `Display` 的 struct / enum
-调用 `to_string()`。`{{` / `}}` 输出字面量花括号。格式串必须是字面量 —— 编译器按 `{}`
-的个数检查实参数量，对不上直接报错。
+调用 `to_string()`。`{{` / `}}` 输出字面量花括号。模板必须是字面量 —— 编译器按位置槽
+`{}` 的个数检查实参数量，对不上直接报错。
 
 C 风格的 `%d` / `%05.2f` / `%x` 归 `printf`（要 `import std.io;`）。`print` 里出现这些
 转换符直接报错；运行时拼出来的格式串也不接受 —— 编译器看不到里面的 `{}`。

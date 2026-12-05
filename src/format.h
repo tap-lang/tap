@@ -35,24 +35,35 @@ int format_collect_slots(const char *data, size_t length,
                          FormatSlot *slots, int capacity,
                          char *error, size_t error_size);
 
-// 把 print 的花括号格式串重写成 vfprintf 能消费的形态。
+// 一个花括号占位符。`{}` 按位置消费实参，`{name}` 从当前作用域取同名变量。
+typedef struct {
+    int is_named;   // 0 = `{}`，1 = `{name}`
+    char name[64];  // 具名槽的标识符；位置槽为空串
+} FormatBraceSlot;
+
+// 把 print 的花括号模板重写成 vfprintf 能消费的形态。
 //
-// tap 的 print 面向用户，用 `{}` 占位；C 风格的 `%d` / `%s` 归 printf。这个函数负责
-// 在编译期完成转换，让 print 底层仍可以是一个纯转发的变参函数：
+// tap 的 print 面向用户，用 `{}` / `{name}` 占位；C 风格的 `%d` / `%s` 归 printf。这个函数
+// 负责在编译期完成转换，让 print 底层仍可以是一个纯转发的变参函数：
 //
-//   `{}`  -> `%s`，每出现一次占一个实参，返回值就是槽位数
-//   `{{`  -> `{`，`}}` -> `}`，都是字面量，不占实参
-//   `%%`  -> `%%`，单独的 `%`（后面不是转换符）也转义成 `%%`，当普通字符输出
+//   `{}`       -> `%s`，按位置消费一个实参
+//   `{name}`   -> `%s`，编译期从作用域取同名变量（Rust 的隐式捕获）
+//   `{{`       -> `{`，`}}` -> `}`，都是字面量，不占实参
+//   `%%`       -> `%%`，单独的 `%`（后面不是转换符）也转义成 `%%`，当普通字符输出
 //   `%d` 这类 C 风格转换符 -> 报错并提示改用 printf
 //
+// slots 按出现顺序写入每个占位符的信息，容量不够直接报错（不做静默截断 —— 少解析出来的
+// 槽位会让实参和 `%s` 对不上，是运行时崩溃级别的错误）。
+//
 // 返回值：
-//   -1        格式串不合法，error 里是可展示的诊断
-//   >= 0      进入重写语义；*out_data 是**新分配**的重写结果（调用方 free），
-//             返回值是 `{}` 的个数。`{{}}` 这种只有转义、没有槽位的串返回 0，
-//             但 *out_data 非空 —— 判断「是否重写」要看 *out_data。
+//   -1        模板不合法，error 里是可展示的诊断
+//   >= 0      进入重写语义；*out_data 是**新分配**的重写结果（调用方 free），返回值是槽位数。
+//             `{{}}` 这种只有转义、没有槽位的串返回 0，但 *out_data 非空 —— 判断「是否重写」
+//             要看 *out_data。
 //   0 且 *out_data 为 NULL  纯文本（既没有 `{}` 也没有 `%`），不需要重写。
 int format_rewrite_print_format(const char *data, size_t length,
                                 char **out_data, size_t *out_length,
+                                FormatBraceSlot *slots, int capacity,
                                 char *error, size_t error_size);
 
 #endif // TAP_FORMAT_H

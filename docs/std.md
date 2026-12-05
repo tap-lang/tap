@@ -26,7 +26,7 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 | --- | --- |
 | `panic(message: String): i32` | 打印 `panic: <message>` 到标准错误并以状态 `1` 终止；不会返回 |
 | `exit(code: i32): i32` | 以状态码 `code` 终止程序；不打印任何东西，不会返回 |
-| `print(template: String, ...): i32` | 写标准输出；格式串用 `{}` 占位符（见下），返回写出的字符数 |
+| `print(template: String, ...): i32` | 写标准输出；模板用 `{}` / `{name}` 占位（见下），返回写出的字符数 |
 | `Display` | 用户可读的文本表示；实现 `fn to_string(&self): String` 后 `print(value)` 会自动调用 |
 | `Result<T, E>` | 可恢复错误的类型：`Ok(T)` 或 `Err(E)` |
 | `is_ok(value): bool` / `is_err(value): bool` | 判断 `Result` 成功或失败 |
@@ -99,28 +99,36 @@ pub fn printf(format: String, ...): i32 {
 也能出现在表达式位置（`let n = print("hi\n");` 是合法的）。不带格式串的 `print(value)`
 是 `print("{}", value)` 的简写。
 
-### `print` 的 `{}` 占位符
+### `print` 的 `{}` 与 `{name}` 占位符
 
-`print` 面向日常输出，格式串里用 `{}`：
+`print` 面向日常输出，模板里用 `{}` 或 `{name}`：
 
 ```tap
 let name: String = "tap";
 let count: i32 = 42;
-print("{} rows from {}\n", count, name);
+
+print("{} rows from {}\n", count, name);   // 位置槽：按顺序消费实参
+print("{count} rows from {name}\n");       // 具名槽：从作用域取同名变量
+print("{} of {count}\n", count - 1);       // 混用
 ```
 
-每个 `{}` 按出现顺序消费一个实参，按类型转成文本：
+`{}` 按出现顺序消费一个实参；`{name}` **不占实参**，编译期直接在作用域里取同名变量。
+具名槽能取到的是局部变量和函数参数，取不到模块常量。
 
-| 实参类型 | 转换方式 |
+每个占位符的值按类型转成文本：
+
+| 值类型 | 转换方式 |
 | --- | --- |
 | `String` / `c_string` | 直接输出 |
 | 整数 / 浮点 / `bool` / `char` | `as String`（`2.5` 不会补成 `2.500000`） |
 | 实现了 `Display` 的 struct / enum | 调用 `to_string()` |
 | 指针 / 数组 / 未实现 `Display` 的类型 | 编译错误 |
 
+`{0}`、`{:?}` 这类写法不支持，报错会提示只接受 `{}` 和 `{name}`。
+
 `{{` / `}}` 输出字面量花括号；单独的 `%`（后面不跟转换符）原样输出，所以 `"100% done"`
-不用转义。格式串**必须是字面量** —— 编译器要在编译期数出 `{}` 的个数、把对应实参转成
-字符串；运行时拼出来的串看不到内容，`{}` 不会被替换。
+不用转义。模板**必须是字面量** —— 编译器要在编译期数出占位符、把对应值转成字符串；
+运行时拼出来的串看不到内容，`{}` 和 `{name}` 都不会被替换。
 
 ### Display 与自定义类型
 

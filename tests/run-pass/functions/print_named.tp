@@ -1,0 +1,36 @@
+// print 的隐式捕获：`{name}` 直接从作用域取同名变量，不用传实参。
+//
+// 和位置槽 `{}` 可以混用：位置槽按出现顺序消费实参，具名槽不占实参。
+import std.vec.{self as vec, Vec};
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl Display for Point {
+    fn to_string(&self): String {
+        return "(" + (self.x as String) + ", " + (self.y as String) + ")";
+    }
+}
+
+fn main(): i32 {
+    let points: Vec<Point> = vec.new<Point>();
+    points.push(Point { x: 3, y: 4 });
+    points.push(Point { x: 5, y: 6 });
+    let count: i32 = 2;
+
+    print("{points}\n");
+    print("count={count}\n");
+    print("{} with {count}\n", points);
+    return 0;
+}
+
+/** -- test
+- .stdout
+[(3, 4), (5, 6)]
+count=2
+[(3, 4), (5, 6)] with 2
+- .exit
+0
+-- */

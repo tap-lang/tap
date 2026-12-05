@@ -225,13 +225,25 @@ static int looks_like_c_conversion(const char *data, size_t length, size_t index
     }
 }
 
+// tap 的标识符：首字符是字母或下划线，后续是字母、数字、下划线。
+static int is_identifier_start(char value) {
+    return (value >= 'a' && value <= 'z') ||
+           (value >= 'A' && value <= 'Z') || value == '_';
+}
+
+static int is_identifier_char(char value) {
+    return is_identifier_start(value) || (value >= '0' && value <= '9');
+}
+
 int format_rewrite_print_format(const char *data, size_t length,
                                 char **out_data, size_t *out_length,
+                                FormatBraceSlot *slots, int capacity,
                                 char *error, size_t error_size) {
     if (out_data) *out_data = NULL;
     if (out_length) *out_length = 0;
     if (!data) return 0;
     if (!error) error_size = 0;
+    if (!slots) capacity = 0;
 
     // 纯文本（没有花括号、也没有百分号）不需要重写，直接交给 vfprintf 原样输出。
     // 只要出现 `{` / `}` / `%` 就进入重写：`{}` 转成 `%s`，`%` 一律转义，C 转换符报错。
@@ -252,7 +264,7 @@ int format_rewrite_print_format(const char *data, size_t length,
     }
 
     size_t used = 0;
-    int slots = 0;
+    int slot_count = 0;
     size_t index = 0;
     while (index < length) {
         char current = data[index];
@@ -263,18 +275,55 @@ int format_rewrite_print_format(const char *data, size_t length,
                 index += 2;
                 continue;
             }
+            if (slot_count >= capacity) {
+                snprintf(error, error_size,
+                         "print template has more than %d placeholders", capacity);
+                free(out);
+                return -1;
+            }
+            // `{}`：按位置消费一个实参。
             if (index + 1 < length && data[index + 1] == '}') {
+                slots[slot_count].is_named = 0;
+                slots[slot_count].name[0] = '\0';
+                slot_count += 1;
                 out[used++] = '%';
                 out[used++] = 's';
-                slots += 1;
                 index += 2;
                 continue;
             }
-            snprintf(error, error_size,
-                     "print only supports the `{}` placeholder; "
-                     "write `{{` for a literal brace");
-            free(out);
-            return -1;
+            // `{name}`：编译期从作用域取同名变量。
+            if (index + 1 >= length || !is_identifier_start(data[index + 1])) {
+                snprintf(error, error_size,
+                         "print only supports `{}` or `{name}` placeholders; "
+                         "write `{{` for a literal brace");
+                free(out);
+                return -1;
+            }
+            size_t name_start = index + 1;
+            size_t cursor = name_start;
+            while (cursor < length && is_identifier_char(data[cursor])) cursor += 1;
+            if (cursor >= length || data[cursor] != '}') {
+                snprintf(error, error_size,
+                         "unterminated `{...}` in print template; "
+                         "only `{}` and `{name}` are supported");
+                free(out);
+                return -1;
+            }
+            size_t name_length = cursor - name_start;
+            if (name_length >= sizeof(slots[0].name)) {
+                snprintf(error, error_size,
+                         "placeholder name in print template is too long");
+                free(out);
+                return -1;
+            }
+            slots[slot_count].is_named = 1;
+            memcpy(slots[slot_count].name, data + name_start, name_length);
+            slots[slot_count].name[name_length] = '\0';
+            slot_count += 1;
+            out[used++] = '%';
+            out[used++] = 's';
+            index = cursor + 1;
+            continue;
         }
 
         if (current == '}') {
@@ -330,5 +379,5 @@ int format_rewrite_print_format(const char *data, size_t length,
         free(out);
     }
     if (out_length) *out_length = used;
-    return slots;
+    return slot_count;
 }

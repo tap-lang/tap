@@ -1964,60 +1964,95 @@ static ASTNode *wrap_print_argument(GenericContext *context, FunctionCallNode *c
     return (ASTNode *)cast;
 }
 
-// print 的花括号格式串：把 `print("a {} b {}\n", x, y)` 改写成
+// print 的花括号模板：把 `print("a {} b {}\n", x, y)` 改写成
 // `print("a %s b %s\n", x as String, y.to_string())`。
+//
+// 也支持隐式捕获：`print("{x} {y}\n")` 不带实参，`{x}` 在编译期从作用域里取同名变量。
+// 位置槽 `{}` 和具名槽 `{name}` 可以混用 —— 位置槽按出现顺序消费实参，具名槽不占实参。
 //
 // 改写发生在单态化阶段（而不是 Codegen），理由和单参数 Display 一样：
 // `impl Display for Vec<T>` 的 to_string 是泛型模板，必须有调用点才会被实例化。
+#define MAX_PRINT_SLOTS 16
+
 static void rewrite_print_braces(GenericContext *context, FunctionCallNode *call,
                                  LiteralNode *format) {
     char *rewritten = NULL;
     size_t rewritten_length = 0;
+    FormatBraceSlot slots[MAX_PRINT_SLOTS];
     char error[256];
     error[0] = '\0';
 
-    int slots = format_rewrite_print_format(format->value.string_value,
-                                            format->string_length,
-                                            &rewritten, &rewritten_length,
-                                            error, sizeof(error));
-    if (slots < 0) {
+    int slot_count = format_rewrite_print_format(format->value.string_value,
+                                                 format->string_length,
+                                                 &rewritten, &rewritten_length,
+                                                 slots, MAX_PRINT_SLOTS,
+                                                 error, sizeof(error));
+    if (slot_count < 0) {
         report_error_at(call->filename, call->line, call->column, "%s", error);
         return;
     }
     // 纯文本：既没有占位符也没有百分号，不需要重写，vfprintf 会原样输出。
     if (!rewritten) return;
 
+    // 只有位置槽消费调用实参；具名槽的变量来自作用域。
+    int positional_slots = 0;
+    for (int slot = 0; slot < slot_count; slot++) {
+        if (!slots[slot].is_named) positional_slots += 1;
+    }
     int argument_count = 0;
     for (ASTNode *argument = format->base.next; argument; argument = argument->next) {
         argument_count += 1;
     }
-    if (argument_count != slots) {
+    if (argument_count != positional_slots) {
         report_error_at(call->filename, call->line, call->column,
                         "print format has %d `{}` placeholder(s) but %d argument(s) "
-                        "were given", slots, argument_count);
+                        "were given", positional_slots, argument_count);
         free(rewritten);
         return;
     }
 
-    // 逐个包装实参。原来的节点被 cast / to_string 接管，所以不能在这里 free。
+    // 按槽位顺序搭实参链表。成功路径上原来的节点被 cast / to_string 接管，不能 free。
     ASTNode *wrapped_head = NULL;
     ASTNode **tail = &wrapped_head;
-    for (ASTNode *argument = format->base.next; argument; ) {
-        ASTNode *next = argument->next;
-        argument->next = NULL;
+    ASTNode *positional = format->base.next;
+    for (int slot = 0; slot < slot_count; slot++) {
+        ASTNode *argument = NULL;
+        if (slots[slot].is_named) {
+            if (!find_symbol(context, slots[slot].name)) {
+                snprintf(error, sizeof(error),
+                         "print template refers to undeclared variable '%s'",
+                         slots[slot].name);
+                free_ast(wrapped_head);
+                free_ast(positional);
+                free(rewritten);
+                report_error_at(call->filename, call->line, call->column, "%s", error);
+                return;
+            }
+            IdentifierNode *identifier = create_identifier((char *)slots[slot].name);
+            // loc.file 借用调用点的文件名：IdentifierNode 和 print 调用同属一棵 AST，
+            // 生命周期一致，不需要复制（free_ast 也不会释放 loc.file）。
+            identifier->base.loc.file = call->filename;
+            identifier->base.loc.line = (uint32_t)call->line;
+            identifier->base.loc.column = (uint32_t)call->column;
+            argument = (ASTNode *)identifier;
+        } else {
+            argument = positional;
+            positional = positional->next;
+            argument->next = NULL;
+        }
+
         ASTNode *wrapped = wrap_print_argument(context, call, argument,
                                                error, sizeof(error));
         if (!wrapped) {
-            // 已经包装过的节点挂在 wrapped_head 上，交给 free_ast 统一回收。
-            free_ast(wrapped_head);
             free_ast(argument);
+            free_ast(wrapped_head);
+            free_ast(positional);
             free(rewritten);
             report_error_at(call->filename, call->line, call->column, "%s", error);
             return;
         }
         *tail = wrapped;
         tail = &wrapped->next;
-        argument = next;
     }
 
     LiteralNode *replacement = create_string_literal_bytes(rewritten, rewritten_length);

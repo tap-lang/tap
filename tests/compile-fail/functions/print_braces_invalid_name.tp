@@ -1,0 +1,14 @@
+// 只支持 `{}` 和 `{name}`；`{0}` / `{:?}` 这类写法直接拒绝。
+fn main(): i32 {
+    print("{0}\n");
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: print only supports `{}` or `{name}` placeholders; write `{{` for a literal brace
+--> tests/compile-fail/functions/print_braces_invalid_name.tp:3:5
+-> 3      print("{0}\n");
+- .exit
+1
+-- */

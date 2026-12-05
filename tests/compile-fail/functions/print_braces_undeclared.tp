@@ -1,0 +1,14 @@
+// `{name}` 引用了作用域里不存在的变量。
+fn main(): i32 {
+    print("{missing}\n");
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: print template refers to undeclared variable 'missing'
+--> tests/compile-fail/functions/print_braces_undeclared.tp:3:5
+-> 3      print("{missing}\n");
+- .exit
+1
+-- */
