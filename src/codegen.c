@@ -5066,6 +5066,42 @@ static LLVMValueRef generate_auto_format_print(
         return LLVMBuildCall2(context->builder, context->printf_type, context->printf_func,
                               arguments, 2, "printf_result");
     }
+    // 用户自定义的具名类型：走 Display 的 to_string()，再按 %s 输出。
+    // 标量 / String / c_string / char 已经在上面处理，这里只剩 struct / enum。
+    VarTypeNode *record_type = expression_full_type(context, first);
+    if (record_type && !record_type->is_reference && !record_type->is_pointer &&
+        (record_type->struct_name || record_type->enum_name)) {
+        const char *type_name = record_type->struct_name
+            ? record_type->struct_name : record_type->enum_name;
+        // 借一次普通方法查找来定位 to_string$Type：trait impl 的方法在解析期就已经
+        // 脱糖成顶层函数，所以这里不需要区分它是 trait 方法还是固有方法。
+        FunctionCallNode *probe = create_function_call("to_string");
+        probe->receiver = first;
+        probe->filename = call->filename;
+        probe->line = call->line;
+        probe->column = call->column;
+        FunctionNode *method = resolve_method_call(context, probe, NULL);
+        if (!method) {
+            report_error_at(call->filename, call->line, call->column,
+                            "type '%s' cannot be printed: implement `Display` with "
+                            "`fn to_string(&self): String`", // 中文：该类型不能直接打印
+                            function_base_name(type_name));
+        }
+        LLVMValueRef text = generate_method_call(context, probe, method, 0);
+        LLVMValueRef arguments[2] = {
+            LLVMBuildGlobalStringPtr(context->builder, "%s", "format_string"),
+            string_data(context, text, "display_text_data")
+        };
+        LLVMValueRef result = LLVMBuildCall2(context->builder, context->printf_type,
+                                             context->printf_func, arguments, 2,
+                                             "printf_result");
+        free(probe->name);
+        free(probe);
+        free_ast((ASTNode *)record_type);
+        return result;
+    }
+    free_ast((ASTNode *)record_type);
+
     const char *format = "%d";
     if (is_float_type(type)) {
         format = "%f";

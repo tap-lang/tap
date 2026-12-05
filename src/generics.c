@@ -1888,6 +1888,67 @@ static VarTypeNode *infer_array_literal_type(
     return create_array_type(element_type, length);
 }
 
+// `print(value)` 的 Display 改写：把单参数、非字符串字面量的 print 改写成
+// `print("%s", value.to_string())`。
+//
+// 为什么必须在单态化阶段做：`impl Display for Vec<T>` 的 `to_string` 是泛型模板，
+// 只有源码里出现一次调用，specialize_generics 才会实例化它。Codegen 里再合成调用
+// 已经太晚（模板在 specialize_generics 末尾就被删了），`Vec<Point>` 会找不到
+// `to_string$Vec$Point`。在这里改写，后面的 process_call 会照常处理这个新调用。
+//
+// 只处理具名类型（struct / enum）；标量、String、c_string、char 留给 Codegen 的
+// auto-format 分支，它们有各自的快速路径（`%d` / `%s` / `__tap_format_char`）。
+static void rewrite_print_display(GenericContext *context, FunctionCallNode *call,
+                                  FunctionNode *print_function) {
+    if (!print_function || !print_function->is_variadic) return;
+    // 用户可以在模块里定义自己的 print 盖住 Prelude 的；只改写真正来自 Prelude 的那个。
+    if (!print_function->filename ||
+        !strstr(print_function->filename, "prelude.tp")) {
+        return;
+    }
+    if (!call->arguments || call->arguments->next) return;
+    // 字符串字面量本身就是格式串，保持原样。
+    if (call->arguments->type == NODE_LITERAL &&
+        ((LiteralNode *)call->arguments)->literal_type == LITERAL_STRING) {
+        return;
+    }
+
+    VarTypeNode *argument_type = process_expression(context, call->arguments, NULL);
+    int is_record = argument_type &&
+        (argument_type->struct_name || argument_type->enum_name) &&
+        !argument_type->is_reference && !argument_type->is_pointer;
+    if (!is_record) {
+        free_ast((ASTNode *)argument_type);
+        return;
+    }
+
+    FunctionCallNode *display = create_function_call("to_string");
+    display->receiver = call->arguments;
+    // filename 必须自己复制一份：free_ast 会释放 FunctionCallNode 的 filename，
+    // 直接指向 print 调用的那份会造成二次释放，错误信息里的文件名变成乱码。
+    display->filename = call->filename ? strdup(call->filename) : NULL;
+    display->line = call->line;
+    display->column = call->column;
+
+    // 先试泛型模板（Vec<T>），再试已经脱糖好的具体方法（Point）。
+    FunctionNode *method = specialize_method_call(context, display, NULL);
+    if (!method) {
+        method = find_non_generic_method(context, display);
+    }
+    if (!method) {
+        // 没实现 Display：把原始调用留给 Codegen，由它报「该类型不能直接打印」。
+        display->receiver = NULL;
+        free_ast((ASTNode *)display);
+        free_ast((ASTNode *)argument_type);
+        return;
+    }
+
+    LiteralNode *format = create_string_literal_bytes("%s", 2);
+    format->base.next = (ASTNode *)display;
+    call->arguments = (ASTNode *)format;
+    free_ast((ASTNode *)argument_type);
+}
+
 static VarTypeNode *process_call(GenericContext *context,
                                  FunctionCallNode *call,
                                  const VarTypeNode *expected) {
@@ -1895,6 +1956,11 @@ static VarTypeNode *process_call(GenericContext *context,
     // 基础名，按名字查到模板会拿用户实参去推 T（`push(&mut Vec<T>, T)` 的 T 就推错了）。
     FunctionNode *function =
         call->receiver ? NULL : find_function(context->program, call->name);
+    // print(value) 在单态化阶段改写成 print("%s", value.to_string())，这样泛型容器
+    // （Vec<T>）的 to_string 模板也能被实例化。
+    if (function && !call->receiver && strcmp(call->name, "print") == 0) {
+        rewrite_print_display(context, call, function);
+    }
     if (function && function->type_params) {
         function = specialize_call(context, call, function, expected);
         return tap_type_clone(function->return_type);

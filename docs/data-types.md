@@ -756,6 +756,29 @@ fn describe<T: Show>(value: T): String {
 
 - trait 名和 impl 在整个程序里可见（trait 名不参与模块私有改名）。
 
+#### Display：print 的文本表示
+
+Prelude 里有一个 `Display` trait，只有一个方法：
+
+```text
+pub trait Display {
+    fn to_string(&self): String;
+}
+```
+
+实现它之后，`print(value)` 会调用 `to_string()` 再按 `%s` 输出；`std.vec` 也为
+`Vec<T: Display>` 提供了实现。规则和边界见[标准库](std.md#display-与自定义类型)。
+
+```tap
+struct Point { x: i32, y: i32 }
+
+impl Display for Point {
+    fn to_string(&self): String {
+        return "point";
+    }
+}
+```
+
 #### 借用接收者 `&self` / `&mut self`
 
 接收者有三种写法，语义完全不同：

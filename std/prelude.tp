@@ -33,6 +33,18 @@ pub trait Drop {
     fn drop(&mut self);
 }
 
+// 用户可读的文本表示：实现它之后，`print(value)` 会自动调用 `to_string()`。
+//
+// 内建标量、bool、char 和 String 由 `print` 自己处理，不需要也不允许为它们写 impl
+// （`impl ... for i32` 在解析期就会被拒绝）。`Option` / `Result` 是编译器内建的枚举，
+// 同样没有源码级 impl 入口。
+//
+// `to_string` 返回 String：调用方拿到的是独立文本，什么时候释放由调用方决定。
+// 这是首版的最小形态，没有宽度 / 精度 / 对齐；需要精确格式时仍用 `print` 的格式串。
+pub trait Display {
+    fn to_string(&self): String;
+}
+
 // 打印 `panic: <message>` 到标准错误，并以状态 1 终止程序。
 // 用于调用方无法合理恢复的情况；可恢复的错误应当用 std.result 的 Result 交给调用方。
 // 函数不会返回；返回 i32 只是为了让 tap 侧能当普通调用使用。

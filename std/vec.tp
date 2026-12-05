@@ -1,4 +1,5 @@
 import std.memory as memory;
+import std.string_builder.{self as sb, StringBuilder};
 
 // 保存同一类型的可变数量元素；data 指向堆缓冲区，len/cap 以元素为单位。
 //
@@ -120,5 +121,27 @@ impl Drop for Vec<T> {
         memory.free<T>(self.data);
         self.len = 0;
         self.cap = 0;
+    }
+}
+
+// Display：元素逐个 to_string，用 ", " 连接，形如 `[1, 2, 3]`。
+//
+// 只覆盖 `Vec<T: Display>`。`Vec<i32>` 这类内建元素类型暂时不能直接打印——标量不能写
+// `impl Display for i32`（parser 只认具名类型），需要先用 `as String` 转成 String。
+impl Display for Vec<T: Display> {
+    fn to_string(&self): String {
+        let out: StringBuilder = sb.new();
+        sb.append(&mut out, "[");
+        let i: uint = 0;
+        while (i < len(self)) {
+            if (i > 0) {
+                sb.append(&mut out, ", ");
+            }
+            let item: &T = get_ref(self, i);
+            sb.append(&mut out, item.to_string());
+            i++;
+        }
+        sb.append(&mut out, "]");
+        return sb.to_string(&out);
     }
 }

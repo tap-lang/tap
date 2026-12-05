@@ -27,6 +27,7 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 | `panic(message: String): i32` | 打印 `panic: <message>` 到标准错误并以状态 `1` 终止；不会返回 |
 | `exit(code: i32): i32` | 以状态码 `code` 终止程序；不打印任何东西，不会返回 |
 | `print(format: String, ...): i32` | 写标准输出；单实参时按类型自动挑格式串，返回写出的字符数 |
+| `Display` | 用户可读的文本表示；实现 `fn to_string(&self): String` 后 `print(value)` 会自动调用 |
 | `Result<T, E>` | 可恢复错误的类型：`Ok(T)` 或 `Err(E)` |
 | `is_ok(value): bool` / `is_err(value): bool` | 判断 `Result` 成功或失败 |
 | `unwrap_or(value, fallback): T` | 取成功值；失败时用 `fallback` |
@@ -88,6 +89,48 @@ pub fn printf(format: String, ...): i32 {
 
 自动挑格式支持字符串变量：`print(value)` 等价于 `print("%s", value)`。需要和其他内容
 一起输出或精确控制格式时，仍应显式写格式串。
+
+### Display 与自定义类型
+
+`print(value)` 的单实参形态遇到具名类型（struct / enum）时，会查找 `to_string` 方法；
+找到就调用它，再按 `%s` 输出。这个约定由 Prelude 的 `Display` trait 提供：
+
+```text
+pub trait Display {
+    fn to_string(&self): String;
+}
+```
+
+```tap
+struct Point { x: i32, y: i32 }
+
+impl Display for Point {
+    fn to_string(&self): String {
+        return "(" + (self.x as String) + ", " + (self.y as String) + ")";
+    }
+}
+
+let p: Point = Point { x: 1, y: 2 };
+print(p);   // (1, 2)
+```
+
+`std.vec` 为 `Vec<T: Display>` 实现了 `to_string`，所以元素类型实现了 Display 的 Vec
+也能直接打印：
+
+```tap
+let points: Vec<Point> = ...;
+print(points);   // [(1, 2), (3, 4)]
+```
+
+边界：
+
+- 内建标量、`bool`、`char`、`String` 由 `print` 自己处理，不需要也不能写
+  `impl Display for i32`（parser 只接受具名类型作为 impl 目标）。
+- `Option` / `Result` 是编译器内建的枚举，没有源码级 impl 入口，暂时不能直接打印。
+- 因此 `Vec<i32>` 也不能直接打印：元素类型 `i32` 不满足 `Display`。先把元素转成
+  String，或显式拼格式串。
+- `print` 的改写发生在单态化阶段，所以 `to_string` 是泛型模板（`Vec<T>`、`Box<T>`）时
+  也能正常实例化。
 
 ### `...` 与变参转发
 
