@@ -4,6 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Linux / Cygwin 的工具链探测靠 glob 展开候选路径（CRT、libgcc、动态链接器），
+// 这些位置随发行版和 GCC 版本变化，只能按模式去匹配。
+#if defined(__linux__) || defined(__CYGWIN__)
+#include <glob.h>
+#endif
+
 #if defined(__APPLE__)
 // 执行外部查询命令并读取首行输出。
 static int read_command_line(const char *command, char *output, size_t output_size) {
@@ -623,12 +629,17 @@ static void report_link_failure(int status, const LinkOptions *link_options) {
 // 直接 spawn 只会得到 `clang-cl: No such file or directory` —— 从这行看不出缺的是
 // 「编译器」还是「链接器」，也看不出该装什么。分发出去的 tap 只带 LLVM-C.dll 和
 // Runtime，本来就不含工具链，所以这条提示必须自己说清楚缺什么、怎么补。
+//
+// macOS 走的是自带 cc 驱动的路径，全平台唯一的「工具链缺失」出口不经过这里，
+// 所以按调用点所在的条件编译区域一起包起来，免得在 Apple 上变成未使用函数。
+#if defined(_WIN32) || defined(__CYGWIN__) || defined(__linux__)
 static int report_missing_linker(const char *tried, const char *hint) {
     fprintf(stderr, "error: no linker toolchain found (tried: %s)\n", tried); // 中文：找不到可用的链接工具链
     fprintf(stderr, "note: %s\n", hint);
     fprintf(stderr, "note: run with -v to see the full link command\n"); // 中文：加 -v 可查看完整链接命令
     return 1;
 }
+#endif
 
 #if defined(__linux__) && !defined(__CYGWIN__)
 // Linux 直连 ld.lld：cc 驱动平时偷偷补上的东西得自己给 —— CRT 启动文件、

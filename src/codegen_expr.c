@@ -1,5 +1,6 @@
 #include "codegen_internal.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 

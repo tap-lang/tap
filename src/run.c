@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 // Runtime 路径由 main 初始化一次，之后所有输出模式复用。
 char runtime_static_path[RUN_PATH_MAX];
