@@ -86,9 +86,16 @@ add_executable(tap
     src/lexer.c
     src/token.c
     src/codegen.c
+    src/codegen_debug.c
+    src/codegen_expr.c
+    src/codegen_infer.c
+    src/codegen_ownership.c
+    src/codegen_validate.c
     src/format.c
     src/string_methods.c
     src/run.c
+    src/run_link.c
+    src/run_support.c
     src/version.c
 )
 set_target_properties(tap PROPERTIES LINKER_LANGUAGE C)
