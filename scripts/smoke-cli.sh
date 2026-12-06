@@ -162,7 +162,7 @@ fi
 # 9) 调试信息：-g 打开时 IR 里有 !dbg，关掉时一个都没有。
 #    比直接翻二进制里的 .debug_line 段名可靠 —— 运行时的目标文件本身可能带调试信息。
 mkdir -p "$work/dbg"
-printf 'fn add(a: i32, b: i32): i32 {\n    return a + b;\n}\n\nfn main(): i32 {\n    print("%%d\\n", add(1, 2));\n    return 0;\n}\n' \
+printf 'fn add(a: i32, b: i32): i32 {\n    return a + b;\n}\n\nfn main(): i32 {\n    print("{}\\n", add(1, 2));\n    return 0;\n}\n' \
     > "$work/dbg/dbg.tp"
 
 if (cd "$work/dbg" && "$tap" -g -ir -o dbg.ll dbg.tp >/dev/null 2>&1) &&
