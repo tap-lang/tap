@@ -20,8 +20,23 @@
 #include "helpers.h"
 #include "version.h"
 
-// 打印用法
-static void print_usage() {
+// 帮助信息的语言跟环境变量走。优先级和 POSIX 的 locale 一致：
+// LC_ALL > LC_MESSAGES > LANG，第一个非空值说了算；只有 `zh*` 用中文，
+// 其余（`C` / `POSIX` / 未设置 / 其他语言）一律英文。
+// 注意这里不能只读 LANG：CI 和不少容器会设 `LC_ALL=C` 来钉死输出，
+// 那时即使 LANG=zh_CN.UTF-8 也应该按英文走。
+static int help_wants_chinese(void) {
+    static const char *const vars[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); i++) {
+        const char *value = getenv(vars[i]);
+        if (value == NULL || value[0] == '\0') continue;
+        return (value[0] == 'z' || value[0] == 'Z') && (value[1] == 'h' || value[1] == 'H');
+    }
+    return 0;
+}
+
+// 打印用法（中文）
+static void print_usage_zh(void) {
     printf("用法: tap [选项] <源文件>\n");
     printf("      tap run [选项] [源文件] [-- 程序参数...]\n");
     printf("      tap check [选项] [源文件]\n");
@@ -36,7 +51,7 @@ static void print_usage() {
     printf("  -h, --help        显示此帮助信息\n");
     printf("  -o <文件>         指定输出文件\n");
     printf("  -static           静态链接生成的本地可执行文件\n");
-    printf("  -ir               生成LLVM IR代码\n");
+    printf("  -emit-llvm-ir     生成LLVM IR代码\n");
     printf("  -emit-obj         生成目标文件\n");
     printf("  -emit-wasm        生成WebAssembly目标文件\n");
     printf("  -l<名字>          链接库；可重复，顺序即命令行顺序\n");
@@ -50,6 +65,47 @@ static void print_usage() {
     printf("  -V, --version     显示版本号\n");
 }
 
+// 打印用法（英文，默认）
+static void print_usage_en(void) {
+    printf("Usage: tap [options] <source file>\n");
+    printf("       tap run [options] [source file] [-- program args...]\n");
+    printf("       tap check [options] [source file]\n");
+    printf("       tap build\n");
+    printf("       tap new <name>\n");
+    printf("Commands:\n");
+    printf("  run               compile to a native executable and run it; with no file,\n");
+    printf("                    build and run the current package\n");
+    printf("  check             compile-time checks only (lex/parse/type/borrow); writes\n");
+    printf("                    nothing and does not link\n");
+    printf("  build             compile the current package into <package root>/build/<name>\n");
+    printf("  new <name>        create a new project (forwards to tapm new)\n");
+    printf("Options:\n");
+    printf("  -h, --help        show this help\n");
+    printf("  -o <file>         set the output file\n");
+    printf("  -static           link the native executable statically\n");
+    printf("  -emit-llvm-ir     emit LLVM IR\n");
+    printf("  -emit-obj         emit an object file\n");
+    printf("  -emit-wasm        emit a WebAssembly object file\n");
+    printf("  -l<name>          link a library; repeatable, order follows the command line\n");
+    printf("  -L<dir>           add a library search directory; repeatable\n");
+    printf("  -Wl,<arg>         pass <arg> through to the linker, comma-separated\n");
+    printf("  -lex              print the lexer output only\n");
+    printf("  -parse            print the parser output only\n");
+    printf("  -g                emit debug info (DWARF line table) for gdb / lldb\n");
+    printf("  -run-lli          generate LLVM IR and run it with lli\n");
+    printf("  -v, --verbose     echo the link/run commands actually executed to stderr\n");
+    printf("  -V, --version     print the version\n");
+}
+
+// 打印用法：按环境变量里的语言选中文或英文。
+static void print_usage(void) {
+    if (help_wants_chinese()) {
+        print_usage_zh();
+    } else {
+        print_usage_en();
+    }
+}
+
 int main(int argc, char *argv[]) {
 
 #ifdef _WIN32
@@ -58,6 +114,13 @@ int main(int argc, char *argv[]) {
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 #endif
+
+    // 不带任何参数就是「想看看怎么用」：直接打帮助、正常退出。
+    // 这和「给了选项但漏了源文件」（`tap -o out`）不同，那种仍然是错误。
+    if (argc == 1) {
+        print_usage();
+        return 0;
+    }
 
     char *input_file = NULL;       
     char *output_file = NULL;   
@@ -109,7 +172,7 @@ int main(int argc, char *argv[]) {
             }
         } else if (strcmp(argv[i], "-static") == 0) {
             static_link = 1;
-        } else if (strcmp(argv[i], "-ir") == 0) {
+        } else if (strcmp(argv[i], "-emit-llvm-ir") == 0) {
             emit_ir = 1;
         } else if (strcmp(argv[i], "-emit-obj") == 0) {
             emit_obj = 1;
@@ -389,7 +452,7 @@ int main(int argc, char *argv[]) {
 
     // `check` 到此为止：诊断已经全部产出（类型检查在 Codegen 里，IR 校验也在
     // generate_code 内部跑过），剩下的写文件、链接、运行一律跳过。
-    // 这就是 `-ir -o /dev/null` 想干的事，只是不写文件、不打「已写入」的提示。
+    // 这就是 `-emit-llvm-ir -o /dev/null` 想干的事，只是不写文件、不打「已写入」的提示。
     if (check_only) {
         link_options_free(&link_options);
         free_codegen_context(codegen_context);
@@ -408,7 +471,7 @@ int main(int argc, char *argv[]) {
             fprintf(stderr, "failed to write IR file\n"); // 中文：写入 IR 文件失败
             result = 1;
         } else {
-            printf("IR代码已写入到 %s\n", ir_file);
+            printf("wrote LLVM IR to %s\n", ir_file);
         }
     } else if (emit_obj) {
         char *obj_file = output_file ? output_file : "output.o";
@@ -416,7 +479,7 @@ int main(int argc, char *argv[]) {
             fprintf(stderr, "failed to write object file\n"); // 中文：写入目标文件失败
             result = 1;
         } else {
-            printf("目标文件已写入到 %s\n", obj_file);
+            printf("wrote object file to %s\n", obj_file);
         }
     } else if (emit_wasm) {
         char *wasm_file = output_file ? output_file : "output.wasm";
@@ -424,7 +487,7 @@ int main(int argc, char *argv[]) {
             fprintf(stderr, "failed to write WebAssembly file\n"); // 中文：写入 WebAssembly 文件失败
             result = 1;
         } else {
-            printf("WebAssembly目标文件已写入到 %s\n", wasm_file);
+            printf("wrote WebAssembly file to %s\n", wasm_file);
         }
     } else if (run_lli) {
         result = run_with_lli(codegen_context);

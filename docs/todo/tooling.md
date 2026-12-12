@@ -187,17 +187,17 @@ LLVM 的调试信息是标准流程：`LLVMCreateDIBuilder` → 给每个函数�
 
 下面保留当初的分析，解释为什么它能省的只有链接。
 
-CLI 只有「编译 / `run` / `-ir` / `-emit-obj` / `-emit-wasm` / `-run-lli` / `-lex` /
+CLI 只有「编译 / `run` / `-emit-llvm-ir` / `-emit-obj` / `-emit-wasm` / `-run-lli` / `-lex` /
 `-parse`」几种模式，**没有只做检查、不产出、不链接的入口**。
 
 现在要确认「这段代码能不能过类型检查和借用检查」，得写：
 
 ```bash
-build/tap -ir -o /dev/null probe.tp
+build/tap -emit-llvm-ir -o /dev/null probe.tp
 ```
 
 这会完整跑一遍 codegen（还依赖 LLVM 可用）并把 IR 写出去，而且 `-o /dev/null` 在 Windows
-上会打印一行「IR代码已写入到 nul」，需要过滤。
+上会打印一行「wrote LLVM IR to nul」，需要过滤。
 
 ### 能省的是什么
 
@@ -208,11 +208,11 @@ build/tap -ir -o /dev/null probe.tp
 | 阶段 | 耗时（`examples/json_poc.tp`，5 次平均） |
 |---|---|
 | lex + parse（`-parse`） | 35 ms |
-| → 模块/单态化/sema/借用/codegen/校验（`-ir`） | 45 ms |
+| → 模块/单态化/sema/借用/codegen/校验（`-emit-llvm-ir`） | 45 ms |
 | → 链接（完整编译） | 139 ms |
 
 **链接占 68%。** `tap check` 把它砍掉，139ms → 45ms。顺带还能省掉写 IR 文件和那行
-「IR代码已写入到 nul」的噪声。
+「wrote LLVM IR to nul」的噪声。
 
 因为 `generate_code` 内部带了 `LLVMVerifyModule`（`codegen.c:5620`），`tap check` 也能抓
 IR 级问题（比如按值递归枚举的 `Cannot allocate unsized type`）。

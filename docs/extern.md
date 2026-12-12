@@ -147,7 +147,7 @@ note: check that the library is installed and that -L points at the directory co
 
 ### 2.5 不支持链接的几种模式
 
-`-ir` / `-emit-obj` / `-emit-wasm` / `-run-lli` 都不链接，`-l` / `-L` / `-Wl,` 被
+`-emit-llvm-ir` / `-emit-obj` / `-emit-wasm` / `-run-lli` 都不链接，`-l` / `-L` / `-Wl,` 被
 **静默忽略**而不是报错（`-run-lli` 下 lli 恰好能从宿主进程里解析到一部分符号，
 但这属于 lli 的行为，不是 tap 的保证）。
 

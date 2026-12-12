@@ -12,7 +12,7 @@ tap 标准库由两部分组成：
 
 ## Prelude
 
-`std/prelude.tp` 会在普通编译、`run`、`-ir`、`-emit-obj`、`-run-lli`
+`std/prelude.tp` 会在普通编译、`run`、`-emit-llvm-ir`、`-emit-obj`、`-run-lli`
 流程中自动加载，用户源码无需导入即可调用其中的公共函数。
 
 Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们对所有文件可见（不经过

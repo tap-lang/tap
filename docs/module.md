@@ -550,7 +550,7 @@ note: rename one of them, or import the module as a namespace and qualify the ca
 ./build/tap -parse tests/run-pass/modules/imports.tp
 ```
 
-普通编译、`run`、`-ir` 和 `-run-lli` 都会实际加载模块。项目中的模块回归用例包括：
+普通编译、`run`、`-emit-llvm-ir` 和 `-run-lli` 都会实际加载模块。项目中的模块回归用例包括：
 
 - [`group_import.tp`](../tests/run-pass/modules/group_import.tp)：分组导入
   `import a.b.{self, X as Y}`，含 `self` 和组内 `as`

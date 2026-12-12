@@ -50,7 +50,7 @@ install tapm and put it on PATH, or run `tapm new` directly
 | 阶段 | 耗时（json_poc.tp，5 次平均） | 占比 |
 |---|---|---|
 | lex + parse（`-parse`） | 35 ms | 25% |
-| → 模块/单态化/sema/借用/codegen/校验（`-ir`） | 45 ms | 32% |
+| → 模块/单态化/sema/借用/codegen/校验（`-emit-llvm-ir`） | 45 ms | 32% |
 | → 链接（完整编译） | 139 ms | 100% |
 
 **链接占 68%**。`tap check` 跳过链接，等于把 139ms 降到 45ms。这依然是个有价值的入口
@@ -100,7 +100,7 @@ tap check bad.tp           # 失败 → 退出码 1，报错，不产出任何�
 | `main.c` | `print_usage()` (23) | 加一行 `check` 说明 |
 | `main.c` | 变量声明 (58~71) | `int check_only = 0;` |
 | `main.c` | 参数循环，紧跟 `build` 分支 (152) | `else if (strcmp(argv[i],"check")==0 && !input_file && !run_native) check_only = 1;` |
-| `main.c` | 互斥检查组 (198~209) | `check` 不能与 `-o` / `-ir` / `-emit-*` / `-run-lli` / `-lex` / `-parse` / `-static` / `run` 同用 |
+| `main.c` | 互斥检查组 (198~209) | `check` 不能与 `-o` / `-emit-llvm-ir` / `-emit-*` / `-run-lli` / `-lex` / `-parse` / `-static` / `run` 同用 |
 | `main.c` | 包模式 (173~189) | `check_only && !input_file` 时也走包模式，但**不能创建 `build/` 目录**（`resolve_package_target` 会 `ensure_directory`，见 `module.c:426`） |
 | `main.c` | `generate_code` 之后 (280) | 插入短路返回 |
 | `docs/cli.md` | 用法表、选项表、各模式说明 | 补 `check` |
@@ -138,7 +138,7 @@ if (check_only) {
 - `for f in examples/*.tp; do tap check $f || echo FAIL; done` 全 0
 - `tap check` 一个类型错误的文件 → 退出码 1、`build/` 没被创建、没有 `output.ll`
 - 计时：`tap check` ≈ 45ms，`tap -o x.exe` ≈ 139ms
-- `tap check -ir` → 明确报互斥错误
+- `tap check -emit-llvm-ir` → 明确报互斥错误
 
 ### 完成记录（2026-11-06）
 

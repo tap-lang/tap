@@ -122,7 +122,7 @@ fn make(): Holder {
 }
 ```
 
-`tap -ir` 退出码 0，无任何诊断。现在这一条会报错，但下面这种仍然漏：
+`tap -emit-llvm-ir` 退出码 0，无任何诊断。现在这一条会报错，但下面这种仍然漏：
 
 ```text
 fn sneaky(): Holder {
@@ -520,10 +520,10 @@ error: use of moved value 'a'
 
 ## 怎么验证
 
-临时探针（`-ir` 会跑完整流水线但跳过链接，最快的全量检查）：
+临时探针（`-emit-llvm-ir` 会跑完整流水线但跳过链接，最快的全量检查）：
 
 ```bash
-build/tap -ir -o /dev/null probe.tp
+build/tap -emit-llvm-ir -o /dev/null probe.tp
 ```
 
 改完 `borrow.c` 之后跑借用相关用例：

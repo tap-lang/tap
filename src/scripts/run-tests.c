@@ -553,7 +553,7 @@ static void collect_directory(const char *directory, StringList *files) {
 #endif
 }
 
-// 按当前测试模式组装 tap 命令行：compile-fail 走 -ir，
+// 按当前测试模式组装 tap 命令行：compile-fail 走 -emit-llvm-ir，
 // fast 走 -run-lli，native 走 run；带 .args 或 .flags 的测试强制走 native
 // （.flags 里的 -l / -L 只有真的链接才有意义，lli 走不了这条路）。
 static int build_test_command(const TestCase *test, const char *compiler,
@@ -561,7 +561,7 @@ static int build_test_command(const TestCase *test, const char *compiler,
     list_init(command);
     list_add(command, compiler);
     if (test->group == GROUP_COMPILE_FAIL) {
-        list_add(command, "-ir");
+        list_add(command, "-emit-llvm-ir");
         list_add(command, "-o");
         list_add(command, test->object_path);
         list_add(command, test->relative_path);

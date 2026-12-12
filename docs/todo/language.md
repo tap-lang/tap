@@ -2,7 +2,7 @@
 
 本文记语言层面的缺口，**不含**借用检查（见 [`borrow.md`](borrow.md)）和字符串能力
 （见 [`string.md`](string.md)）。每条都附实测的错误信息，都是 2026-11-06 用
-`build/tap -ir -o /dev/null` 跑出来的。
+`build/tap -emit-llvm-ir -o /dev/null` 跑出来的。
 
 ## 缺口一览
 

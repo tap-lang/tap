@@ -60,9 +60,75 @@ report_fail() {
     fi
 }
 
+# 0) 不带任何参数：直接打印帮助、退出码 0、stderr 为空。
+#    「漏了源文件」是另一回事（`tap -o out`），那种仍然是错误。
+#    帮助的默认语言是英文，这里钉死中文 locale 来验中文输出；
+#    CI 上常常是 `LC_ALL=C`，不钉的话断言会随环境飘。
+out=$(cd "$work" && LC_ALL= LC_MESSAGES= LANG=zh_CN.UTF-8 "$tap" 2>"$work/noargs.err")
+status=$?
+err=$(cat "$work/noargs.err")
+if [ "$status" -eq 0 ] && [ -z "$err" ]; then
+    report_pass "无参数: 打印帮助并返回 0"
+else
+    report_fail "无参数: 打印帮助并返回 0" "status=$status stderr=$err"
+fi
+
+case $out in
+    *"用法: tap"*) report_pass "无参数: 中文 locale 下输出中文用法" ;;
+    *) report_fail "无参数: 中文 locale 下输出中文用法" "实际: $(printf '%s' "$out" | head -1)" ;;
+esac
+
+# 0b) 帮助语言：默认英文；LANG 是中文时中文；LC_ALL 优先于 LANG。
+out=$(cd "$work" && LC_ALL= LC_MESSAGES= LANG=C "$tap" -h)
+case $out in
+    *"Usage: tap"*)
+        case $out in
+            *"用法:"*) report_fail "帮助: LANG=C 输出英文" "同时出现了中文" ;;
+            *) report_pass "帮助: LANG=C 输出英文" ;;
+        esac ;;
+    *) report_fail "帮助: LANG=C 输出英文" "实际: $(printf '%s' "$out" | head -1)" ;;
+esac
+
+out=$(cd "$work" && LC_ALL= LC_MESSAGES= LANG=zh_CN.UTF-8 "$tap" -h)
+case $out in
+    *"用法: tap"*) report_pass "帮助: LANG=zh_CN.UTF-8 输出中文" ;;
+    *) report_fail "帮助: LANG=zh_CN.UTF-8 输出中文" "实际: $(printf '%s' "$out" | head -1)" ;;
+esac
+
+out=$(cd "$work" && LC_ALL=C LC_MESSAGES= LANG=zh_CN.UTF-8 "$tap" -h)
+case $out in
+    *"Usage: tap"*) report_pass "帮助: LC_ALL=C 优先于 LANG=zh" ;;
+    *) report_fail "帮助: LC_ALL=C 优先于 LANG=zh" "实际: $(printf '%s' "$out" | head -1)" ;;
+esac
+
+out=$(cd "$work" && LC_ALL= LC_MESSAGES=zh_CN.UTF-8 LANG=C "$tap" -h)
+case $out in
+    *"用法: tap"*) report_pass "帮助: LC_MESSAGES=zh 优先于 LANG=C" ;;
+    *) report_fail "帮助: LC_MESSAGES=zh 优先于 LANG=C" "实际: $(printf '%s' "$out" | head -1)" ;;
+esac
+
 # 1) 通过的代码：静默、退出码 0、不产出任何文件。
 mkdir -p "$work/ok"
 cp "$repo_root/examples/hello.tp" "$work/ok/hello.tp"
+
+# 1b) 三个 emit 模式成功时只打一行英文提示，走 stdout，stderr 为空。
+check_emit_note() {
+    option=$1
+    expected_prefix=$2
+    target="$work/note-$option.out"
+    out=$(cd "$work/ok" && "$tap" "$option" -o "$target" hello.tp 2>"$work/note.err")
+    status=$?
+    err=$(cat "$work/note.err")
+    if [ "$status" -eq 0 ] && [ "$out" = "$expected_prefix$target" ] && [ -z "$err" ]; then
+        report_pass "emit: $option 提示为英文"
+    else
+        report_fail "emit: $option 提示为英文" "status=$status out=$out err=$err"
+    fi
+}
+check_emit_note -emit-llvm-ir "wrote LLVM IR to "
+check_emit_note -emit-obj "wrote object file to "
+check_emit_note -emit-wasm "wrote WebAssembly file to "
+
 output=$(cd "$work/ok" && "$tap" check hello.tp 2>&1)
 status=$?
 if [ "$status" -eq 0 ] && [ -z "$output" ]; then
@@ -101,7 +167,7 @@ case $output in
 esac
 
 # 3) 互斥选项。
-for option in -ir -emit-obj -emit-wasm -run-lli -lex -parse -static; do
+for option in -emit-llvm-ir -emit-obj -emit-wasm -run-lli -lex -parse -static; do
     if (cd "$work/ok" && "$tap" check "$option" hello.tp >/dev/null 2>&1); then
         report_fail "check 与 $option 互斥" "居然成功了"
     else
@@ -165,14 +231,14 @@ mkdir -p "$work/dbg"
 printf 'fn add(a: i32, b: i32): i32 {\n    return a + b;\n}\n\nfn main(): i32 {\n    print("{}\\n", add(1, 2));\n    return 0;\n}\n' \
     > "$work/dbg/dbg.tp"
 
-if (cd "$work/dbg" && "$tap" -g -ir -o dbg.ll dbg.tp >/dev/null 2>&1) &&
+if (cd "$work/dbg" && "$tap" -g -emit-llvm-ir -o dbg.ll dbg.tp >/dev/null 2>&1) &&
     [ "$(grep -c '!dbg' "$work/dbg/dbg.ll")" -gt 0 ]; then
     report_pass "-g: IR 里带调试位置"
 else
     report_fail "-g: IR 里带调试位置" "没有 !dbg"
 fi
 
-if (cd "$work/dbg" && "$tap" -ir -o nodbg.ll dbg.tp >/dev/null 2>&1) &&
+if (cd "$work/dbg" && "$tap" -emit-llvm-ir -o nodbg.ll dbg.tp >/dev/null 2>&1) &&
     [ "$(grep -c '!dbg' "$work/dbg/nodbg.ll")" -eq 0 ]; then
     report_pass "不带 -g: IR 里没有调试位置"
 else

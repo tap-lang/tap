@@ -361,7 +361,7 @@ run_case() {
 
     if [ "$case_mode" = "compile-fail" ]; then
         env "TAP_MODULE_PATH=$MODULE_PATH" "TAP_STD_PATH=$STD_PATH" \
-            "$COMPILER" -ir -o "$TEMP_ROOT/$case_id.ll" "$relative_file" \
+            "$COMPILER" -emit-llvm-ir -o "$TEMP_ROOT/$case_id.ll" "$relative_file" \
             >"$stdout_file" 2>"$stderr_file"
         case_status=$?
     else

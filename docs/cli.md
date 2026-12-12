@@ -17,7 +17,12 @@ tap new <名字>
 | `tap check ...` | 只做编译期检查，不产出文件、不链接 |
 | `tap build` | 包模式：编译当前包，产物放到 `<包根>/build/<name>`（Windows 上是 `<name>.exe`） |
 | `tap new <名字>` | 转发给 `tapm new`，新建项目 |
+| `tap`（不带任何参数） | 打印帮助并正常退出（退出码 0） |
 | `tap -h` / `-V` | 打印帮助 / 版本与 git 提交 |
+
+帮助信息有中英两版：**默认英文**；`LC_ALL` / `LC_MESSAGES` / `LANG` 中第一个非空的值以
+`zh` 开头（如 `zh_CN.UTF-8`）时输出中文。优先级和 POSIX locale 一致，所以 `LC_ALL=C`
+会把帮助钉回英文 —— CI 和容器里常常这么设。
 
 ## 选项
 
@@ -27,7 +32,7 @@ tap new <名字>
 | `-V`, `--version` | 打印版本与 git 提交 |
 | `-o <文件>` | 指定输出（IR / 目标文件 / 可执行文件名，视模式而定） |
 | `-static` | 静态链接生成的本地可执行文件；仅适用于默认编译和 `run` |
-| `-ir` | 完整编译后写出 LLVM IR（默认 `output.ll`，可用 `-o` 覆盖） |
+| `-emit-llvm-ir` | 完整编译后写出 LLVM IR（默认 `output.ll`，可用 `-o` 覆盖） |
 | `-emit-obj` | 写出目标文件（默认 `output.o`，可用 `-o` 覆盖） |
 | `-emit-wasm` | 写出 WebAssembly 目标文件（默认 `output.wasm`，可用 `-o` 覆盖） |
 | `-g` | 生成 DWARF 调试信息（行号表），可被 `gdb` / `lldb` 按 `源文件:行号` 断点 |
@@ -42,7 +47,7 @@ tap new <名字>
 
 ## 各模式的说明
 
-- **默认**（无 `run` / `-ir` / `-emit-obj` / `-emit-wasm` / `-run-lli`）：直接生成目标文件并
+- **默认**（无 `run` / `-emit-llvm-ir` / `-emit-obj` / `-emit-wasm` / `-run-lli`）：直接生成目标文件并
   链接为可执行文件（默认使用源文件的基础名称，可用 `-o` 指定）。
 - **`run`**：执行与默认模式相同的本地编译流程，编译成功后运行可执行文件，返回程序的退出码。
   给了 `-o`、或走包模式时，产物**保留**（那是调用方明确要的文件）；只有没给 `-o` 的文件模式
@@ -71,7 +76,7 @@ tap new <名字>
 
 互斥规则由 `main.c` 在解析完参数后统一检查，冲突时直接报错而不是静默取其一：
 `run` 不能与其他输出/执行模式组合，`check` 不能与任何「要写出东西」或「要执行」的选项
-（`-o` / `-ir` / `-emit-*` / `-run-lli` / `-lex` / `-parse` / `-static`）组合，
+（`-o` / `-emit-llvm-ir` / `-emit-*` / `-run-lli` / `-lex` / `-parse` / `-static`）组合，
 `--` 程序参数只能跟 `run` 一起用，`-static` 只能用于生成或运行本地可执行文件，
 `-g` 不能与 `-emit-wasm` 同用，`run` / `check` / `build` 只能给一个。
 
@@ -106,7 +111,7 @@ tapm 是可独立安装的二进制，编译器先找自己旁边的 `tapm`，�
 ./build/tap run tests/run-pass/stdlib/env_args.tp -- alpha beta   # 程序参数用 -- 透传
 ./build/tap -o hello.bin tests/run-pass/basics/hello.tp
 ./build/tap -g -o hello-dbg tests/run-pass/basics/hello.tp     # 带行号表，可 gdb 断点
-./build/tap -ir -o out.ll tests/run-pass/functions/fibonacci.tp
+./build/tap -emit-llvm-ir -o out.ll tests/run-pass/functions/fibonacci.tp
 ./build/tap -emit-wasm -o out.wasm tests/run-pass/functions/fibonacci.tp
 ./build/tap -run-lli tests/run-pass/basics/print.tp
 ./build/tap -lex tests/run-pass/functions/fibonacci.tp
