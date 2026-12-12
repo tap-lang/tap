@@ -97,6 +97,7 @@ add_executable(tap
     src/run_link.c
     src/run_support.c
     src/version.c
+    src/lsp_dump.c
 )
 set_target_properties(tap PROPERTIES LINKER_LANGUAGE C)
 add_dependencies(tap tap_runtime tap_runtime_shared)

@@ -19,6 +19,7 @@
 #include "run.h"
 #include "helpers.h"
 #include "version.h"
+#include "lsp_dump.h"
 
 // 帮助信息的语言跟环境变量走。优先级和 POSIX 的 locale 一致：
 // LC_ALL > LC_MESSAGES > LANG，第一个非空值说了算；只有 `zh*` 用中文，
@@ -59,6 +60,7 @@ static void print_usage_zh(void) {
     printf("  -Wl,<参数>        把参数透传给链接器，逗号分隔多个\n");
     printf("  -lex              只输出词法分析结果\n");
     printf("  -parse            只输出语法分析结果\n");
+    printf("  --dump-symbols    把符号声明导出为 JSON（供 LSP 使用）\n");
     printf("  -g                生成调试信息（DWARF 行号表），可用 gdb / lldb 调试\n");
     printf("  -run-lli          生成LLVM IR并使用lli运行程序\n");
     printf("  -v, --verbose     把实际执行的链接/运行命令回显到 stderr\n");
@@ -91,6 +93,7 @@ static void print_usage_en(void) {
     printf("  -Wl,<arg>         pass <arg> through to the linker, comma-separated\n");
     printf("  -lex              print the lexer output only\n");
     printf("  -parse            print the parser output only\n");
+    printf("  --dump-symbols    export symbol declarations as JSON (for LSP)\n");
     printf("  -g                emit debug info (DWARF line table) for gdb / lldb\n");
     printf("  -run-lli          generate LLVM IR and run it with lli\n");
     printf("  -v, --verbose     echo the link/run commands actually executed to stderr\n");
@@ -132,6 +135,7 @@ int main(int argc, char *argv[]) {
     int static_link = 0;
     int lex_only = 0;
     int parse_only = 0;
+    int dump_symbols = 0;
     int debug_info = 0;
     int verbose = 0;
     int build_package = 0;
@@ -184,6 +188,8 @@ int main(int argc, char *argv[]) {
             lex_only = 1;
         } else if (strcmp(argv[i], "-parse") == 0) {
             parse_only = 1;
+        } else if (strcmp(argv[i], "--dump-symbols") == 0) {
+            dump_symbols = 1;
         } else if (strcmp(argv[i], "-g") == 0) {
             debug_info = 1;
         } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
@@ -316,6 +322,14 @@ int main(int argc, char *argv[]) {
             "error: check cannot be combined with output or execution modes\n"); // 中文：check 不能与其他输出或执行模式组合
         return 1;
     }
+    // --dump-symbols 只导出符号、不产出任何文件，不能和编译/运行/检查模式混用。
+    if (dump_symbols &&
+        (emit_ir || emit_obj || emit_wasm || run_lli || lex_only || parse_only ||
+         static_link || output_file || check_only || run_native || build_package)) {
+        fprintf(stderr,
+            "error: --dump-symbols cannot be combined with other modes\n"); // 中文：--dump-symbols 不能与其他模式组合
+        return 1;
+    }
 
     // Runtime 库只解析一次，确保本地链接和 lli 使用一致的 ABI。
     configure_runtime(argv[0]);
@@ -323,6 +337,13 @@ int main(int argc, char *argv[]) {
     // `-v` 只影响外部命令的回显，和任何输出模式都不冲突。放在这里统一打开，
     // 后面的链接 / lli / 运行三处都读这个开关。
     set_verbose_commands(verbose);
+
+    // --dump-symbols 跟目录时走跨文件索引模式：递归扫描 .tp/.tap，一次性导出。
+    // 必须在 create_lexer 之前拦截 —— 目录没法当源文件打开。
+    if (dump_symbols && lsp_is_directory(input_file)) {
+        dump_workspace_json(input_file);
+        return 0;
+    }
 
     // 1. 词法分析（在 create_lexer 内读入源文件）
     Lexer *lexer = create_lexer(input_file);
@@ -353,6 +374,17 @@ int main(int argc, char *argv[]) {
 
     if (parse_only) {
         print_ast(program);
+        free_ast((ASTNode *)program);
+        free_parser(parser);
+        free_lexer(lexer);
+        return syntax_errors ? 1 : 0;
+    }
+
+    // 符号导出放在模块合并 / prelude 注入 / 单态化之前：此时 AST 里的名字和
+    // 位置与源码一一对应。和 -parse 一样，语法错误时仍导出残缺树的符号，
+    // 让编辑器在用户写错代码时也能拿到声明列表，退出码照旧反映错误。
+    if (dump_symbols) {
+        dump_symbols_json(program, input_file);
         free_ast((ASTNode *)program);
         free_parser(parser);
         free_lexer(lexer);

@@ -38,6 +38,7 @@ tap new <名字>
 | `-g` | 生成 DWARF 调试信息（行号表），可被 `gdb` / `lldb` 按 `源文件:行号` 断点 |
 | `-lex` | 仅词法分析：逐 token 输出（文件、行列、类型、词素） |
 | `-parse` | 词法 + 语法分析：将 AST 打印到 stdout，不生成代码；有语法错误时照样打印（残缺的树），退出码 1 |
+| `--dump-symbols` | 语法分析后导出声明 / 标识符出现 / 导入为 JSON（供 LSP）；参数为目录时递归扫描建跨文件索引 |
 | `-run-lli` | 生成临时 IR 并用 `lli` 执行 |
 | `-l<名字>` | 链接第三方库；可重复，顺序即命令行顺序（也认 `-l <名字>`） |
 | `-L<目录>` | 追加库搜索路径；可重复（也认 `-L <目录>`） |
@@ -69,6 +70,10 @@ tap new <名字>
   加 `-g` 之前**逐字节相同**。WASM 的调试信息是另一套格式（现在没做），所以 `-g` 与
   `-emit-wasm` 互斥。
 - **`-lex`** 与 **`-parse`** 互斥于后续流水线：若同时传 `-lex`，只执行词法阶段。
+- **`--dump-symbols`**：在**语法分析之后、模块合并 / prelude 注入 / 单态化之前**导出符号，
+  所以输出里的名字和位置与源码一一对应，也不掺进 std 库的声明。有语法错误时仍导出
+  残缺树的符号（和 `-parse` 一样）；单文件模式退出码为 1，目录模式恒为 0。参数是目录时
+  递归扫描所有 `.tp` / `.tap`，一次导出整个工作区的索引。JSON 结构见下节。
 - **`-v`**：只影响输出，不改变编译结果。回显的命令带引号、可直接复制粘贴；因为输出走
   stderr，`tap run -v prog.tp > out.txt` 的 `out.txt` 里仍然只有程序自己的输出。
   `-v` 下**不删临时目录**（回显的链接命令里带着目标文件路径，删了就没法照着跑），
@@ -79,6 +84,86 @@ tap new <名字>
 （`-o` / `-emit-llvm-ir` / `-emit-*` / `-run-lli` / `-lex` / `-parse` / `-static`）组合，
 `--` 程序参数只能跟 `run` 一起用，`-static` 只能用于生成或运行本地可执行文件，
 `-g` 不能与 `-emit-wasm` 同用，`run` / `check` / `build` 只能给一个。
+`--dump-symbols` 也不能与其他模式（`-o` / `-emit-*` / `-run-lli` / `-lex` / `-parse` /
+`-static` / `run` / `check` / `build`）组合。
+
+## 符号导出（`--dump-symbols`）
+
+面向编辑器工具链：把源码的声明、标识符出现位置、导入关系导出成 JSON 写到 stdout，
+语言服务器据此建索引，实现跳转定义、悬停、大纲、查找引用。输出只写 stdout，诊断仍走
+stderr，所以可以直接重定向到文件。
+
+导出发生在**语法分析之后、模块合并 / prelude 注入 / 单态化之前**，因此名字和位置与源码
+一一对应，也不掺进 std 库的声明。有语法错误时仍导出残缺树的符号（和 `-parse` 一样）。
+
+### 单文件模式
+
+```bash
+./build/tap --dump-symbols tests/run-pass/functions/fibonacci.tp > symbols.json
+```
+
+顶层字段：
+
+| 字段 | 说明 |
+|---|---|
+| `version` | 格式版本，当前为 `2` |
+| `lineBase` | 恒为 `1`：行号、列号都是从 1 开始（LSP 的 range 是 0-based，消费方需减 1） |
+| `file` | 源文件路径 |
+| `module` | 模块名；单文件模式为 `null` |
+| `symbols` | 声明符号数组 |
+| `occurrences` | 标识符出现位置数组 |
+| `imports` | 导入关系数组 |
+
+`symbols` 里每条的公共字段是 `name` / `kind` / `line` / `column`；`kind` 取值：
+`function`、`extern_function`、`struct`、`field`、`enum`、`variant`、`const`、`trait`、
+`method`、`impl`、`param`。此外：
+
+- `detail` 是签名或类型文本（如 `fn main(x: i32): i32`），用于悬停；`variant` 没有。
+- `container` 是所属声明的名字（形参指向函数、字段指向结构体、变体指向枚举、方法指向 trait），顶层声明没有。
+- `isPub` / `isExtern` 为真时才出现。
+
+`occurrences` 是**查找引用的数据源**，每条是 `name` / `role` / `line` / `column`，
+可选 `container`（所在函数）。`role` 取值：
+
+| role | 含义 | 例子 |
+|---|---|---|
+| `def` | 局部定义 | `let x = ...` 的 `x`、函数形参 |
+| `use` | 标识符引用 | `x`、`p.x`（见下方说明） |
+| `call` | 函数调用 | `print(...)` 的 `print` |
+| `field` | 字段访问 / 初始化 | `Point { x: 1 }` 的 `x` |
+| `variant` | 枚举变体引用 | match 分支的模式 |
+| `type` | 类型引用 | `let p: Point` 的 `Point` |
+
+**注意**：导出早于 `normalize_qualified_names`，所以 `p.x` 这种带点访问在 AST 里还是单个
+标识符节点，会记成 `use` 且 `name` 为 `"p.x"`。消费方做引用匹配时应按 `.` 拆开、用最后一段
+参与查找；`field` 角色的裸字段名可直接精确匹配。
+
+`imports` 里每条是 `module` / `member` / `alias`（可为 `null`）、`wildcard` / `line` / `column`。
+
+### 目录模式（跨文件索引）
+
+```bash
+./build/tap --dump-symbols /path/to/project > index.json
+```
+
+参数是目录时递归扫描其中所有 `.tp` / `.tap` 文件（按路径排序，结果稳定），输出一个
+`files` 数组，每个元素就是上面单文件模式的完整对象（含 `file` / `module` / `symbols` /
+`occurrences` / `imports`）。语法错误的文件不会被跳过，只是符号列表可能残缺。
+
+`module` 字段由文件路径相对目录参数推导：去掉扩展名、路径分隔符换成点。例如目录为
+`/proj`、`/proj/std/math.tp` 的模块名是 `std.math`。它和编译器的模块名规则
+（`import std.math` ↔ `std/math.tp`，见[模块导入文档](module.md)）一致。
+
+消费方建立跨文件解析的方法：
+
+1. 以 `module` 为每个文件建索引；
+2. 用各文件的 `imports` 把别名映射到模块名（`import std.math as m` → 别名 `m` → `std.math` →
+   模块名为 `std.math` 的文件），单成员/通配导入同理解析到 `member`；
+3. 对 `occurrences` 里的 `call` / `type` / `use`，先看裸名是否命中本文件符号，未命中就按别名
+   解析到目标模块的 `symbols`；
+4. 收集同名符号的全部出现位置即为查找引用的结果。
+
+这是编译器侧的数据导出；协议层与索引缓存由语言服务器负责。
 
 ## 包模式
 
@@ -116,6 +201,8 @@ tapm 是可独立安装的二进制，编译器先找自己旁边的 `tapm`，�
 ./build/tap -run-lli tests/run-pass/basics/print.tp
 ./build/tap -lex tests/run-pass/functions/fibonacci.tp
 ./build/tap -parse tests/run-pass/functions/fibonacci.tp
+./build/tap --dump-symbols tests/run-pass/functions/fibonacci.tp    # 导出单文件符号 JSON
+./build/tap --dump-symbols std > index.json                        # 递归导出工作区索引
 ```
 
 交互式示例（贪吃蛇、俄罗斯方块、JSON 解析器）见 [`examples/README.md`](../examples/README.md)。
