@@ -16,7 +16,7 @@ fn main(): i32 {
 /** -- test
 - .stderr
 error: recursive type 'Node' has infinite size; field 'next' must be a pointer ('*Node')
---> tests/compile-fail/types/recursive_struct.tp:7:1
+--> tests/compile-fail/types/recursive_struct.tp:7:8
 - .exit
 1
 -- */

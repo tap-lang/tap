@@ -15,6 +15,7 @@
 #endif
 
 #include "lsp_dump.h"
+#include "helpers.h"
 #include "lexer.h"
 #include "parser.h"
 
@@ -567,7 +568,9 @@ static OccList collect_occurrences(const ProgramNode *program, const char *input
         Pos fn_pos = pos_of(node, f->line, f->column, input_file);
         for (ASTNode *p = f->params; p; p = p->next) {
             if (p->type == NODE_IDENTIFIER)
-                occ_add(&list, ((IdentifierNode *)p)->name, "def", fn_pos, name);
+                // 参数名用节点自身的 loc（parser 已盖章），缺失时再回落到函数起点。
+                occ_add(&list, ((IdentifierNode *)p)->name, "def",
+                        pos_or_parent(pos_of(p, 0, 0, input_file), fn_pos), name);
         }
         for (ASTNode *pt = f->param_types; pt; pt = pt->next)
             walk_type(&list, (VarTypeNode *)pt, name, input_file, fn_pos);
@@ -673,14 +676,83 @@ static void emit_imports(const ProgramNode *program) {
 
 // ---------------------------------------------------------------- 单文件导出
 
+// 解析一个文件的产物。`bailed` 为真时表示解析中途撞上致命错误（lexer 的
+// 未闭合字符串、不可恢复的语法错等），此时 program 为 NULL，只有空壳可导出。
+typedef struct {
+    Lexer *lexer;
+    Parser *parser;
+    ProgramNode *program;
+    int had_error; // parser 报过错；可能已经恢复，program 仍是残缺但可用的树
+    int bailed;    // 触发了致命错误，没有可用的 AST
+} ParsedFile;
+
+// 下面三个指针要在 longjmp 之后读回来，必须放在静态存储里。
+// C 标准规定：setjmp 之后被修改的**自动变量**，longjmp 回来后的值是不确定的
+// （可能还留在寄存器里）—— `volatile` 能救，但那会把所有使用点都染上限定符，
+// 不如直接用文件级静态变量，语义清楚、代价也一样。
+static Lexer *parsing_lexer = NULL;
+static Parser *parsing_parser = NULL;
+static ProgramNode *parsing_program = NULL;
+
+static ParsedFile parse_file_recovering(const char *path) {
+    ParsedFile result = {NULL, NULL, NULL, 0, 0};
+    jmp_buf frame;
+
+    parsing_lexer = NULL;
+    parsing_parser = NULL;
+    parsing_program = NULL;
+
+    if (setjmp(frame) == 0) {
+        tap_recovery_install(&frame);
+        parsing_lexer = create_lexer(path);
+        if (parsing_lexer) {
+            parsing_parser = create_parser(parsing_lexer);
+            if (parsing_parser) parsing_program = parse_program(parsing_parser);
+        }
+        tap_recovery_remove();
+    } else {
+        // 恢复点已被 tap_bail 摘掉，这里不用再 remove。已经建到一半的 AST
+        // 没有句柄可以回收（parse_program 就不返回了），只能泄漏这一棵 ——
+        // 导出进程随即结束，代价可以接受。
+        result.bailed = 1;
+    }
+
+    result.lexer = parsing_lexer;
+    result.parser = parsing_parser;
+    result.program = parsing_program;
+    if (result.bailed) result.had_error = 1;
+    else if (result.parser && parser_had_error(result.parser)) result.had_error = 1;
+    return result;
+}
+
+static void free_parsed_file(ParsedFile *parsed) {
+    if (parsed->program) free_ast((ASTNode *)parsed->program);
+    if (parsed->parser) free_parser(parsed->parser);
+    if (parsed->lexer) free_lexer(parsed->lexer);
+    parsed->program = NULL;
+    parsed->parser = NULL;
+    parsed->lexer = NULL;
+}
+
 // 输出一个文件的对象内容（不含外层花括号），供单文件模式和目录模式共用。
+//
+// `parse_error` 只影响元数据：这个文件有语法错误，符号是从残缺树上摘的，
+// 索引侧据此知道「这份符号不完整」而不是「这个文件没有声明」。
 static void emit_file_body(const ProgramNode *program, const char *input_file,
-                           const char *module) {
+                           const char *module, int parse_error) {
     fputs("\"file\": ", stdout);
     json_string(input_file);
     fputs(",\n  \"module\": ", stdout);
     json_string(module);
+    if (parse_error) fputs(",\n  \"parseError\": true", stdout);
     fputs(",\n", stdout);
+
+    if (!program) {
+        // 文件在中途被放弃：给一个空壳，索引照样能记下「这个文件存在」，
+        // 外层 JSON 也不会断在半截。
+        fputs("  \"symbols\": [],\n  \"occurrences\": [],\n  \"imports\": []\n", stdout);
+        return;
+    }
 
     emit_symbols(program, input_file);
 
@@ -691,10 +763,20 @@ static void emit_file_body(const ProgramNode *program, const char *input_file,
     emit_imports(program);
 }
 
-void dump_symbols_json(const ProgramNode *program, const char *input_file) {
+int dump_file_json(const char *input_file) {
+    ParsedFile parsed = parse_file_recovering(input_file);
+    if (!parsed.lexer) {
+        fprintf(stderr, "error: cannot read %s\n", input_file); // 中文：无法读取文件
+        return 1;
+    }
+
     printf("{\n  \"version\": %d,\n  \"lineBase\": 1,\n", JSON_VERSION);
-    emit_file_body(program, input_file, NULL);
+    emit_file_body(parsed.program, input_file, NULL, parsed.had_error);
     fputs("}\n", stdout);
+
+    int exit_code = parsed.had_error ? 1 : 0;
+    free_parsed_file(&parsed);
+    return exit_code;
 }
 
 // ---------------------------------------------------------------- 目录模式
@@ -815,7 +897,7 @@ static char *module_for_file(const char *dir, const char *file) {
     return module;
 }
 
-void dump_workspace_json(const char *dir) {
+int dump_workspace_json(const char *dir) {
     FileList files = {0};
     scan_dir(&files, dir);
     if (files.count > 1)
@@ -823,30 +905,38 @@ void dump_workspace_json(const char *dir) {
 
     printf("{\n  \"version\": %d,\n  \"lineBase\": 1,\n  \"files\": [\n", JSON_VERSION);
     size_t emitted = 0;
+    size_t failed = 0;
     for (size_t i = 0; i < files.count; i++) {
         const char *path = files.items[i];
 
-        Lexer *lexer = create_lexer(path);
-        if (!lexer) continue;
-        Parser *parser = create_parser(lexer);
-        if (!parser) { free_lexer(lexer); continue; }
-        ProgramNode *program = parse_program(parser);
-        // 语法错误时仍导出残缺树（和 -parse 一致）；诊断由 lexer/parser 打到 stderr。
+        // 关键：每个文件都套一层恢复点。语法错误、lexer 致命错误都只影响
+        // 这一个文件 —— 它导出一个 parseError 空壳，循环继续，JSON 始终合法。
+        // 以前是 exit(1)，整个 workspace 的索引会断在坏文件那一行。
+        ParsedFile parsed = parse_file_recovering(path);
+        if (!parsed.lexer) continue; // 文件读不到（权限/竞态删除），跳过
 
         if (emitted) fputs(",\n", stdout);
         emitted++;
         fputs("  {\n", stdout);
         char *module = module_for_file(dir, path);
-        emit_file_body(program, path, module ? module : "");
+        emit_file_body(parsed.program, path, module ? module : "", parsed.had_error);
         fputs("\n  }", stdout);
         free(module);
 
-        free_ast((ASTNode *)program);
-        free_parser(parser);
-        free_lexer(lexer);
+        if (parsed.had_error) failed++;
+        free_parsed_file(&parsed);
     }
     fputs("\n  ]\n}\n", stdout);
 
     for (size_t i = 0; i < files.count; i++) free(files.items[i]);
     free(files.items);
+
+    // 诊断细节已经由 lexer/parser 逐条打到 stderr 了，这里只给一句总结，
+    // 免得调用方（语言服务器）看到一堆报错却不知道影响面。
+    if (failed) {
+        fprintf(stderr, "note: %zu of %zu file(s) had syntax errors; "
+                        "exported with parseError\n",
+                failed, emitted); // 中文：部分文件有语法错误，已按 parseError 导出
+    }
+    return failed ? 1 : 0;
 }

@@ -15,6 +15,29 @@
 #include <unistd.h>
 #endif
 
+// ---------------------------------------------------------------------------
+// 致命错误恢复点（声明与用法见 helpers.h）
+// ---------------------------------------------------------------------------
+
+static jmp_buf *recovery_frame = NULL;
+
+void tap_recovery_install(jmp_buf *frame) { recovery_frame = frame; }
+
+void tap_recovery_remove(void) { recovery_frame = NULL; }
+
+int tap_recovery_active(void) { return recovery_frame != NULL; }
+
+void tap_bail(void) {
+    if (recovery_frame) {
+        jmp_buf *frame = recovery_frame;
+        // 先摘掉再跳：恢复点只能接住一次致命错误，跳回去之后调用方要么装新的，
+        // 要么就不再受保护。留着旧指针会让第二次 longjmp 跳进已返回的栈帧。
+        recovery_frame = NULL;
+        longjmp(*frame, 1);
+    }
+    exit(1);
+}
+
 // 取当前可执行文件的绝对路径，成功返回 1。
 //
 // 不能用 argv[0]：靠 PATH 调用时它只是裸文件名，realpath 解析不出来，
@@ -181,7 +204,7 @@ void report_error(const ASTNode *node, const char *format, ...) {
     vprint_diagnostic(stderr, "error", file, line, column, format, arguments);
     va_end(arguments);
 
-    exit(1);
+    tap_bail();
 }
 
 void report_error_at(const char *filename, int line, int column,
@@ -191,7 +214,7 @@ void report_error_at(const char *filename, int line, int column,
     vprint_diagnostic(stderr, "error", filename, line, column, format, arguments);
     va_end(arguments);
 
-    exit(1);
+    tap_bail();
 }
 
 // 累积诊断的计数器。全局的：一条错误不管来自哪个阶段都算一条。
@@ -204,7 +227,7 @@ void tap_error_reset(void) { reported_errors = 0; }
 void report_error_limit(void) {
     fprintf(stderr, "error: too many errors (%d), stopping now\n",
             TAP_MAX_ERRORS); // 中文：错误太多，停止编译
-    exit(1);
+    tap_bail();
 }
 
 // 报一条，然后计数；到上限就终止。返回之后调用方继续检查下一条 ——

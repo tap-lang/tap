@@ -338,11 +338,12 @@ int main(int argc, char *argv[]) {
     // 后面的链接 / lli / 运行三处都读这个开关。
     set_verbose_commands(verbose);
 
-    // --dump-symbols 跟目录时走跨文件索引模式：递归扫描 .tp/.tap，一次性导出。
-    // 必须在 create_lexer 之前拦截 —— 目录没法当源文件打开。
-    if (dump_symbols && lsp_is_directory(input_file)) {
-        dump_workspace_json(input_file);
-        return 0;
+    // --dump-symbols 是自成一体的导出模式：目录走跨文件索引，文件走单文件导出。
+    // 必须在 create_lexer 之前拦截 —— 这两种模式都由 lsp_dump 自己建 lexer/parser，
+    // 因为它们需要装错误恢复点（一个文件坏了不能带崩整份 JSON）。
+    if (dump_symbols) {
+        if (lsp_is_directory(input_file)) return dump_workspace_json(input_file);
+        return dump_file_json(input_file);
     }
 
     // 1. 词法分析（在 create_lexer 内读入源文件）
@@ -380,17 +381,8 @@ int main(int argc, char *argv[]) {
         return syntax_errors ? 1 : 0;
     }
 
-    // 符号导出放在模块合并 / prelude 注入 / 单态化之前：此时 AST 里的名字和
-    // 位置与源码一一对应。和 -parse 一样，语法错误时仍导出残缺树的符号，
-    // 让编辑器在用户写错代码时也能拿到声明列表，退出码照旧反映错误。
-    if (dump_symbols) {
-        dump_symbols_json(program, input_file);
-        free_ast((ASTNode *)program);
-        free_parser(parser);
-        free_lexer(lexer);
-        return syntax_errors ? 1 : 0;
-    }
-
+    // 符号导出已经在上面交给 lsp_dump 处理（它在解析阶段自己装了错误恢复点，
+    // 语法错误时导出带 parseError 的残缺树，不会把 JSON 断在半截）。
     if (syntax_errors) {
         free_ast((ASTNode *)program);
         free_parser(parser);

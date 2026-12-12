@@ -1,6 +1,7 @@
 #ifndef HELPERS_H
 #define HELPERS_H
 
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -20,6 +21,41 @@
 #else
 #define TAP_NORETURN
 #endif
+
+// ---------------------------------------------------------------------------
+// 致命错误恢复点：把「报错即退出」临时换成「报错就跳回调用方」
+// ---------------------------------------------------------------------------
+//
+// 编译器里有两类致命错误出口：语义诊断（report_error 系列）和词法/语法错误
+// （lexer.c / parser.c 里的 exit(1)）。两者默认都直接结束进程，这对命令行
+// 编译是对的 —— 编译不出东西就没必要继续。
+//
+// 但 `--dump-symbols` 不同：它要把**一个目录里所有文件**序列化成一个 JSON。
+// 一个文件写坏了就 exit(1)，整个 JSON 会在半截断掉。所以导出模式在这里注册
+// 一个恢复点，`tap_bail()` 走 longjmp 回到「这个文件放弃、下一个继续」。
+//
+// 用法（frame 必须是调用者栈上仍然存活的 jmp_buf）：
+//
+//     jmp_buf frame;
+//     int bailed = 0;
+//     if (setjmp(frame) == 0) {
+//         tap_recovery_install(&frame);
+//         ... 可能 fatal 的调用 ...
+//         tap_recovery_remove();
+//     } else {
+//         tap_recovery_remove();
+//         bailed = 1;
+//     }
+//
+// 恢复点只有一层（栈式嵌套只会增加没人用的复杂度），安装时覆盖旧的即可。
+// OOM 走的是 exit(1)，不在恢复范围内 —— 内存都没了，继续跑没有意义。
+void tap_recovery_install(jmp_buf *frame);
+void tap_recovery_remove(void);
+int tap_recovery_active(void);
+
+// 致命错误出口：有恢复点就 longjmp，没有就 exit(1)。
+// 所有「报错之后不返回」的路径都应该走这里，而不是直接 exit。
+TAP_NORETURN void tap_bail(void);
 
 char *get_basename_no_ext(const char *input_file);
 int tap_executable_path(char *buffer, size_t size);

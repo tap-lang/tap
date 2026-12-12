@@ -29,6 +29,7 @@ tap 当前采用手写前端和 LLVM 后端，主要编译流程如下：
 | [`borrow.c`](../src/borrow.c) / [`borrow.h`](../src/borrow.h) | 借用检查：`&T` / `&mut T` 的逃逸、寿命和别名规则；详见[借用文档](borrow.md) |
 | [`codegen.c`](../src/codegen.c) / [`codegen.h`](../src/codegen.h) | 遍历 AST、生成 LLVM IR，并将 IR 编译链接为可执行文件 |
 | [`run.c`](../src/run.c) / [`run.h`](../src/run.h) | 本地可执行文件与 `lli` 的运行、退出码和临时产物清理 |
+| [`lsp_dump.c`](../src/lsp_dump.c) / [`lsp_dump.h`](../src/lsp_dump.h) | `--dump-symbols`：把解析出的声明 / 标识符出现 / 导入序列化成 JSON 给语言服务器；每个文件自带错误恢复点 |
 | [`runtime/src/runtime.c`](../runtime/src/runtime.c) | 终端、休眠和随机数等跨平台 C Runtime 实现 |
 | [`version.c`](../src/version.c) / [`version.h`](../src/version.h) | 版本信息实现和生成结果 |
 
@@ -117,12 +118,35 @@ Prelude 和模块函数写入最终 IR。
   `--> file:line:col` 和源码上下文
 - `report_error_at(filename, line, column, format, ...)` —— 位置由调用方显式给出
 
-两者内部都是 `exit(1)`，并且标了 `noreturn`（见 `helpers.h` 的 `TAP_NORETURN`）—— 标出来
-之后调用方的控制流分析才正确，否则 `if (bad) report_error(...);` 后面会被当成存在
+两者内部都是 `tap_bail()`（见下节），并且标了 `noreturn`（见 `helpers.h` 的 `TAP_NORETURN`）——
+标出来之后调用方的控制流分析才正确，否则 `if (bad) report_error(...);` 后面会被当成存在
 「没 return」的路径。
 
 没有位置信息时**不打印** `--> <unknown>:0:0`，只输出一句话：诊断要么给出真实位置，
 要么只给一句话，假装有位置没有信息量。
+
+### 致命错误恢复点（`--dump-symbols` 专用）
+
+默认行为是「报错即退出」，命令行编译不需要第二种选择。但 `--dump-symbols` 要把**一个
+目录里所有文件**串成一份 JSON，一个坏文件就 `exit(1)` 会让整份输出断在半截，编辑器侧
+只能靠字符串回收勉强补救。所以 `helpers.c` 里另开了一条可控的出口：
+
+- `tap_recovery_install(jmp_buf *)` / `tap_recovery_remove()` / `tap_recovery_active()`
+  —— 安装/摘除恢复点（只支持一层，装新的就覆盖旧的）
+- `tap_bail()` —— 所有「报错后不返回」的路径都走它：有恢复点就 `longjmp`，否则 `exit(1)`
+
+`lexer.c` 里的未闭合字符串、非法转义、`malloc` 失败，`parser.c` 里不可恢复位置的语法错与
+分配失败，以及三个 `report_error*` 出口全改成了 `tap_bail()`。于是普通编译的行为一字未变，
+而 `lsp_dump.c` 的导出流程可以在每个文件外面套一层 `setjmp`：这个文件放弃、下一个继续。
+
+两条纪律：
+
+- **OOM 也走 `tap_bail()`**。内存耗尽时同样放弃当前文件、导出成 `parseError` 空壳，
+  JSON 保持完整；没有恢复点的普通编译仍然 `exit(1)`，所以命令行行为不变。实测把虚拟内存
+  压到 200 MB 导出一个大文件，得到 `"parseError": true` 的合法 JSON，退出码 1。
+- **longjmp 之后只读静态存储**。`setjmp` 之后被改写的自动变量，`longjmp` 回来时取值
+  不确定（可能还留在寄存器里），所以 `lsp_dump.c` 把 `lexer` / `parser` / `program`
+  三个句柄放在文件级静态变量里，而不是靠 `volatile` 逐个标注。
 
 ### 累积诊断（soft 版本）
 

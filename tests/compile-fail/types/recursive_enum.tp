@@ -13,7 +13,7 @@ fn main(): i32 {
 /** -- test
 - .stderr
 error: recursive type 'Node' has infinite size; wrap the payload in a pointer ('*Node')
---> tests/compile-fail/types/recursive_enum.tp:4:1
+--> tests/compile-fail/types/recursive_enum.tp:4:6
 - .exit
 1
 -- */

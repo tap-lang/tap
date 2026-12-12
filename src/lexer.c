@@ -12,7 +12,7 @@ Lexer *create_lexer(const char *filename) {
     if (!lexer) {
         free(source);
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        exit(1);
+        tap_bail();
     }
     lexer->filename = filename;
     lexer->source = source;
@@ -88,7 +88,7 @@ static void skip_block_comment(Lexer *lexer) {
 
     print_diagnostic(stderr, "error", lexer->filename, start_line, start_column,
                      "unterminated block comment"); // 中文：未闭合的多行注释
-    exit(1);
+    tap_bail();
 }
 
 // 跳过空白字符
@@ -129,14 +129,14 @@ static Token *create_token(Lexer *lexer, enum TokenType type, const char *start,
     Token *token = (Token *)malloc(sizeof(Token));
     if (!token) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        exit(1);
+        tap_bail();
     }
     
     int length = end - start;
     token->lexeme = (char *)malloc(length + 1);
     if (!token->lexeme) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        exit(1);
+        tap_bail();
     }
     
     strncpy(token->lexeme, start, length);
@@ -325,7 +325,7 @@ static int decode_escape(Lexer *lexer, char *out) {
             if (high < 0 || low < 0) {
                 print_diagnostic(stderr, "error", lexer->filename, lexer->line, column,
                                  "\\x escape needs two hexadecimal digits, write \\x41");
-                exit(1);
+                tap_bail();
             }
             out[0] = (char)(high * 16 + low);
             return 1;
@@ -335,7 +335,7 @@ static int decode_escape(Lexer *lexer, char *out) {
             if (peek(lexer) != '{') {
                 print_diagnostic(stderr, "error", lexer->filename, lexer->line, column,
                                  "\\u escape needs braces, write \\u{4E2D}");
-                exit(1);
+                tap_bail();
             }
             advance(lexer); // '{'
 
@@ -345,7 +345,7 @@ static int decode_escape(Lexer *lexer, char *out) {
                 if (digits == 6) {
                     print_diagnostic(stderr, "error", lexer->filename, lexer->line, column,
                                      "\\u escape takes at most 6 hexadecimal digits");
-                    exit(1);
+                    tap_bail();
                 }
                 codepoint = codepoint * 16 + (uint32_t)digit_value(peek(lexer), 16);
                 advance(lexer);
@@ -354,25 +354,25 @@ static int decode_escape(Lexer *lexer, char *out) {
             if (digits == 0) {
                 print_diagnostic(stderr, "error", lexer->filename, lexer->line, column,
                                  "\\u escape needs 1 to 6 hexadecimal digits");
-                exit(1);
+                tap_bail();
             }
             if (peek(lexer) != '}') {
                 print_diagnostic(stderr, "error", lexer->filename, lexer->line, column,
                                  "\\u escape is missing the closing '}'");
-                exit(1);
+                tap_bail();
             }
             advance(lexer); // '}'
 
             if (codepoint > 0x10FFFF) {
                 print_diagnostic(stderr, "error", lexer->filename, lexer->line, column,
                                  "\\u escape value must be at most 0x10FFFF");
-                exit(1);
+                tap_bail();
             }
             // 代理区（U+D800..U+DFFF）不是合法码点，UTF-8 里不能出现它们的编码。
             if (codepoint >= 0xD800 && codepoint <= 0xDFFF) {
                 print_diagnostic(stderr, "error", lexer->filename, lexer->line, column,
                                  "\\u escape cannot encode a surrogate half (0xD800-0xDFFF)");
-                exit(1);
+                tap_bail();
             }
             return encode_utf8(codepoint, out);
         }
@@ -386,7 +386,7 @@ static int decode_escape(Lexer *lexer, char *out) {
         default:
             print_diagnostic(stderr, "error", lexer->filename, lexer->line, column,
                              "unknown escape sequence '\\%c'", escape);
-            exit(1);
+            tap_bail();
     }
 }
 
@@ -397,7 +397,7 @@ static Token *character(Lexer *lexer) {
     if (is_at_end(lexer) || peek(lexer) == '\n' || peek(lexer) == '\r') {
         print_diagnostic(stderr, "error", lexer->filename, lexer->line, lexer->column,
                          "unterminated character literal");
-        exit(1);
+        tap_bail();
     }
 
     uint32_t value = 0;
@@ -406,7 +406,7 @@ static Token *character(Lexer *lexer) {
         if (is_at_end(lexer)) {
             print_diagnostic(stderr, "error", lexer->filename, lexer->line, lexer->column,
                              "unterminated character literal");
-            exit(1);
+            tap_bail();
         }
         char bytes[ESCAPE_MAX_BYTES];
         int count = decode_escape(lexer, bytes);
@@ -414,14 +414,14 @@ static Token *character(Lexer *lexer) {
             // 续行只对字符串有意义；字符字面量里它不产出任何字符。
             print_diagnostic(stderr, "error", lexer->filename, lexer->line, lexer->column,
                              "a character literal cannot be continued onto the next line");
-            exit(1);
+            tap_bail();
         }
         // `\xNN` 和 `\u{...}` 都要能当字符用：前者只接受单字节（< 0x80）或合法的
         // UTF-8 首字节组合，后者已经是编码好的 UTF-8，统一交给解码器验证。
         if (!decode_utf8_char((const unsigned char *)bytes, (size_t)count, &value)) {
             print_diagnostic(stderr, "error", lexer->filename, lexer->line, lexer->column,
                              "escape sequence is not a valid UTF-8 character");
-            exit(1);
+            tap_bail();
         }
     } else {
         size_t width = decode_utf8_char(
@@ -430,7 +430,7 @@ static Token *character(Lexer *lexer) {
         if (!width) {
             print_diagnostic(stderr, "error", lexer->filename, lexer->line, lexer->column,
                              "invalid UTF-8 character literal");
-            exit(1);
+            tap_bail();
         }
         while (width-- > 0) advance(lexer);
     }
@@ -438,7 +438,7 @@ static Token *character(Lexer *lexer) {
     if (peek(lexer) != '\'') {
         print_diagnostic(stderr, "error", lexer->filename, lexer->line, lexer->column,
                          "character literal must contain exactly one character");
-        exit(1);
+        tap_bail();
     }
     advance(lexer);
     Token *token = create_token(lexer, TOKEN_CHAR_LITERAL, start, lexer->current);
@@ -501,7 +501,7 @@ static void scan_digits(Lexer *lexer, int base, const char *base_name) {
                              lexer->column,
                              "digit separator '_' in %s literal must be followed by a digit",
                              base_name);
-            exit(1);
+            tap_bail();
         }
         advance(lexer); // 跳过 '_'
     }
@@ -534,7 +534,7 @@ static double parse_float_lexeme(const char *text) {
     char *clean = (char *)malloc(length + 1);
     if (!clean) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        exit(1);
+        tap_bail();
     }
     size_t used = 0;
     for (size_t i = 0; i < length; i++) {
@@ -571,7 +571,7 @@ static Token *based_number(Lexer *lexer, int base) {
                              lexer->column,
                              "%s literal needs at least one digit", base_name);
         }
-        exit(1);
+        tap_bail();
     }
     scan_digits(lexer, base, base_name);
 
@@ -582,7 +582,7 @@ static Token *based_number(Lexer *lexer, int base) {
         print_diagnostic(stderr, "error", lexer->filename, lexer->line,
                          lexer->column,
                          "invalid digit '%c' in %s literal", trailing, base_name);
-        exit(1);
+        tap_bail();
     }
 
     Token *token = create_token(lexer, TOKEN_I32, start, lexer->current);
@@ -664,7 +664,7 @@ static Token *string(Lexer *lexer) {
     char *buffer = (char *)malloc(capacity);
     if (!buffer) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        exit(1);
+        tap_bail();
     }
 
     while (peek(lexer) != '"' && !is_at_end(lexer)) {
@@ -692,7 +692,7 @@ static Token *string(Lexer *lexer) {
             if (!grown) {
                 free(buffer);
                 fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-                exit(1);
+                tap_bail();
             }
             buffer = grown;
         }
@@ -705,7 +705,7 @@ static Token *string(Lexer *lexer) {
         free(buffer);
         print_diagnostic(stderr, "error", lexer->filename, start_line, start_column,
                          "unterminated string"); // 中文：未闭合的字符串
-        exit(1);
+        tap_bail();
     }
     advance(lexer); // 跳过结尾的引号
 
@@ -861,6 +861,6 @@ Token *get_next_token(Lexer *lexer) {
     // 未识别的字符
     print_diagnostic(stderr, "error", lexer->filename, lexer->line, lexer->column - 1,
                      "unrecognized character '%c'", c); // 中文：未识别的字符
-    exit(1);
+    tap_bail();
     return NULL; // 不会执行到这里
 }

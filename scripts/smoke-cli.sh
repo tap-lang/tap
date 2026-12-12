@@ -257,5 +257,105 @@ else
     report_pass "-g 与 -emit-wasm 互斥"
 fi
 
+# 10) 符号导出：坏文件不能把 JSON 断在半截。
+#
+# 这是 LSP 索引的数据源。以前的实现遇到未闭合字符串直接 exit(1)，JSON 少一组
+# `]` / `}`，语言服务器只能靠字符串回收勉强救回前半截索引。现在导出模式自己
+# 装了恢复点：坏文件按 parseError 导空壳，后面的文件照常导出。
+#
+# 花括号计数是这里唯一可移植的「JSON 是否完整」检查 —— 平台上不一定有 jq /
+# python3，而这些测试文件的 dump 输出里不含字符串形式的花括号。
+balanced() {
+    opens=$(printf '%s' "$1" | grep -o '{' | wc -l)
+    closes=$(printf '%s' "$1" | grep -o '}' | wc -l)
+    [ "$opens" -eq "$closes" ]
+}
+
+mkdir -p "$work/dump"
+printf 'struct Point {\n    x: i32,\n}\n\nfn good(p: Point): i32 {\n    return p.x;\n}\n' \
+    > "$work/dump/a_good.tp"
+printf 'fn broken(): i32 {\n    let s: String = "abc;\n    return 0;\n}\n' \
+    > "$work/dump/b_broken.tp"
+
+out=$("$tap" --dump-symbols "$work/dump/a_good.tp" 2>"$work/dump/good.err")
+status=$?
+if [ "$status" -eq 0 ]; then
+    report_pass "dump-symbols: 好文件返回 0"
+else
+    report_fail "dump-symbols: 好文件返回 0" "status=$status"
+fi
+
+if balanced "$out" && [ -z "$(cat "$work/dump/good.err")" ]; then
+    report_pass "dump-symbols: 好文件输出完整 JSON"
+else
+    report_fail "dump-symbols: 好文件输出完整 JSON" "stderr=$(cat "$work/dump/good.err")"
+fi
+
+case $out in
+    *'"name": "good"'*) report_pass "dump-symbols: 好文件导出函数符号" ;;
+    *) report_fail "dump-symbols: 好文件导出函数符号" "实际: $(printf '%s' "$out" | head -3)" ;;
+esac
+
+case $out in
+    *parseError*) report_fail "dump-symbols: 好文件不带 parseError" "出现了 parseError" ;;
+    *) report_pass "dump-symbols: 好文件不带 parseError" ;;
+esac
+
+# 坏文件：退出码 1、仍输出完整 JSON、标了 parseError、符号为空。
+out=$("$tap" --dump-symbols "$work/dump/b_broken.tp" 2>"$work/dump/broken.err")
+status=$?
+if [ "$status" -eq 1 ]; then
+    report_pass "dump-symbols: 坏文件返回 1"
+else
+    report_fail "dump-symbols: 坏文件返回 1" "status=$status"
+fi
+
+if balanced "$out"; then
+    report_pass "dump-symbols: 坏文件仍输出完整 JSON"
+else
+    report_fail "dump-symbols: 坏文件仍输出完整 JSON" "花括号不平衡"
+fi
+
+case $out in
+    *'"parseError": true'*) report_pass "dump-symbols: 坏文件标了 parseError" ;;
+    *) report_fail "dump-symbols: 坏文件标了 parseError" "实际: $(printf '%s' "$out" | head -6)" ;;
+esac
+
+case $out in
+    *'"symbols": []'*) report_pass "dump-symbols: 坏文件符号为空壳" ;;
+    *) report_fail "dump-symbols: 坏文件符号为空壳" "实际: $(printf '%s' "$out" | head -6)" ;;
+esac
+
+# 目录模式：坏文件不中断扫描，排在它后面的好文件照样导出。
+out=$("$tap" --dump-symbols "$work/dump" 2>"$work/dump/dir.err")
+status=$?
+if [ "$status" -eq 1 ]; then
+    report_pass "dump-symbols 目录: 有坏文件时返回 1"
+else
+    report_fail "dump-symbols 目录: 有坏文件时返回 1" "status=$status"
+fi
+
+if balanced "$out"; then
+    report_pass "dump-symbols 目录: 输出完整 JSON"
+else
+    report_fail "dump-symbols 目录: 输出完整 JSON" "花括号不平衡"
+fi
+
+case $out in
+    *a_good.tp*) report_pass "dump-symbols 目录: 好文件被导出" ;;
+    *) report_fail "dump-symbols 目录: 好文件被导出" "实际: $(printf '%s' "$out" | head -4)" ;;
+esac
+
+case $out in
+    *b_broken.tp*) report_pass "dump-symbols 目录: 坏文件占位后继续" ;;
+    *) report_fail "dump-symbols 目录: 坏文件占位后继续" "实际: $(printf '%s' "$out" | head -4)" ;;
+esac
+
+case $(cat "$work/dump/dir.err") in
+    *"note: 1 of 2 file(s) had syntax errors"*)
+        report_pass "dump-symbols 目录: stderr 给出汇总" ;;
+    *) report_fail "dump-symbols 目录: stderr 给出汇总" "实际: $(cat "$work/dump/dir.err")" ;;
+esac
+
 printf '\n%s checks: %s passed, %s failed\n' "$((passed + failed))" "$passed" "$failed"
 [ "$failed" -eq 0 ]

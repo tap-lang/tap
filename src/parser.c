@@ -16,7 +16,7 @@ Parser *create_parser(Lexer *lexer) {
     Parser *parser = (Parser *)malloc(sizeof(Parser));
     if (!parser) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        exit(1);
+        tap_bail();
     }
     parser->lexer = lexer;
     parser->current_token = get_next_token(lexer);
@@ -76,7 +76,8 @@ void parser_error(Parser *parser, const char *message) {
     print_diagnostic(stderr, "error", parser->lexer->filename, line,
                      parser->current_token->column, "%s", message);
     //printf("Current token: %s\n", parser->current_token->lexeme);
-    exit(1);
+    // 不可恢复位置：dump 模式下会跳到恢复点，普通编译仍然直接退出。
+    tap_bail();
 }
 
 
@@ -288,7 +289,7 @@ static char *append_name_component(char *name, const char *component) {
     if (!expanded) {
         free(name);
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        exit(1);
+        tap_bail();
     }
     strcat(expanded, ".");
     strcat(expanded, component);
@@ -698,9 +699,11 @@ static EnumNode *parse_enum(Parser *parser) {
         parser_error(parser, "expected enum name"); // 中文：期望枚举名称
     }
 
+    SourceLoc enum_loc = current_location(parser);
     char *enum_name = strdup(parser->current_token->lexeme);
     consume(parser, TOKEN_IDENTIFIER);
     EnumNode *enum_node = create_enum(enum_name);
+    stamp_location((ASTNode *)enum_node, enum_loc);
     free(enum_name);
 
     // 可选的泛型类型参数，形如 enum Option<T>。
@@ -725,9 +728,11 @@ static EnumNode *parse_enum(Parser *parser) {
         if (parser->current_token->type != TOKEN_IDENTIFIER) {
             parser_error(parser, "expected enum variant name"); // 中文：期望枚举成员名称
         }
+        SourceLoc variant_loc = current_location(parser);
         char *variant_name = strdup(parser->current_token->lexeme);
         consume(parser, TOKEN_IDENTIFIER);
         EnumVariantNode *variant = create_enum_variant(variant_name);
+        stamp_location((ASTNode *)variant, variant_loc);
         free(variant_name);
 
         // 可选的载荷类型列表，形如 Variant(T1, T2)。
@@ -769,6 +774,8 @@ static VarDeclNode *parse_var_decl(Parser *parser, int consume_semicolon) {
     if (parser->current_token->type != TOKEN_IDENTIFIER) {
         parser_error(parser, is_const ? "expected constant name" : "expected variable name"); // 中文：期望常量名或变量名
     }
+    // 记下名字 token 的位置：let/const 关键字的位置会让符号导出和重命名整体左移。
+    SourceLoc name_loc = current_location(parser);
     char *name = strdup(parser->current_token->lexeme);
     consume(parser, TOKEN_IDENTIFIER);
 
@@ -786,6 +793,7 @@ static VarDeclNode *parse_var_decl(Parser *parser, int consume_semicolon) {
     if (consume_semicolon) consume(parser, TOKEN_SEMICOLON);
 
     VarDeclNode *declaration = create_var_decl(name, type, expression, is_const);
+    stamp_location((ASTNode *)declaration, name_loc);
     free(name);
     return declaration;
 }
@@ -797,9 +805,11 @@ static StructNode *parse_struct(Parser *parser) {
         parser_error(parser, "expected struct name"); // 中文：期望结构体名称
     }
 
+    SourceLoc struct_loc = current_location(parser);
     char *struct_name = strdup(parser->current_token->lexeme);
     consume(parser, TOKEN_IDENTIFIER);
     StructNode *struct_node = create_struct(struct_name);
+    stamp_location((ASTNode *)struct_node, struct_loc);
     free(struct_name);
 
     if (parser->current_token->type == TOKEN_LESS_THAN) {
@@ -837,11 +847,13 @@ static StructNode *parse_struct(Parser *parser) {
         if (parser->current_token->type != TOKEN_IDENTIFIER) {
             parser_error(parser, "expected struct field name"); // 中文：期望结构体字段名
         }
+        SourceLoc field_loc = current_location(parser);
         char *field_name = strdup(parser->current_token->lexeme);
         consume(parser, TOKEN_IDENTIFIER);
         consume(parser, TOKEN_COLON);
         VarTypeNode *field_type = parse_type(parser);
         StructFieldNode *field = create_struct_field(field_name, field_type);
+        stamp_location((ASTNode *)field, field_loc);
         free(field_name);
         add_struct_field(struct_node, field);
 
@@ -1043,7 +1055,7 @@ static ASTNode *parse_match(Parser *parser, int as_value) {
             if (!enum_name) {
                 free(full);
                 fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-                exit(1);
+                tap_bail();
             }
             memcpy(enum_name, full, enum_length);
             enum_name[enum_length] = '\0';
@@ -1130,9 +1142,11 @@ static void parse_remaining_params(Parser *parser, FunctionNode *function) {
             parser_error(parser, "expected parameter name"); // 中文：期望参数名
         }
 
+        SourceLoc param_loc = current_location(parser);
         char *param_name = strdup(parser->current_token->lexeme);
         consume(parser, TOKEN_IDENTIFIER);
         IdentifierNode *param = create_identifier(param_name);
+        stamp_location((ASTNode *)param, param_loc);
         free(param_name);
         add_param(function, param);
 
@@ -1218,8 +1232,11 @@ static FunctionNode *parse_function(Parser *parser, int is_extern,
             strcmp(parser->current_token->lexeme, "self") != 0) {
             parser_error(parser, "expected `self` after `&` in the receiver position"); // 中文：`&` 之后必须是 self
         }
+        SourceLoc self_loc = current_location(parser);
         consume(parser, TOKEN_IDENTIFIER);
-        add_param(function, create_identifier("self"));
+        IdentifierNode *self_param = create_identifier("self");
+        stamp_location((ASTNode *)self_param, self_loc);
+        add_param(function, self_param);
         add_param_type(function, create_reference_type(
             tap_type_clone((VarTypeNode *)self_type), self_is_mutable));
         parse_remaining_params(parser, function);
@@ -1231,8 +1248,10 @@ static FunctionNode *parse_function(Parser *parser, int is_extern,
         // 最后报成 `takes 'i32' as its receiver`，完全指不到问题所在。
         int is_value_receiver =
             self_type && strcmp(param_name, "self") == 0;
+        SourceLoc param_loc = current_location(parser);
         consume(parser, TOKEN_IDENTIFIER);
         IdentifierNode *param = create_identifier(param_name);
+        stamp_location((ASTNode *)param, param_loc);
         free(param_name);
         add_param(function, param);
 
@@ -2131,7 +2150,7 @@ static char *impl_method_name(const char *method_name, const char *type_name) {
     char *name = malloc(size);
     if (!name) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        exit(1);
+        tap_bail();
     }
     snprintf(name, size, "%s$%s", method_name, type_name);
     return name;
