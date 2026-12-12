@@ -73,17 +73,47 @@ static const char *scalar_type_name(enum LiteralType type) {
 }
 
 // 把类型渲染成源码里能写出来的样子，作为符号的 detail。
+//
+// 泛型要带上实参（`Vec<i32>`），否则 `let v: Vec<i32>` 悬停出来只是 `Vec`，
+// 用户还得自己回去看声明。递归深度由嵌套的类型表达式决定，正常源码不会很深。
+static void render_type(const VarTypeNode *t, char *buf, size_t size);
+static void render_type_list(ASTNode *head, char *buf, size_t size);
+
+static void render_type_list(ASTNode *head, char *buf, size_t size) {
+    if (size) buf[0] = '\0';
+    size_t used = 0;
+    for (ASTNode *arg = head; arg && used < size; arg = arg->next) {
+        char part[160];
+        render_type((const VarTypeNode *)arg, part, sizeof(part));
+        int written = snprintf(buf + used, size - used, "%s%s", used ? ", " : "", part);
+        if (written < 0 || (size_t)written >= size - used) break;
+        used += (size_t)written;
+    }
+}
+
 static void render_type(const VarTypeNode *t, char *buf, size_t size) {
     if (!t || size == 0) {
         if (size) buf[0] = '\0';
         return;
     }
     if (t->struct_name || t->enum_name) {
-        snprintf(buf, size, "%s", t->struct_name ? t->struct_name : t->enum_name);
+        const char *name = t->struct_name ? t->struct_name : t->enum_name;
+        if (t->type_arguments) {
+            char args[192];
+            render_type_list(t->type_arguments, args, sizeof(args));
+            snprintf(buf, size, "%s<%s>", name, args);
+        } else {
+            snprintf(buf, size, "%s", name);
+        }
         return;
     }
     if (t->is_function_pointer) {
-        snprintf(buf, size, "fn pointer");
+        char params[192];
+        render_type_list(t->parameter_types, params, sizeof(params));
+        char result[160];
+        render_type(t->return_type, result, sizeof(result));
+        snprintf(buf, size, "fn pointer(%s)%s%s", params,
+                 (result[0] ? ": " : ""), result);
         return;
     }
     if (t->is_array && t->element_type) {
@@ -314,6 +344,10 @@ typedef struct {
     const char *role;      // def / use / call / field / variant / type
     Pos pos;
     const char *container; // 所在函数名，借用；顶层为 NULL
+    // 声明处才有：声明形式（let / const / param）与写出来的类型。
+    // 类型固定长度就够 —— 渲染的是源码里手写的标注，不是百万级嵌套的机器类型。
+    const char *decl;
+    char type[96];
 } Occurrence;
 
 typedef struct {
@@ -337,6 +371,17 @@ static void occ_add(OccList *list, const char *name, const char *role,
     o->role = role;
     o->pos = pos;
     o->container = container;
+    o->decl = NULL;
+    o->type[0] = '\0';
+}
+
+// 给刚加进去的声明补上「声明形式 + 类型」，供悬停显示 `let value: i32`。
+// 上一次 occ_add 被跳过（没有位置）时什么也不做。
+static void occ_describe(OccList *list, const VarTypeNode *type, const char *decl) {
+    if (!list->count) return;
+    Occurrence *o = &list->items[list->count - 1];
+    o->decl = decl;
+    if (type) render_type(type, o->type, sizeof(o->type));
 }
 
 static void walk_expr(OccList *list, ASTNode *n, const char *container,
@@ -471,6 +516,7 @@ static void walk_expr(OccList *list, ASTNode *n, const char *container,
     case NODE_VAR_DECL: {
         VarDeclNode *v = (VarDeclNode *)n;
         occ_add(list, v->name, "def", pos_of(n, 0, 0, fallback_file), container);
+        occ_describe(list, v->type, v->is_const ? "const" : "let");
         walk_type(list, v->type, container, fallback_file, parent);
         walk_expr(list, v->expression, container, fallback_file, parent);
         break;
@@ -566,11 +612,17 @@ static OccList collect_occurrences(const ProgramNode *program, const char *input
         FunctionNode *f = (FunctionNode *)node;
         const char *name = f->original_name ? f->original_name : f->name;
         Pos fn_pos = pos_of(node, f->line, f->column, input_file);
+        // params 与 param_types 是并行列表：第 i 个参数名的类型是第 i 个类型节点。
+        // 变参的 `...` 没有对应类型节点，循环里按需前进即可。
+        ASTNode *param_type = f->param_types;
         for (ASTNode *p = f->params; p; p = p->next) {
-            if (p->type == NODE_IDENTIFIER)
+            if (p->type == NODE_IDENTIFIER) {
                 // 参数名用节点自身的 loc（parser 已盖章），缺失时再回落到函数起点。
                 occ_add(&list, ((IdentifierNode *)p)->name, "def",
                         pos_or_parent(pos_of(p, 0, 0, input_file), fn_pos), name);
+                occ_describe(&list, (VarTypeNode *)param_type, "param");
+            }
+            if (param_type) param_type = param_type->next;
         }
         for (ASTNode *pt = f->param_types; pt; pt = pt->next)
             walk_type(&list, (VarTypeNode *)pt, name, input_file, fn_pos);
@@ -640,6 +692,14 @@ static void emit_occurrences(const OccList *list) {
         if (o->container) {
             fputs(", \"container\": ", stdout);
             json_string(o->container);
+        }
+        if (o->decl) {
+            fputs(", \"decl\": ", stdout);
+            json_string(o->decl);
+        }
+        if (o->type[0]) {
+            fputs(", \"type\": ", stdout);
+            json_string(o->type);
         }
         fputs("}", stdout);
     }

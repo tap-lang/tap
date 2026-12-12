@@ -127,7 +127,7 @@ stderr，所以可以直接重定向到文件。
 - `isPub` / `isExtern` 为真时才出现。
 
 `occurrences` 是**查找引用的数据源**，每条是 `name` / `role` / `line` / `column`，
-可选 `container`（所在函数）。`role` 取值：
+可选 `container`（所在函数）、`decl` / `type`（只有声明处有）。`role` 取值：
 
 | role | 含义 | 例子 |
 |---|---|---|
@@ -141,6 +141,16 @@ stderr，所以可以直接重定向到文件。
 **注意**：导出早于 `normalize_qualified_names`，所以 `p.x` 这种带点访问在 AST 里还是单个
 标识符节点，会记成 `use` 且 `name` 为 `"p.x"`。消费方做引用匹配时应按 `.` 拆开、用最后一段
 参与查找；`field` 角色的裸字段名可直接精确匹配。
+
+`def` 条目带两个额外字段（只在声明处出现）：`decl` 是声明形式（`let` / `const` / `param`），
+`type` 是源码里写出来的类型文本，泛型带实参：
+
+```json
+{"name": "items", "role": "def", "decl": "param", "type": "Vec<i32>", "line": 10, "column": 45}
+```
+
+`type` 只反映**写出来的标注**，不做类型推断：`let n = 10` 这种没有标注的声明没有 `type`
+字段（字面量本身是多态的，导出阶段给不出确定的类型），悬停时只显示 `let n`。
 
 `imports` 里每条是 `module` / `member` / `alias`（可为 `null`）、`wildcard` / `line` / `column`。
 
