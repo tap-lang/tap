@@ -78,7 +78,9 @@ fi
 
 # 两个普通根：第二个用来覆盖 TAP_MODULE_PATH 的多目录支持。
 # 第三个是别名条目（`name=path`）：`aliasmod` 前缀映射到 fixtures/aliasroot。
-MODULE_PATH="$TEST_ROOT/fixtures:$TEST_ROOT/fixtures-extra:aliasmod=$TEST_ROOT/fixtures/aliasroot"
+# 第四个是依赖包别名（`name=path`）：`foo` 前缀映射到 fixtures/foo/src，
+# 模拟 tapm 把 packages/foo 的源码根交给编译器。编译器不再读 package.toml。
+MODULE_PATH="$TEST_ROOT/fixtures:$TEST_ROOT/fixtures-extra:aliasmod=$TEST_ROOT/fixtures/aliasroot:foo=$TEST_ROOT/fixtures/foo/src"
 STD_PATH="$PROJECT_ROOT/std"
 EXE_SUFFIX=
 case $(uname -s) in

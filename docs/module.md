@@ -361,11 +361,12 @@ error: 'make' in module 'modules.a' is not a type
    首段命中就**独占**，只在这个根下找
 2. 导入声明所在文件的目录
 3. `TAP_MODULE_PATH` 的普通根（支持多个，Unix 用 `:` 分隔，Windows 用 `;`）
-4. 包根下的 `packages/`（从导入文件所在目录向上找到含 `package.toml` 的那一层，
-   那一层就是包根；依赖装在这里，编译器自己认，不需要设环境变量）
-5. 当前工作目录
-6. 编译器可执行文件相邻的源码目录
-7. 安装前缀下的 `share/tap`
+4. 当前工作目录
+5. 编译器可执行文件相邻的源码目录
+6. 安装前缀下的 `share/tap`
+
+编译器不读任何清单文件，也不会隐式探测 `<包根>/packages`：依赖包由 tapm 作为
+`TAP_MODULE_PATH` 别名条目（`foo=<包根>/packages/foo/src`）交给编译器。
 
 ```bash
 env TAP_MODULE_PATH=/path/to/project:/another/root ./build/tap run app/main.tp
@@ -403,74 +404,33 @@ import test.lib.Case;  ->  tests/lib.tp 的成员 Case
 目录名本身含 `=` 时（`/opt/foo=bar`）不会被误判成别名：`=` 必须出现在第一段且左边是
 合法标识符。相对路径加 `./` 前缀也能强制按普通根处理（`./a=b`）。
 
-包的 `package.toml` 可以声明 `[modules]` 段，但**编译器不解析 TOML** —— 由 `tapm` 把它
-翻译成上面的 `name=path` 条目再交给编译器。目前 `tapm test` 会自动带上清单里的别名；
-直接 `tap build` / `tap run` 不经过 tapm，需要自己设 `TAP_MODULE_PATH`。
+包的 `tap.toml` 可以声明 `[modules]` 段和依赖，但**编译器不解析 TOML、也不读清单** ——
+由 `tapm` 把 `[modules]` 别名和 `packages/<依赖>/src` 都翻译成上面的 `name=path` 条目再交给
+编译器。`tapm test` / `tapm build` / `tapm run` / `tapm check` 会自动带上这些条目；
+直接调 `tap <文件>` 不经过 tapm，需要自己设 `TAP_MODULE_PATH`。
 
-### 包边界
+### 依赖包解析
 
-**在每一个搜索根里**，解析会试两次：
+**编译器不探测 `package.toml`**。依赖包的 `import foo.lib` 由 tapm 的别名条目完成：
+`TAP_MODULE_PATH` 里加 `foo=<包根>/packages/foo/src`，解析器按根目录别名规则把
+`foo.lib` 剥掉首段后映射到 `src/lib.tp`（`import foo.internal.util` 同理到
+`src/internal/util.tp`）。没有别名时就是普通的模块文件查找，不存在「包边界」这一层隐式规则。
 
-1. 按原路径 → `<根>/foo/lib.tp`
-2. 按包边界 → 若 `<根>/foo/package.toml` 存在，说明 `foo` 是一个包，源码在它的
-   `src/` 下，于是试 `<根>/foo/src/lib.tp`
-
-两条都命中时报歧义错（和「成员名与模块文件重名」的处理一致），诊断带 import 语句的
-位置：`error: ambiguous module 'pkg.lib': both '.../pkg/lib.tp' and '.../pkg/src/lib.tp' exist`。
-都没有的目录按原路径解析，行为不变。
-
-**包边界只对第一段判定**：`import foo.internal.util` 里只有 `foo` 会去探测 `package.toml`，
-`internal/util` 不再逐层探测。
-
-有了这条规则，`<包根>/packages/foo/` 这样的布局里 `import foo.lib` 就能直接解析到
-`packages/foo/src/lib.tp`。
-
-### 包模式：`tap build` / `tap run` / `tap check` 不带文件时
+### 包模式：`tapm build` / `tapm run` / `tapm check`
 
 ```text
-tap build               # 只编译不运行，产物写到 <包根>/build/<name>（Windows: <name>.exe）
-tap run                 # 编译完接着运行
-tap check               # 只检查，不产出任何文件，也不会创建 build/
-tap run main.tp         # 文件模式：现有行为，完全不变
+tapm build              # 只编译不运行，产物写到 <包根>/build/<name>（Windows: <name>.exe）
+tapm run [-- 参数...]   # 编译完接着运行，产物保留
+tapm check              # 只检查，不产出任何文件
 ```
 
-**无参数才走包模式**，给了文件就是文件级。包模式下：
+**`tap` 本身只有文件模式**：`tap build`、不带文件的 `tap run` / `tap check` 都会报错并提示
+改用对应 tapm 命令。包模式由 tapm 驱动：读 `tap.toml` 拿 `entry` / `name`，组装
+`TAP_MODULE_PATH`，再以文件模式调用 `tap -o build/<name> <entry>`（`tapm check` 调
+`tap check <entry>`，不创建 `build/`）。`tapm run` 调 `tap run -o build/<name> <entry> -- ...`，
+所以产物是永久的。
 
-- 从当前目录向上找到含 `package.toml` 的那一层，那一层就是包根
-- 按 `[package]` 的 `entry` 定位入口文件，按 `name` 命名构建产物
-- `<包根>/build` 目录由编译器自己创建 —— **`tap check` 例外**，它用只读的解析路径
-  （`resolve_package_entry`），检查不该有副作用
-
-**产物是永久的**：`tap run` 编译到 `<包根>/build/<name>`，跑完不会删掉它；
-`tap run -o <路径>` 同理——`-o` 指定的文件会保留。只有**没给 `-o` 的文件模式**
-才走临时文件并在运行后清理。
-
-编译器读 `entry` **只做极简扫描**，不引入通用 TOML 解析器：
-
-- 只在 `[package]` 段内查找 `entry`
-- 只接受 `entry = "双引号字符串"` 这一种写法
-- 注释、其他键、空行一律跳过
-- 找不到时给出明确诊断，而不是静默回退
-
-包的目录布局约定（`package.toml` / `src/` / `packages/`）见 tapm 仓库的
-`docs/design.md`。
-
-### `tap new`：转发给 `tapm`
-
-```text
-tap new demo           # 等价于 tapm new demo
-```
-
-`new` 是包管理器的活，编译器**只转发**——参数原样透传、退出码原样返回，模板也只有一份
-（在 `tapm` 里）。放在参数解析之前拦截，所以 `new` 之后的参数不会被 tap 自己的选项规则
-干扰（项目名不该因为长得像选项就被拒）。
-
-**tapm 的查找顺序**：先看编译器自己旁边（安装布局下两者都在 `<prefix>/bin`），再按 `PATH`
-找。都找不到时报错并提示「装上 tapm 并放进 PATH，或直接跑 `tapm new`」——而不是把
-`spawn` 的失败原样抛给用户。
-
-**这条依赖是单向的、软的**：`tap new` 需要 tapm，但**构建路径不需要**——`tap build` /
-`tap run` 完全独立于 tapm，tapm 坏了也不影响构建自己的项目。
+包的目录布局约定（`tap.toml` / `src/` / `packages/`）见 tapm 仓库的 `docs/design.md`。
 
 对于 `std.*` 模块，编译器会先尝试 `TAP_STD_PATH`，并去掉模块名开头的
 `std.`。例如 `TAP_STD_PATH=/path/to/std` 时，`import std.math;` 会查找

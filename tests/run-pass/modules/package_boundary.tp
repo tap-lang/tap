@@ -1,6 +1,6 @@
-// 包边界：搜索根下的第一段目录里有 package.toml 时，模块解析走它的 src/。
-// 搜索根是 fixtures，所以 import foo.lib 解析到 fixtures/foo/src/lib.tp。
-// 真实布局里搜索根是 <包根>/packages，第一段正好是包名。
+// 依赖包解析：编译器不读清单，包映射由 tapm 翻译成 TAP_MODULE_PATH 的别名条目。
+// tests/run-tests.sh 里配置了 foo=fixtures/foo/src，所以 import foo.lib 解析到
+// fixtures/foo/src/lib.tp，import foo.internal 解析到 src/internal.tp。
 import foo.lib;
 import foo.internal;
 import std.io.printf;

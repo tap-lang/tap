@@ -13,7 +13,7 @@
 
 #include "run.h"
 
-// 平台相关的路径长度、路径分隔符和 tapm 可执行文件名。
+// 平台相关的路径长度和路径分隔符。
 //
 // 三个 .c 都要用，放这里免得各自重复一遍平台判断。注意 RUN_PATH_MAX 决定了一堆
 // 栈上缓冲的大小，不能随手改小。
@@ -23,7 +23,6 @@
 #include <windows.h>
 #define RUN_PATH_MAX MAX_PATH
 #define PATH_LIST_SEPARATOR ';'
-#define TAPM_PROGRAM_NAME "tapm.exe"
 #else
 #include <limits.h>
 #include <spawn.h>
@@ -34,7 +33,6 @@
 #endif
 #define RUN_PATH_MAX PATH_MAX
 #define PATH_LIST_SEPARATOR ':'
-#define TAPM_PROGRAM_NAME "tapm"
 extern char **environ;
 #endif
 

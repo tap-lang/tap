@@ -166,62 +166,6 @@ void configure_runtime(const char *compiler_path) {
     }
 }
 
-// 把 `tap new ...` 转发给 tapm。
-//
-// tap 自己不实现脚手架——那是包管理器的活，模板也只该有一份（在 tapm 里）。
-// 这里只做转发：参数原样透传、退出码原样返回，所以 `tap new demo` 和
-// `tapm new demo` 完全等价。
-//
-// tapm 是独立安装的二进制，没装是最可能的失败，所以提前把查找做完，好给出
-// 「装什么、放哪」这种能照着做的提示，而不是一句看不出所以然的 spawn 失败。
-int run_tapm(const char *compiler_path, int forwarded_argc, char **forwarded_argv) {
-    char program[RUN_PATH_MAX];
-    program[0] = '\0';
-
-    // 先看编译器自己旁边：安装布局下两个可执行文件都在 <prefix>/bin。
-    char directory[RUN_PATH_MAX];
-    directory[0] = '\0';
-    compiler_directory(compiler_path, directory, sizeof(directory));
-    if (directory[0]) {
-        char beside[RUN_PATH_MAX];
-        int written = snprintf(
-            beside, sizeof(beside), "%s/%s", directory, TAPM_PROGRAM_NAME);
-        if (written > 0 && (size_t)written < sizeof(beside) &&
-            is_executable_file(beside)) {
-            snprintf(program, sizeof(program), "%s", beside);
-        }
-    }
-
-    // 再看 PATH。
-    if (!program[0]) {
-        find_program_on_path(TAPM_PROGRAM_NAME, program, sizeof(program));
-    }
-
-    if (!program[0]) {
-        fprintf(stderr,
-            "error: cannot find `%s`; `tap new` is provided by the tapm package manager\n", // 中文：找不到 tapm
-            TAPM_PROGRAM_NAME);
-        fprintf(stderr,
-            "install tapm and put it on PATH, or run `tapm new` directly\n"); // 中文：装上 tapm 并放进 PATH
-        return 1;
-    }
-
-    char **argv = malloc(sizeof(char *) * ((size_t)forwarded_argc + 2));
-    if (!argv) {
-        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
-        return 1;
-    }
-    argv[0] = program;
-    for (int i = 0; i < forwarded_argc; i++) {
-        argv[i + 1] = forwarded_argv[i];
-    }
-    argv[forwarded_argc + 1] = NULL;
-
-    int result = run_process(argv);
-    free(argv);
-    return result;
-}
-
 // 把已经生成好的模块写到 object_file，再链接成 exe_file。
 //
 // 两个临时产物都由调用方管：本函数只负责写文件、拼链接命令、报错，失败时
@@ -353,4 +297,4 @@ int run_with_lli(CodeGenContext *context) {
 
     if (cleanup_temp_workspace(&workspace) != 0 && result == 0) result = 1;
     return result;
-}
+}

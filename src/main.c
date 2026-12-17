@@ -39,15 +39,11 @@ static int help_wants_chinese(void) {
 // 打印用法（中文）
 static void print_usage_zh(void) {
     printf("用法: tap [选项] <源文件>\n");
-    printf("      tap run [选项] [源文件] [-- 程序参数...]\n");
-    printf("      tap check [选项] [源文件]\n");
-    printf("      tap build\n");
-    printf("      tap new <名字>\n");
+    printf("      tap run [选项] <源文件> [-- 程序参数...]\n");
+    printf("      tap check [选项] <源文件>\n");
     printf("命令:\n");
-    printf("  run               编译为本地可执行文件并运行；不给文件时编译并运行当前包\n");
+    printf("  run               编译为本地可执行文件并运行\n");
     printf("  check             只做编译期检查（词法/语法/类型/借用），不产出、不链接\n");
-    printf("  build             编译当前包，产物放到 <包根>/build/<name>\n");
-    printf("  new <名字>        新建项目（转发给 tapm new）\n");
     printf("选项:\n");
     printf("  -h, --help        显示此帮助信息\n");
     printf("  -o <文件>         指定输出文件\n");
@@ -70,17 +66,12 @@ static void print_usage_zh(void) {
 // 打印用法（英文，默认）
 static void print_usage_en(void) {
     printf("Usage: tap [options] <source file>\n");
-    printf("       tap run [options] [source file] [-- program args...]\n");
-    printf("       tap check [options] [source file]\n");
-    printf("       tap build\n");
-    printf("       tap new <name>\n");
+    printf("       tap run [options] <source file> [-- program args...]\n");
+    printf("       tap check [options] <source file>\n");
     printf("Commands:\n");
-    printf("  run               compile to a native executable and run it; with no file,\n");
-    printf("                    build and run the current package\n");
+    printf("  run               compile to a native executable and run it\n");
     printf("  check             compile-time checks only (lex/parse/type/borrow); writes\n");
     printf("                    nothing and does not link\n");
-    printf("  build             compile the current package into <package root>/build/<name>\n");
-    printf("  new <name>        create a new project (forwards to tapm new)\n");
     printf("Options:\n");
     printf("  -h, --help        show this help\n");
     printf("  -o <file>         set the output file\n");
@@ -125,6 +116,12 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
+    // `new` 是包管理器 tapm 的命令，tap 不再转发。
+    if (argc >= 2 && strcmp(argv[1], "new") == 0) {
+        fprintf(stderr, "error: `tap new` has been removed; use `tapm new`\n"); // 中文：改用 tapm new
+        return 1;
+    }
+
     char *input_file = NULL;       
     char *output_file = NULL;   
     int emit_ir = 0;        
@@ -146,13 +143,6 @@ int main(int argc, char *argv[]) {
     // 链接参数按出现顺序收集，最终原样交给 link_object_file()。
     LinkOptions link_options;
     link_options_init(&link_options);
-
-    // `new` 是包管理器的活，tap 只转发：`tap new demo` → `tapm new demo`。
-    // 放在参数解析之前，`new` 之后的参数原样透传，不被 tap 自己的选项规则干扰
-    // （项目名不该因为长得像选项就被拒掉）。
-    if (argc >= 2 && strcmp(argv[1], "new") == 0) {
-        return run_tapm(argv[0], argc - 1, &argv[1]);
-    }
 
     // 解析命令行参数
     for (int i = 1; i < argc; i++) {
@@ -251,41 +241,17 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    // `build` 是包级命令，不接受文件参数。
-    if (build_package && input_file) {
-        fprintf(stderr,
-            "error: `build` takes no file argument; use `tap <file> -o <out>` for single-file builds\n"); // 中文：build 不接受文件参数
-        return 1;
-    }
-
-    // 包模式：`tap build`，或 `tap run` / `tap check` 不带文件时，从当前目录向上找
-    // package.toml，按里面的 entry 编译，产物放到 <包根>/build/<name>。
-    // 只在没给文件参数时才走这条路，`tap run main.tp` 的行为完全不变。
-    if (build_package || (run_native && !input_file) || (check_only && !input_file)) {
-        if (output_file) {
+    // 包模式（读清单、解析 entry/name、映射依赖包）由 tapm 负责；编译器只编译单个
+    // 入口文件，不再读取任何清单。
+    if (build_package) {
+        if (input_file) {
             fprintf(stderr,
-                "error: -o cannot be combined with package mode\n"); // 中文：包模式不能和 -o 组合
-            return 1;
-        }
-
-        if (check_only) {
-            // 检查不该有副作用：用只读版解析，不创建 build/ 目录。
-            char *package_source = NULL;
-            if (resolve_package_entry(".", &package_source, NULL) != 0) {
-                return 1;
-            }
-            input_file = package_source;
+                "error: `build` takes no file argument; use `tap <file> -o <out>` for single-file builds\n"); // 中文：build 不接受文件参数
         } else {
-            char *package_source = NULL;
-            char *package_output = NULL;
-            if (resolve_package_target(".", "build", &package_source, &package_output) != 0) {
-                return 1;
-            }
-            input_file = package_source;
-            output_file = package_output;
-            // `build` 只编译不运行；`run` 保持 run_native，编译完接着跑。
-            if (build_package) run_native = 0;
+            fprintf(stderr,
+                "error: `tap build` has been replaced by `tapm build` (tap no longer reads manifests)\n"); // 中文：包构建已移到 tapm
         }
+        return 1;
     }
 
     // 检查输入文件

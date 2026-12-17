@@ -188,34 +188,32 @@ else
     report_pass "check + run 被拒"
 fi
 
-# 5) 包模式：检查不创建 build/。
+# 5) 包模式已移到 tapm：tap build 直接报错并提示用 tapm build。
 mkdir -p "$work/pkg/src"
-printf '[package]\nname = "demo"\nentry = "src/main.tp"\n' > "$work/pkg/package.toml"
+printf '[package]\nname = "demo"\nentry = "src/main.tp"\n' > "$work/pkg/tap.toml"
 printf 'fn main(): i32 {\n    print("hi\\n");\n    return 0;\n}\n' \
     > "$work/pkg/src/main.tp"
+output=$(cd "$work/pkg" && "$tap" build 2>&1)
+status=$?
+if [ "$status" -ne 0 ]; then
+    case $output in
+        *"tapm build"*) report_pass "tap build 提示改用 tapm build" ;;
+        *) report_fail "tap build 提示改用 tapm build" "实际: $output" ;;
+    esac
+else
+    report_fail "tap build 提示改用 tapm build" "居然成功了"
+fi
+
+# 6) 不带文件的 tap check 不再走包模式：报错且不创建任何目录。
 if (cd "$work/pkg" && "$tap" check >/dev/null 2>&1); then
-    if [ -d "$work/pkg/build" ]; then
-        report_fail "包模式 check 不创建 build/" "build/ 被创建了"
-    else
-        report_pass "包模式 check 不创建 build/"
-    fi
+    report_fail "tap check 不带文件报错" "居然成功了"
 else
-    report_fail "包模式 check 不创建 build/" "check 本身失败了"
+    report_pass "tap check 不带文件报错"
 fi
-
-# 6) 包模式：在子目录里也能向上找到 package.toml。
-if (cd "$work/pkg/src" && "$tap" check >/dev/null 2>&1); then
-    report_pass "包模式 check 从子目录可用"
+if [ -d "$work/pkg/build" ]; then
+    report_fail "tap 不再创建 build/" "build/ 被创建了"
 else
-    report_fail "包模式 check 从子目录可用" "返回非 0"
-fi
-
-# 7) 没有 package.toml 时报错，而不是当成文件模式。
-mkdir -p "$work/empty"
-if (cd "$work/empty" && "$tap" check >/dev/null 2>&1); then
-    report_fail "缺少 package.toml 时报错" "居然成功了"
-else
-    report_pass "缺少 package.toml 时报错"
+    report_pass "tap 不再创建 build/"
 fi
 
 # 8) 回归：run / build 仍然正常。

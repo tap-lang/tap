@@ -1,4 +1,4 @@
-// 包边界 fixture：目录里有 package.toml，源码在 src/ 下。
+// 依赖包别名 fixture：源码在 src/ 下，由 tapm 映射成 TAP_MODULE_PATH 别名。
 pub fn marker(): i32 {
     return 42;
 }

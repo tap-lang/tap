@@ -57,8 +57,4 @@ int compile_and_run(CodeGenContext *context, const char *exe_file,
 // 不经链接器：把模块写成临时 IR 交给 lli 解释执行，Runtime 动态库用 --load / --dlopen 加载。
 int run_with_lli(CodeGenContext *context);
 
-// 把 `tap new ...` 转发给 tapm。forwarded_argv[0] 是 "new"，其后是原样透传的参数。
-// 返回 tapm 的退出码；找不到 tapm 时打印提示并返回 1。
-int run_tapm(const char *compiler_path, int forwarded_argc, char **forwarded_argv);
-
 #endif

@@ -98,9 +98,9 @@ make test-cli
 sh scripts/smoke-cli.sh ./build/tap        # 也可以直接给可执行文件路径
 ```
 
-它跑 22 项检查：`check` 通过时静默返回 0、不产出文件、有错时返回 1 且诊断带行列号、
-`check` 与七种输出/执行选项互斥、`check` 与 `-o` 互斥、只允许一个命令、包模式检查不创建
-`build/`、子目录里能向上找到 `package.toml`、缺清单时报错、`run` 的回归，以及 `-g` 的
+它覆盖：`check` 通过时静默返回 0、不产出文件、有错时返回 1 且诊断带行列号、
+`check` 与七种输出/执行选项互斥、`check` 与 `-o` 互斥、只允许一个命令、`tap build` 提示改用
+`tapm build`、不带文件的 `tap check` 报错且不创建 `build/`、`run` 的回归，以及 `-g` 的
 四项（IR 里带 `!dbg`、不带 `-g` 时没有、生成了 `DICompileUnit`、与 `-emit-wasm` 互斥）。
 
 注意脚本会把传入的可执行文件路径转成绝对路径 —— 每条用例都在临时目录里执行，相对路径

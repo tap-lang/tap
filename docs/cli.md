@@ -4,10 +4,8 @@
 
 ```text
 tap [选项] <源文件>
-tap run [选项] [源文件] [-- 程序参数...]
-tap check [选项] [源文件]
-tap build
-tap new <名字>
+tap run [选项] <源文件> [-- 程序参数...]
+tap check [选项] <源文件>
 ```
 
 | 形式 | 说明 |
@@ -15,8 +13,6 @@ tap new <名字>
 | `tap <源文件>` | 默认：编译为目标文件并链接成可执行文件 |
 | `tap run ...` | 编译为本地可执行文件并运行，返回程序的退出码 |
 | `tap check ...` | 只做编译期检查，不产出文件、不链接 |
-| `tap build` | 包模式：编译当前包，产物放到 `<包根>/build/<name>`（Windows 上是 `<name>.exe`） |
-| `tap new <名字>` | 转发给 `tapm new`，新建项目 |
 | `tap`（不带任何参数） | 打印帮助并正常退出（退出码 0） |
 | `tap -h` / `-V` | 打印帮助 / 版本与 git 提交 |
 
@@ -51,7 +47,7 @@ tap new <名字>
 - **默认**（无 `run` / `-emit-llvm-ir` / `-emit-obj` / `-emit-wasm` / `-run-lli`）：直接生成目标文件并
   链接为可执行文件（默认使用源文件的基础名称，可用 `-o` 指定）。
 - **`run`**：执行与默认模式相同的本地编译流程，编译成功后运行可执行文件，返回程序的退出码。
-  给了 `-o`、或走包模式时，产物**保留**（那是调用方明确要的文件）；只有没给 `-o` 的文件模式
+  给了 `-o` 时产物**保留**（那是调用方明确要的文件）；只有没给 `-o` 的文件模式
   才走临时文件并在运行后清理。
 - **`-static`**：生成本地可执行文件时启用静态链接；macOS 不支持完整静态链接系统库，因此会
   给出明确错误。
@@ -198,22 +194,15 @@ stderr，所以可以直接重定向到文件。
 
 这是编译器侧的数据导出；协议层与索引缓存由语言服务器负责。
 
-## 包模式
+## 包模式（由 tapm 驱动）
 
-`tap run` / `tap check` / `tap build` 不给文件时按**包模式**工作：从当前目录向上找到
-`package.toml`，按里面的 `entry` 编译，产物放到 `<包根>/build/<name>`（Windows 上加 `.exe`
-后缀，否则 `run` 找不到能执行的文件）。`run` 编译完接着
-运行，`build` 只编译，`check` 只检查（**不会创建 `build/` 目录** —— 检查不该有副作用）。
-包布局的约定见 tapm 仓库的 `docs/design.md`，
-解析细节见[模块导入文档](module.md#包模式tap-build--tap-run--tap-check-不带文件时)。
+编译器**不读任何清单文件**，只接受显式源文件。包模式的活全部在 `tapm`：
+`tapm build` / `tapm run` / `tapm check` 读项目根的 `tap.toml` 拿 `entry` 和 `name`，
+把 `[modules]` 和 `packages/<依赖>/src` 翻译成 `TAP_MODULE_PATH` 的别名条目，然后以文件模式
+调用 `tap`（产物放在 `<包根>/build/<name>`，Windows 上加 `.exe`）。
 
-## tap new
-
-`tap new <名字>` **只是转发给 `tapm new`**——脚手架是包管理器的活，模板只该有一份。
-tapm 是可独立安装的二进制，编译器先找自己旁边的 `tapm`，再按 `PATH` 找；都找不到时
-给出明确提示而不是让 `spawn` 抛一句看不懂的错。**构建路径不依赖它**：`tap build` /
-`tap run` 完全不需要 tapm 在场。查找顺序和透传规则见
-[模块导入文档](module.md#tap-new转发给-tapm)。
+直接对 `tap` 敲 `tap build`、或不带文件运行 `tap run` / `tap check` 会报错并提示改用
+`tapm build` / `tapm run` / `tapm check`。包布局约定见 tapm 仓库的 `docs/design.md`。
 
 ## 源文件扩展名
 
