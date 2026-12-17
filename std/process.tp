@@ -1,0 +1,197 @@
+// 子进程执行：不带 shell 起进程，分别捕获 stdout / stderr，类似 Rust 的
+// std::process::Command。
+//
+// 和 std.sys 的分工：std.sys 的 system / popen 走 shell、只能单向拿一条流；本模块把
+// 程序名和参数逐项交给系统 API（空格、引号、中文路径不用自己拼），stdout / stderr
+// 分成两路同时读回（大输出不会互相堵死），还能单独设置环境变量和工作目录。
+// 平台差异全部收在 Runtime 的 __tap_process_* 里（POSIX 是 fork + execvp + poll，
+// Windows 是 CreateProcessW + CreatePipe + PeekNamedPipe），tap 侧没有条件编译。
+//
+// 用法：
+//
+//     import std.process as process;
+//     import std.process.Command;
+//     import std.process.Output;
+//
+//     let cmd: Command = process.new("sh");
+//     cmd = process.arg(cmd, "-c");
+//     cmd = process.arg(cmd, "echo out; echo err >&2; exit 3");
+//     cmd = process.env(cmd, "LC_ALL", "C");
+//     cmd = process.current_dir(cmd, ".");
+//
+//     let result: Result<Output, String> = process.output(cmd);
+//     match (result) {
+//         Result.Ok(value) => {
+//             print("exit={}\n", value.status);
+//             print("out={}", value.stdout);
+//             print("err={}", value.stderr);
+//         }
+//         Result.Err(reason) => {
+//             print("failed: {}\n", reason);
+//         }
+//     }
+//
+// 注意写法是 `process.arg(cmd, "-c")` 而不是 `cmd.arg("-c")`：tap 目前不支持在
+// 表达式上调用方法，只有标识符接收者可以（`arr.push(x)` 行，`obj.field.push(x)` 不行）。
+//
+// 约定与限制：
+//   - program 按 PATH 查找（execvp 语义），不经过 shell。
+//   - 命令不存在不算 Err：退出码约定是 127，会出现在 status 里。Result.Err 只覆盖
+//     启动失败（管道 / 内存这类基础设施错误）。
+//   - 不支持 stdin 重定向，子进程继承父进程的 stdin。
+//   - 信号：POSIX 上被信号杀死的进程 status 返回 -1（tap 没有 Option）；Windows 没有
+//     信号，用异常状态（NTSTATUS 0xC0000000 以上）结束的也归一化成 -1，但 MSYS / Cygwin
+//     的程序是自己模拟信号退出，那边拿到的是普通退出码，不会是 -1。
+//   - 需要带 process ABI 的 tap Runtime（__tap_process_*，见 docs/runtime.md 的「子进程 ABI」）。
+import std.vec as vec;
+import std.vec.Vec;
+import std.string_builder as sb;
+import std.string_builder.StringBuilder;
+
+// 捕获模式：stdout / stderr 走管道回来；继承模式：子进程直接用父进程的标准流。
+const MODE_CAPTURE: i32 = 0;
+const MODE_INHERIT: i32 = 1;
+
+extern fn __tap_process_run(program: String, arguments: String, env: String,
+                            working_dir: String, mode: i32): *i8;
+extern fn __tap_process_status(result: *i8): i32;
+extern fn __tap_process_stdout(result: *i8): String;
+extern fn __tap_process_stderr(result: *i8): String;
+extern fn __tap_process_free(result: *i8): i32;
+
+// 一次子进程调用的描述：程序名 + 参数表 + 环境变量 + 工作目录。构造后逐项追加，
+// 每一步都按值返回新的 Command（tap 没有方法链，所以写成 `cmd = process.arg(cmd, ...)`）。
+pub struct Command {
+    program: String,
+    args: Vec<String>,
+    env_keys: Vec<String>,
+    env_values: Vec<String>,
+    working_dir: String,
+}
+
+// output() 的捕获结果：退出码和两路分开的输出文本。
+pub struct Output {
+    status: i32,
+    stdout: String,
+    stderr: String,
+}
+
+// 构造。program 按 PATH 查找（execvp 语义）；空字符串表示继承父进程当前目录。
+pub fn new(program: String): Command {
+    let empty_args: Vec<String> = vec.new<String>();
+    let empty_keys: Vec<String> = vec.new<String>();
+    let empty_values: Vec<String> = vec.new<String>();
+    let command: Command = Command {
+        program: program,
+        args: empty_args,
+        env_keys: empty_keys,
+        env_values: empty_values,
+        working_dir: "",
+    };
+    return command;
+}
+
+// 追加一个参数（原样传给子进程，不经过 shell 解析）。
+pub fn arg(command: Command, value: String): Command {
+    command.args.push(value);
+    return command;
+}
+
+// 追加一组参数（Vec<String>），按顺序逐个追加。
+pub fn args(command: Command, values: Vec<String>): Command {
+    let result: Command = command;
+    for (let i: uint = 0; i < values.len(); i = i + 1) {
+        result = arg(result, values.get(i));
+    }
+    return result;
+}
+
+// 设置环境变量（覆盖已有值，父进程其余变量保留）。
+pub fn env(command: Command, key: String, value: String): Command {
+    command.env_keys.push(key);
+    command.env_values.push(value);
+    return command;
+}
+
+// 子进程的工作目录（相对路径按当前目录解析，两平台一致）。
+pub fn current_dir(command: Command, path: String): Command {
+    command.working_dir = path;
+    return command;
+}
+
+// 参数表 → '\0' 分隔的扁平串：每个元素后面补一个 '\0'。
+// Runtime 解析时会丢掉末尾那个空段，所以 "a\0" 是一个参数、"a\0\0" 才是
+// 两个（第二个是空串）—— 空参数靠这个规则才能表达出来。
+fn join_arguments(values: &Vec<String>): String {
+    let builder: StringBuilder = sb.new();
+    for (let i: uint = 0; i < values.len(); i = i + 1) {
+        builder.append(values.get(i));
+        builder.append_byte(0);
+    }
+    let text: String = builder.to_string();
+    builder.free();
+    return text;
+}
+
+// 环境变量 → "KEY=VALUE\0" 列表；空表表示继承父进程环境。
+fn join_env(keys: &Vec<String>, values: &Vec<String>): String {
+    let builder: StringBuilder = sb.new();
+    for (let i: uint = 0; i < keys.len(); i = i + 1) {
+        builder.append(keys.get(i));
+        builder.append_byte(61);
+        builder.append(values.get(i));
+        builder.append_byte(0);
+    }
+    let text: String = builder.to_string();
+    builder.free();
+    return text;
+}
+
+// 执行并等待，捕获 stdout / stderr。两路输出同时读回，所以任意一路超过管道容量
+// 也不会死锁。命令不存在返回 Ok 且 status 为 127；只有无法建立进程才是 Err。
+pub fn output(command: Command): Result<Output, String> {
+    let arguments: String = join_arguments(&command.args);
+    let environment: String = join_env(&command.env_keys, &command.env_values);
+    let result: *i8 = __tap_process_run(command.program, arguments, environment,
+                                        command.working_dir, MODE_CAPTURE);
+    if (result == null) {
+        return Result<Output, String>.Err("cannot start '" + command.program + "'");
+    }
+    let out_text: String = __tap_process_stdout(result);
+    let err_text: String = __tap_process_stderr(result);
+    let code: i32 = __tap_process_status(result);
+    __tap_process_free(result);
+    return Result<Output, String>.Ok(Output {
+        status: code,
+        stdout: out_text,
+        stderr: err_text,
+    });
+}
+
+// 执行并等待，但不创建输出管道：子进程直接继承父进程的 stdin/stdout/stderr。
+// 适合需要实时显示进度的命令；调用方只能拿到退出码，不能再捕获输出文本。
+pub fn status_inherit(command: Command): Result<i32, String> {
+    let arguments: String = join_arguments(&command.args);
+    let environment: String = join_env(&command.env_keys, &command.env_values);
+    let result: *i8 = __tap_process_run(command.program, arguments, environment,
+                                        command.working_dir, MODE_INHERIT);
+    if (result == null) {
+        return Result<i32, String>.Err("cannot start '" + command.program + "'");
+    }
+    let code: i32 = __tap_process_status(result);
+    __tap_process_free(result);
+    return Result<i32, String>.Ok(code);
+}
+
+// 执行并等待，丢弃输出，只返回退出码。
+pub fn status(command: Command): Result<i32, String> {
+    let result: Result<Output, String> = output(command);
+    if (!result.is_ok()) {
+        return Result.Err("command failed");
+    }
+    let value: Output = match (result) {
+        Result.Ok(inner) => inner,
+        Result.Err(reason) => Output { status: -1, stdout: "", stderr: "" },
+    };
+    return Result.Ok(value.status);
+}

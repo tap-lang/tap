@@ -384,6 +384,14 @@ fn main(): i32 {
 | `std.sys` | `is_open(stream): bool` | 判断管道句柄是否为非空指针 |
 | `std.sys` | `capture(command): String` | 执行命令并捕获标准输出；单次最多读取 1 MiB |
 | `std.sys` | `is_windows(): bool` | 当前平台是不是 Windows（tap 没有条件编译，平台分支只能运行时判断） |
+| `std.process` | `Command` / `Output` | 子进程描述符（程序名、参数表、环境变量、工作目录）与捕获结果（`status` / `stdout` / `stderr`） |
+| `std.process` | `new(program): Command` | 构造；`program` 按 `PATH` 查找（execvp 语义），不经过 shell |
+| `std.process` | `arg(cmd, value)` / `args(cmd, values)` | 追加一个参数 / 一组参数（`Vec<String>`），逐项传给系统 API |
+| `std.process` | `env(cmd, key, value)` | 设置环境变量（覆盖已有值，父进程其余变量保留） |
+| `std.process` | `current_dir(cmd, path)` | 子进程的工作目录；相对路径按当前目录解析，两平台一致 |
+| `std.process` | `output(cmd): Result<Output, String>` | 执行并等待，分别捕获 stdout / stderr；命令不存在返回 `Ok` 且 `status` 为 `127` |
+| `std.process` | `status_inherit(cmd): Result<i32, String>` | 执行并等待，继承标准流以实时显示子进程输出，返回退出码 |
+| `std.process` | `status(cmd): Result<i32, String>` | 执行并等待，丢弃输出，只返回退出码 |
 
 `std.random` 示例：
 
@@ -817,6 +825,50 @@ Windows 走 winsock（要先 `WSAStartup`、句柄是 64 位 `SOCKET`、关闭�
 字符串用 `send_text`。两者都不保证把数据一次发完，返回值小于请求长度时调用方要自己接着发
 剩下的部分（tap 还没有指针算术，切不出「后半段缓冲区」，所以没有提供自动重发的 `send_all`）。
 
+`std.process` 示例（不带 shell 起子进程，分别捕获 stdout / stderr）：
+
+```text
+import std.process as process;
+import std.process.Command;
+import std.process.Output;
+
+fn main(): i32 {
+    let cmd: Command = process.new("sh");
+    cmd = process.arg(cmd, "-c");
+    cmd = process.arg(cmd, "echo out; echo err >&2; exit 3");
+    cmd = process.env(cmd, "LC_ALL", "C");
+    cmd = process.current_dir(cmd, ".");
+
+    let result: Result<Output, String> = process.output(cmd);
+    match (result) {
+        Result.Ok(value) => {
+            print("exit={}\n", value.status);
+            print("out={}", value.stdout);
+            print("err={}", value.stderr);
+        }
+        Result.Err(reason) => {
+            print("failed: {}\n", reason);
+        }
+    }
+    return 0;
+}
+```
+
+注意写法是 `process.arg(cmd, "-c")` 而不是 `cmd.arg("-c")`：tap 目前不支持在表达式上
+调用方法，只有标识符接收者可以（`arr.push(x)` 行，`obj.field.push(x)` 不行）。
+
+`std.sys` 与 `std.process` 的分工：`std.sys` 的 `system` / `popen` 经过 shell、只能单向
+拿一条流；`std.process` 把程序名和参数逐项交给系统 API（空格、引号、中文路径不用自己拼），
+stdout / stderr 分成两路同时读回（任意一路超过管道容量也不会死锁），还能单独设置环境变量
+和工作目录。`Result.Err` 只覆盖**启动失败**（管道 / 内存这类基础设施错误）；命令不存在
+不算 Err —— 约定退出码是 `127`，会出现在 `status` 里。
+
+`Output` 有三个字段：`status: i32`（退出码）、`stdout: String`、`stderr: String`。
+不支持 stdin 重定向，子进程继承父进程的 stdin。被信号 / 异常终止的进程 `status` 返回
+`-1`（tap 没有 Option）；Windows 把异常 NTSTATUS 也归一化成 `-1`，但 MSYS / Cygwin
+程序自己模拟信号退出，那边是普通退出码。底层 ABI 见
+[Runtime 文档的子进程 ABI](runtime.md#子进程-abi)。
+
 ## 错误处理约定
 
 标准库统一用 `Result<T, E>` 表示**可恢复错误**。`E` 实践中多用 `String`，用来说明失败原因。
@@ -915,8 +967,8 @@ extern fn __tap_free(pointer: *i8): i32;
 
 普通程序应使用内建字符串操作、Prelude 封装后的 `print` / `panic` / `exit`，以及
 `std.io` 封装后的 `printf` / `eprintf` / `read_key` / `clear_screen`、`std.thread` 封装后的
-`sleep_ms`、`std.random` 封装后的 `random`、`std.env`、`std.memory` 封装后的函数，
-不要直接调用 `__tap_` 前缀函数。
+`sleep_ms`、`std.random` 封装后的 `random`、`std.env`、`std.memory`、`std.process`
+封装后的函数，不要直接调用 `__tap_` 前缀函数。
 
 Runtime 的 C ABI 声明位于
 [`runtime/include/tap_runtime.h`](../runtime/include/tap_runtime.h)，实现位于
@@ -980,5 +1032,7 @@ Parser 的降级和「忘了写括号」的诊断都从那张表取，不用再�
   `Vec.free` 会逐个析构元素，`Vec<String>` / `Vec<Vec<T>>` 不会留下内层缓冲区。
 - `std.net` 只有 TCP over IPv4，且全程阻塞、没有超时；域名解析、UDP、非阻塞模式和
   `send_all` 都还没有。
+- `std.process` 不支持 stdin 重定向，也没有超时 / 强制终止；被信号终止的进程 `status`
+  在 POSIX 上返回 `-1`（tap 没有 Option）。
 - 模块会导出顶层常量、结构体、枚举和函数，但没有可见性控制；导入的类型名当前进入全局类型命名空间。
 - Prelude 是自动注入的全局函数集合，不支持按需选择导入。

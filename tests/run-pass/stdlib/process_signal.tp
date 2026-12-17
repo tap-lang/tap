@@ -1,0 +1,42 @@
+// std.process：被信号终止的子进程没有普通退出码，POSIX 上按约定返回 -1。
+// Windows 没有信号：MSYS 的 sh 收到 SIGTERM 后自己用 15 << 8 退出，拿不到
+// POSIX 的「被信号终止」状态，只保证不是 0。
+import std.process as proc;
+import std.process.Command;
+import std.process.Output;
+import std.sys as sys;
+import std.io.printf;
+
+fn main(): i32 {
+    let command: Command = proc.new("sh");
+    command = proc.arg(command, "-c");
+    command = proc.arg(command, "kill -TERM $$");
+
+    let result: Result<Output, String> = proc.output(command);
+    let ok: i32 = 0;
+    match (result) {
+        Result.Ok(value) => {
+            if (sys.is_windows()) {
+                if (value.status != 0) {
+                    ok = 1;
+                }
+            } else {
+                if (value.status == -1) {
+                    ok = 1;
+                }
+            }
+        }
+        Result.Err(reason) => {
+            printf("error=%s\n", reason);
+        }
+    }
+    printf("signal_ok=%d\n", ok);
+    return 0;
+}
+
+/** -- test
+- .stdout
+signal_ok=1
+- .exit
+0
+-- */

@@ -1,0 +1,33 @@
+// std.process：stdout / stderr 必须分流；正常启动的非零退出码仍是 Result.Ok。
+import std.process as proc;
+import std.process.Command;
+import std.process.Output;
+import std.io.printf;
+
+fn main(): i32 {
+    let command: Command = proc.new("sh");
+    command = proc.arg(command, "-c");
+    command = proc.arg(command, "printf 'to-stdout'; printf 'to-stderr' >&2; exit 7");
+
+    let result: Result<Output, String> = proc.output(command);
+    match (result) {
+        Result.Ok(value) => {
+            printf("status=%d\n", value.status);
+            printf("stdout=%s\n", value.stdout);
+            printf("stderr=%s\n", value.stderr);
+        }
+        Result.Err(reason) => {
+            printf("error=%s\n", reason);
+        }
+    }
+    return 0;
+}
+
+/** -- test
+- .stdout
+status=7
+stdout=to-stdout
+stderr=to-stderr
+- .exit
+0
+-- */

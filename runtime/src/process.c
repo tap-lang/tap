@@ -1,11 +1,11 @@
 // 子进程的 Runtime 胶水层。
 //
 // 平台差异全部收在这里：POSIX 用 fork + execvp + pipe + poll，Windows 用
-// CreateProcessW + CreatePipe + PeekNamedPipe。`process` 包只负责拼参数表，
+// CreateProcessW + CreatePipe + PeekNamedPipe。`std.process` 只负责拼参数表，
 // tap 代码里没有平台分支 —— tap 也没有条件编译可用。
 //
 // 参数表和 env 表都是 '\0' 分隔的扁平 String（C 侧接不了「String 数组」，
-// 而且 String 允许内嵌 NUL，必须按 length 走字节）。约定见 process/docs/windows.md。
+// 而且 String 允许内嵌 NUL，必须按 length 走字节）。设计记录见 docs/process.md。
 
 #include "runtime_internal.h"
 

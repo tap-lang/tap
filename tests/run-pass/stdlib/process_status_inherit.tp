@@ -1,0 +1,31 @@
+// std.process：status_inherit() 继承标准流并返回退出码；子进程输出直接进入本进程的标准流。
+import std.process as proc;
+import std.process.Command;
+import std.io.printf;
+
+fn main(): i32 {
+    let command: Command = proc.new("sh");
+    command = proc.arg(command, "-c");
+    command = proc.arg(command, "printf 'inherited-stdout\\n'; printf 'inherited-stderr\\n' >&2; exit 17");
+
+    let result: Result<i32, String> = proc.status_inherit(command);
+    match (result) {
+        Result.Ok(code) => {
+            printf("status=%d\n", code);
+        }
+        Result.Err(reason) => {
+            printf("error=%s\n", reason);
+        }
+    }
+    return 0;
+}
+
+/** -- test
+- .stdout
+inherited-stdout
+status=17
+- .stderr
+inherited-stderr
+- .exit
+0
+-- */

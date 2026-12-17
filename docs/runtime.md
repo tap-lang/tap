@@ -299,10 +299,10 @@ libc 的 `exit`**，因为那会占住 LLVM 模块里的 `exit` 符号，和 Pre
 
 ## 子进程 ABI
 
-`process` 包（不带 shell 地起进程、分别捕获 stdout / stderr）不再自己绑 `fork` /
-`execvp`，改用下面这组 ABI。实现分别在 `runtime/src/process.c` 的两个分支里
-（POSIX 用 `fork` + `execvp` + `poll`，Windows 用 `CreateProcessW` + `CreatePipe` +
-`PeekNamedPipe`），`.tp` 侧没有平台分支。
+`std.process`（[`std/process.tp`](../std/process.tp)，不带 shell 地起进程、分别捕获
+stdout / stderr）不再自己绑 `fork` / `execvp`，改用下面这组 ABI。实现分别在
+`runtime/src/process.c` 的两个分支里（POSIX 用 `fork` + `execvp` + `poll`，Windows 用
+`CreateProcessW` + `CreatePipe` + `PeekNamedPipe`），`.tp` 侧没有平台分支。
 
 | C ABI | 行为 |
 |---|---|

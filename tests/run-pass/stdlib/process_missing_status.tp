@@ -1,0 +1,44 @@
+// std.process：程序不存在按约定返回 127（不是 Err）；status() 只返回退出码。
+import std.process as proc;
+import std.process.Command;
+import std.process.Output;
+import std.io.printf;
+
+fn main(): i32 {
+    let missing: Command = proc.new("tap-process-command-that-does-not-exist");
+    let missing_result: Result<Output, String> = proc.output(missing);
+    match (missing_result) {
+        Result.Ok(value) => {
+            printf("missing_status=%d\n", value.status);
+            printf("missing_stdout=<%s>\n", value.stdout);
+            printf("missing_stderr=<%s>\n", value.stderr);
+        }
+        Result.Err(reason) => {
+            printf("missing_error=%s\n", reason);
+        }
+    }
+
+    let command: Command = proc.new("sh");
+    command = proc.arg(command, "-c");
+    command = proc.arg(command, "exit 23");
+    let status_result: Result<i32, String> = proc.status(command);
+    match (status_result) {
+        Result.Ok(code) => {
+            printf("status_code=%d\n", code);
+        }
+        Result.Err(reason) => {
+            printf("status_error=%s\n", reason);
+        }
+    }
+    return 0;
+}
+
+/** -- test
+- .stdout
+missing_status=127
+missing_stdout=<>
+missing_stderr=<>
+status_code=23
+- .exit
+0
+-- */

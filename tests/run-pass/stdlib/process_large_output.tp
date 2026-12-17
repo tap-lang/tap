@@ -1,0 +1,36 @@
+// std.process：两路输出都超过常见管道容量，验证同时读 stdout / stderr，不死锁也不截断。
+import std.process as proc;
+import std.process.Command;
+import std.process.Output;
+import std.io.printf;
+
+fn main(): i32 {
+    let command: Command = proc.new("sh");
+    command = proc.arg(command, "-c");
+    command = proc.arg(command,
+        "i=0; while [ $i -lt 12000 ]; do printf 'out-%d\\n' $i; printf 'err-%d\\n' $i >&2; i=$((i + 1)); done");
+
+    let result: Result<Output, String> = proc.output(command);
+    match (result) {
+        Result.Ok(value) => {
+            let out: String = value.stdout;
+            let err: String = value.stderr;
+            printf("status=%d\n", value.status);
+            printf("out_ok=%d\n", out.contains("out-0\n") && out.contains("out-11999\n"));
+            printf("err_ok=%d\n", err.contains("err-0\n") && err.contains("err-11999\n"));
+        }
+        Result.Err(reason) => {
+            printf("error=%s\n", reason);
+        }
+    }
+    return 0;
+}
+
+/** -- test
+- .stdout
+status=0
+out_ok=1
+err_ok=1
+- .exit
+0
+-- */

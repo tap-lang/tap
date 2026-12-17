@@ -66,6 +66,7 @@ Windows 用 `scripts\mingw-build.bat install [目录]` 或 `scripts\msvc-build.b
 - [源码结构](docs/src.md) —— 编译流水线、模块依赖、诊断输出
 - [AST](docs/ast.md)
 - [Runtime](docs/runtime.md)
+- [进程实现](docs/process.md) —— `std.process` 的跨平台方案与 Windows 落地记录
 - [各平台链接命令](docs/linking.md)
 - [测试](docs/test.md)
 

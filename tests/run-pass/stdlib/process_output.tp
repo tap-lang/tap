@@ -1,0 +1,40 @@
+// std.process：output() 捕获标准输出；参数逐项传递（不经 shell），空格和空字符串原样到达。
+import std.process as proc;
+import std.process.Command;
+import std.process.Output;
+import std.vec as vec;
+import std.vec.Vec;
+import std.io.printf;
+
+fn main(): i32 {
+    let values: Vec<String> = vec.new<String>();
+    values.push("-c");
+    values.push("printf '<%s><%s>' \"$1\" \"$2\"");
+    values.push("test-shell");
+    values.push("hello world");
+    values.push("");
+
+    let command: Command = proc.new("sh");
+    command = proc.args(command, values);
+    let result: Result<Output, String> = proc.output(command);
+    match (result) {
+        Result.Ok(value) => {
+            printf("status=%d\n", value.status);
+            printf("stdout=%s\n", value.stdout);
+            printf("stderr=<%s>\n", value.stderr);
+        }
+        Result.Err(reason) => {
+            printf("error=%s\n", reason);
+        }
+    }
+    return 0;
+}
+
+/** -- test
+- .stdout
+status=0
+stdout=<hello world><>
+stderr=<>
+- .exit
+0
+-- */

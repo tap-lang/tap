@@ -1,0 +1,48 @@
+// std.process：env() 后写入的同名变量覆盖前值；current_dir() 只改变子进程目录。
+import std.process as proc;
+import std.process.Command;
+import std.process.Output;
+import std.fs as fs;
+import std.io.printf;
+
+// 用一个相对目录而不是 /tmp：Windows 上 /tmp 不是有效路径（只有 MSYS/Cygwin 的
+// 程序才认），写死 /tmp 等于把这个用例锁死在 POSIX 上。
+const WORK_DIR: String = "tmp-process-cwd-test";
+
+fn main(): i32 {
+    fs.make_dir(WORK_DIR);
+
+    let command: Command = proc.new("sh");
+    command = proc.arg(command, "-c");
+    command = proc.arg(command, "printf '%s|' \"$TAP_PROCESS_TEST\"; pwd");
+    command = proc.env(command, "TAP_PROCESS_TEST", "old");
+    command = proc.env(command, "TAP_PROCESS_TEST", "updated");
+    command = proc.current_dir(command, WORK_DIR);
+
+    let result: Result<Output, String> = proc.output(command);
+    match (result) {
+        Result.Ok(value) => {
+            let text: String = value.stdout;
+            printf("status=%d\n", value.status);
+            printf("env_ok=%d\n", text.contains("updated|"));
+            // macOS 会把路径规范化（/tmp → /private/tmp），只断言包含目录名。
+            printf("cwd_ok=%d\n", text.contains(WORK_DIR));
+            printf("stderr_empty=%d\n", value.stderr.len() == 0);
+        }
+        Result.Err(reason) => {
+            printf("error=%s\n", reason);
+        }
+    }
+    fs.remove_entry(WORK_DIR);
+    return 0;
+}
+
+/** -- test
+- .stdout
+status=0
+env_ok=1
+cwd_ok=1
+stderr_empty=1
+- .exit
+0
+-- */
