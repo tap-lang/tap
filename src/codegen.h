@@ -97,6 +97,7 @@ typedef struct DebugFileEntry DebugFileEntry;
 // 代码生成器上下文
 typedef struct {
     LLVMModuleRef module;           // LLVM模块，用于存储生成的代码
+    char *target_triple;            // 目标三元组（malloc 分配，NULL 表示尚未配置）
     LLVMBuilderRef builder;         // LLVM构建器，用于生成LLVM IR
     LLVMExecutionEngineRef engine;  // LLVM执行引擎，用于执行生成的代码
     LLVMContextRef context;         // LLVM上下文，用于存储LLVM值
@@ -135,7 +136,9 @@ typedef struct {
 } CodeGenContext;
 
 // 函数声明
-CodeGenContext *create_codegen_context(const char *module_name);
+// target_triple 为 NULL 时使用宿主默认目标；非 NULL 时按该三元组配置模块的
+// target triple 与 DataLayout（交叉编译）。三元组无法识别时返回 NULL 并报错。
+CodeGenContext *create_codegen_context(const char *module_name, const char *target_triple);
 // 打开/关闭 DWARF 生成。必须在 generate_code 之前调用（它只在生成开始时读这个开关）。
 void set_codegen_debug_info(CodeGenContext *context, int enabled);
 void generate_code(CodeGenContext *context, ProgramNode *program);

@@ -51,6 +51,7 @@ static void print_usage_zh(void) {
     printf("  -emit-llvm-ir     生成LLVM IR代码\n");
     printf("  -emit-obj         生成目标文件\n");
     printf("  -emit-wasm        生成WebAssembly目标文件\n");
+    printf("  --target <triple> 指定目标三元组（如 x86_64-unknown-none）\n");
     printf("  -l<名字>          链接库；可重复，顺序即命令行顺序\n");
     printf("  -L<目录>          追加库搜索路径；可重复\n");
     printf("  -Wl,<参数>        把参数透传给链接器，逗号分隔多个\n");
@@ -79,6 +80,7 @@ static void print_usage_en(void) {
     printf("  -emit-llvm-ir     emit LLVM IR\n");
     printf("  -emit-obj         emit an object file\n");
     printf("  -emit-wasm        emit a WebAssembly object file\n");
+    printf("  --target <triple> set the target triple (e.g. x86_64-unknown-none)\n");
     printf("  -l<name>          link a library; repeatable, order follows the command line\n");
     printf("  -L<dir>           add a library search directory; repeatable\n");
     printf("  -Wl,<arg>         pass <arg> through to the linker, comma-separated\n");
@@ -124,6 +126,7 @@ int main(int argc, char *argv[]) {
 
     char *input_file = NULL;       
     char *output_file = NULL;   
+    const char *target_triple = NULL;
     int emit_ir = 0;        
     int emit_obj = 0;
     int emit_wasm = 0;
@@ -172,6 +175,20 @@ int main(int argc, char *argv[]) {
             emit_obj = 1;
         } else if (strcmp(argv[i], "-emit-wasm") == 0) {
             emit_wasm = 1;
+        } else if (strcmp(argv[i], "--target") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "error: --target requires a triple\n"); // 中文：--target 选项需要指定目标三元组
+                print_usage();
+                return 1;
+            }
+            target_triple = argv[++i];
+        } else if (strncmp(argv[i], "--target=", 9) == 0) {
+            if (!argv[i][9]) {
+                fprintf(stderr, "error: --target requires a triple\n"); // 中文：--target 选项需要指定目标三元组
+                print_usage();
+                return 1;
+            }
+            target_triple = argv[i] + 9;
         } else if (strcmp(argv[i], "-run-lli") == 0) {
             run_lli = 1;
         } else if (strcmp(argv[i], "-lex") == 0) {
@@ -278,6 +295,23 @@ int main(int argc, char *argv[]) {
     if (debug_info && emit_wasm) {
         fprintf(stderr, "error: -g cannot be combined with -emit-wasm\n"); // 中文：-g 不能与 -emit-wasm 组合
         return 1;
+    }
+    // 自定义目标三元组目前只支持「只编译不按宿主方式链接」的模式：
+    // 目标文件 / IR / check / 词法 / 语法。交叉链接（含 --kernel）留给后续阶段。
+    if (target_triple) {
+        if (emit_wasm) {
+            fprintf(stderr, "error: --target cannot be combined with -emit-wasm\n"); // 中文：--target 不能与 -emit-wasm 组合
+            return 1;
+        }
+        if (run_native || run_lli) {
+            fprintf(stderr, "error: --target cannot be combined with run or -run-lli\n"); // 中文：--target 不能与 run / -run-lli 组合
+            return 1;
+        }
+        if (!emit_ir && !emit_obj && !check_only && !lex_only && !parse_only && !dump_symbols) {
+            fprintf(stderr,
+                "error: cross-target linking is not supported yet; use -emit-obj, -emit-llvm-ir or check\n"); // 中文：暂不支持交叉目标链接，请使用 -emit-obj、-emit-llvm-ir 或 check
+            return 1;
+        }
     }
     // check 只检查不产出，所以任何「要写出东西」或「要执行」的选项都不能和它同用。
     // `-v` 不算：它只影响回显，检查过程照样能打外部命令。
@@ -418,7 +452,7 @@ int main(int argc, char *argv[]) {
     }
 
     // 3. 代码生成
-    CodeGenContext *codegen_context = create_codegen_context(input_file);
+    CodeGenContext *codegen_context = create_codegen_context(input_file, target_triple);
     if (!codegen_context) {
         free_ast((ASTNode *)program);
         free_parser(parser);

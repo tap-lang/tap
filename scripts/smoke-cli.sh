@@ -355,5 +355,56 @@ case $(cat "$work/dump/dir.err") in
     *) report_fail "dump-symbols 目录: stderr 给出汇总" "实际: $(cat "$work/dump/dir.err")" ;;
 esac
 
+# 11) 交叉目标：--target 只影响目标三元组与 DataLayout，不改变宿主模式。
+mkdir -p "$work/target"
+if (cd "$work/ok" && "$tap" --target x86_64-unknown-none -emit-llvm-ir -o none.ll hello.tp >/dev/null 2>&1) &&
+    grep -q 'target triple = "x86_64-unknown-none"' "$work/ok/none.ll" &&
+    grep -q '^target datalayout = ' "$work/ok/none.ll"; then
+    report_pass "--target: IR 带目标三元组与数据布局"
+else
+    report_fail "--target: IR 带目标三元组与数据布局" "IR 缺少 target triple / datalayout"
+fi
+
+if (cd "$work/ok" && "$tap" --target x86_64-unknown-none -emit-obj -o none.o hello.tp >/dev/null 2>&1) &&
+    [ "$(od -An -tx1 -N4 "$work/ok/none.o" | tr -d ' \n')" = "7f454c46" ]; then
+    report_pass "--target: -emit-obj 产出 ELF 目标文件"
+else
+    report_fail "--target: -emit-obj 产出 ELF 目标文件" "不是 ELF 魔数"
+fi
+
+if (cd "$work/ok" && "$tap" --target x86_64-unknown-none -emit-obj -o none2.o hello.tp >/dev/null 2>&1) &&
+    [ "$(od -An -tx1 -N4 "$work/ok/none2.o" | tr -d ' \n')" = "7f454c46" ]; then
+    report_pass "--target=<triple> 等号写法可用"
+else
+    report_fail "--target=<triple> 等号写法可用" "未产出 ELF"
+fi
+
+if (cd "$work/ok" && "$tap" --target no-such-triple -emit-obj -o bad.o hello.tp >/dev/null 2>"$work/target/bad.err"); then
+    report_fail "--target: 未知三元组报错" "居然成功了"
+else
+    case $(cat "$work/target/bad.err") in
+        *"unknown target triple"*) report_pass "--target: 未知三元组报错" ;;
+        *) report_fail "--target: 未知三元组报错" "实际: $(cat "$work/target/bad.err")" ;;
+    esac
+fi
+
+if (cd "$work/ok" && "$tap" --target x86_64-unknown-none -emit-wasm -o x.wasm hello.tp >/dev/null 2>&1); then
+    report_fail "--target 与 -emit-wasm 互斥" "居然成功了"
+else
+    report_pass "--target 与 -emit-wasm 互斥"
+fi
+
+if (cd "$work/ok" && "$tap" --target x86_64-unknown-none hello.tp >/dev/null 2>&1); then
+    report_fail "--target 暂不支持交叉链接" "居然成功了"
+else
+    report_pass "--target 暂不支持交叉链接"
+fi
+
+if (cd "$work/ok" && "$tap" --target >/dev/null 2>&1); then
+    report_fail "--target 缺参数报错" "居然成功了"
+else
+    report_pass "--target 缺参数报错"
+fi
+
 printf '\n%s checks: %s passed, %s failed\n' "$((passed + failed))" "$passed" "$failed"
 [ "$failed" -eq 0 ]

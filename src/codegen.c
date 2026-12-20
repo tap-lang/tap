@@ -1412,8 +1412,76 @@ static void eliminate_unreachable_functions(CodeGenContext *context) {
     }
 }
 
+// 初始化 LLVM 的全部目标后端。交叉编译时目标不一定等于宿主，所以不能用
+// LLVMInitializeNativeTarget 那一套；所有目标只初始化一次。
+static void initialize_all_targets(void) {
+    static int initialized = 0;
+    if (initialized) return;
+    LLVMInitializeAllTargetInfos();
+    LLVMInitializeAllTargets();
+    LLVMInitializeAllTargetMCs();
+    LLVMInitializeAllAsmPrinters();
+    LLVMInitializeAllAsmParsers();
+    initialized = 1;
+}
+
+// 按目标三元组设置模块的 target triple 与 DataLayout，并把三元组记在上下文里
+// 供后续输出目标文件时复用。target_triple_override 为 NULL 表示宿主默认目标。
+// 结构体布局与 sizeof 都依赖模块的 DataLayout，必须在生成 IR 之前设置好。
+static int configure_module_target(CodeGenContext *context,
+                                   const char *target_triple_override) {
+    initialize_all_targets();
+
+    char *error = NULL;
+    LLVMTargetRef target = NULL;
+    char *target_triple = NULL;
+    if (target_triple_override) {
+        target_triple = strdup(target_triple_override);
+    } else {
+        char *default_triple = LLVMGetDefaultTargetTriple();
+        if (default_triple) {
+            target_triple = strdup(default_triple);
+            LLVMDisposeMessage(default_triple);
+        }
+    }
+    if (!target_triple) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        return -1;
+    }
+
+    if (LLVMGetTargetFromTriple(target_triple, &target, &error) != 0) {
+        fprintf(stderr, "error: unknown target triple '%s': %s\n",
+                target_triple, error ? error : "unknown target"); // 中文：未知目标三元组
+        if (error) LLVMDisposeMessage(error);
+        free(target_triple);
+        return -1;
+    }
+
+    LLVMTargetMachineRef target_machine = LLVMCreateTargetMachine(
+        target, target_triple, "", "", LLVMCodeGenLevelDefault,
+        LLVMRelocPIC, LLVMCodeModelDefault);
+    if (!target_machine) {
+        fprintf(stderr, "failed to create target machine for '%s'\n", target_triple); // 中文：创建目标机器失败
+        free(target_triple);
+        return -1;
+    }
+
+    LLVMSetTarget(context->module, target_triple);
+    LLVMTargetDataRef target_data = LLVMCreateTargetDataLayout(target_machine);
+    char *data_layout = LLVMCopyStringRepOfTargetData(target_data);
+    LLVMSetDataLayout(context->module, data_layout);
+    LLVMDisposeMessage(data_layout);
+    LLVMDisposeTargetData(target_data);
+    LLVMDisposeTargetMachine(target_machine);
+
+    free(context->target_triple);
+    context->target_triple = target_triple;
+    return 0;
+}
+
 // 创建并初始化代码生成上下文。
-CodeGenContext *create_codegen_context(const char *module_name) {
+CodeGenContext *create_codegen_context(const char *module_name,
+                                       const char *target_triple) {
     CodeGenContext *context = calloc(1, sizeof(CodeGenContext));
     if (!context) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
@@ -1433,9 +1501,10 @@ CodeGenContext *create_codegen_context(const char *module_name) {
     context->string_type_node = create_var_type(LITERAL_STRING);
     context->pending_owned = NULL;
 
-    char *target_triple = LLVMGetDefaultTargetTriple();
-    LLVMSetTarget(context->module, target_triple);
-    LLVMDisposeMessage(target_triple);
+    if (configure_module_target(context, target_triple) != 0) {
+        free_codegen_context(context);
+        return NULL;
+    }
 
     return context;
 }
@@ -1833,6 +1902,7 @@ void free_codegen_context(CodeGenContext *context) {
     }
     if (context->context) LLVMContextDispose(context->context);
     free(context->source_file);
+    free(context->target_triple);
     free(context);
 }
 
@@ -1865,11 +1935,7 @@ int write_ir_to_file(CodeGenContext *context, const char *filename) {
 static int write_object_for_triple(
     CodeGenContext *context, const char *filename,
     const char *target_triple_override, const char *output_kind) {
-    LLVMInitializeAllTargetInfos();
-    LLVMInitializeAllTargets();
-    LLVMInitializeAllTargetMCs();
-    LLVMInitializeAllAsmPrinters();
-    LLVMInitializeAllAsmParsers();
+    initialize_all_targets();
 
     char *error = NULL;
     LLVMTargetRef target = NULL;
@@ -1945,9 +2011,9 @@ static int write_object_for_triple(
     return result;
 }
 
-// 使用当前宿主目标输出目标文件。
+// 使用上下文配置的目标输出目标文件（未指定 --target 时即宿主目标）。
 int write_object_to_file(CodeGenContext *context, const char *filename) {
-    return write_object_for_triple(context, filename, NULL, "object");
+    return write_object_for_triple(context, filename, context->target_triple, "object");
 }
 
 // 使用 wasm32 目标输出 WebAssembly 对象文件。

@@ -31,6 +31,7 @@ tap check [选项] <源文件>
 | `-emit-llvm-ir` | 完整编译后写出 LLVM IR（默认 `output.ll`，可用 `-o` 覆盖） |
 | `-emit-obj` | 写出目标文件（默认 `output.o`，可用 `-o` 覆盖） |
 | `-emit-wasm` | 写出 WebAssembly 目标文件（默认 `output.wasm`，可用 `-o` 覆盖） |
+| `--target <triple>` | 指定目标三元组（也支持 `--target=<triple>`），影响模块的 target triple / DataLayout 与目标文件输出；默认宿主目标 |
 | `-g` | 生成 DWARF 调试信息（行号表），可被 `gdb` / `lldb` 按 `源文件:行号` 断点 |
 | `-lex` | 仅词法分析：逐 token 输出（文件、行列、类型、词素） |
 | `-parse` | 词法 + 语法分析：将 AST 打印到 stdout，不生成代码；有语法错误时照样打印（残缺的树），退出码 1 |
@@ -59,6 +60,10 @@ tap check [选项] <源文件>
   之所以要跑到代码生成，是因为**类型检查的实现就在 `codegen.c` 里**（`sema.c` 是只填类型
   的「影子模式」，不做诊断）。能省掉的是链接，而链接恰好占大头：一个中等规模示例
   （`examples/json_poc.tp`）完整编译约 139ms，`check` 约 46ms。
+- **`--target <triple>`**：交叉编译。目前支持 `-emit-obj` / `-emit-llvm-ir` / `check` / `-lex` / `-parse`；
+  与 `-emit-wasm`、`run`、`-run-lli` 以及默认的链接模式互斥（交叉链接 / 内核链接尚未支持）。
+  三元组无法识别时报 `unknown target triple`。不传时行为与之前完全一致。
+  例：`./build/tap --target x86_64-unknown-none -emit-obj -o hello.o examples/hello.tp`。
 - **`-g`**：生成 DWARF 调试信息。只做**行号表**——每个函数一个 `DISubprogram`、每条语句一个
   位置，所以 `gdb` 里 `break prog.tp:8`、`bt`、`info line` 都能给出 tap 源码行。
   **不描述局部变量和形参的类型**（代价大、收益小），因此 `info locals` 是 `No locals.`、
@@ -81,7 +86,8 @@ tap check [选项] <源文件>
 `run` 不能与其他输出/执行模式组合，`check` 不能与任何「要写出东西」或「要执行」的选项
 （`-o` / `-emit-llvm-ir` / `-emit-*` / `-run-lli` / `-lex` / `-parse` / `-static`）组合，
 `--` 程序参数只能跟 `run` 一起用，`-static` 只能用于生成或运行本地可执行文件，
-`-g` 不能与 `-emit-wasm` 同用，`run` / `check` / `build` 只能给一个。
+`-g` 不能与 `-emit-wasm` 同用，`run` / `check` / `build` 只能给一个；`--target` 不能与
+`-emit-wasm` / `run` / `-run-lli` 及默认链接模式同用。
 `--dump-symbols` 也不能与其他模式（`-o` / `-emit-*` / `-run-lli` / `-lex` / `-parse` /
 `-static` / `run` / `check` / `build`）组合。
 
