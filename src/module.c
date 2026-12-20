@@ -1500,7 +1500,7 @@ static char *resolve_enum_member_name(
 
 // 模块自己声明的类型（结构体字段、枚举载荷）和顶层常量的类型标注，里面的类型名
 // 同样要跟着改名。函数签名由 rewrite_functions 处理，函数体走表达式重写。
-static void rewrite_declared_types(
+static int rewrite_declared_types(
     LoadedModule *module, ImportBinding *bindings, ProgramNode *program) {
     for (ASTNode *node = program->structs; node; node = node->next) {
         StructNode *structure = (StructNode *)node;
@@ -1518,7 +1518,14 @@ static void rewrite_declared_types(
         }
     }
     for (ASTNode *node = program->constants; node; node = node->next) {
-        rewrite_var_type(program, module, bindings, ((VarDeclNode *)node)->type);
+        VarDeclNode *constant = (VarDeclNode *)node;
+        rewrite_var_type(program, module, bindings, constant->type);
+        // 顶层全局变量的初始化表达式同样要重写：模块内 `let G: Pair = Pair { ... }`
+        // 的类型名在导出登记后带上了模块前缀，初始化器里的 `Pair` 不跟着改就会在
+        // codegen 的 global_initializer_value 里撞上「initializer type mismatch」。
+        // 顺带覆盖初始化器里的模块限定常量/函数引用。
+        int result = rewrite_expression(program, constant->expression, module, bindings);
+        if (result != 0) return result;
     }
     // impl 的目标类型如果改过名，这里要跟着改，否则约束检查拿到的名字对不上。
     for (ASTNode *node = program->impls; node; node = node->next) {
@@ -1540,6 +1547,7 @@ static void rewrite_declared_types(
             rewrite_var_type(program, module, bindings, signature->return_type);
         }
     }
+    return 0;
 }
 
 // 解析 `alias.` 前缀对应的导入绑定；没有同名导入时返回 NULL。
@@ -1586,11 +1594,41 @@ static int rewrite_statement_list(
                     program, ((VarDeclNode *)statement)->expression,
                     current_module, bindings);
                 break;
-            case NODE_ASSIGNMENT:
+            case NODE_ASSIGNMENT: {
+                AssignmentNode *assignment = (AssignmentNode *)statement;
+                // 赋值目标可能是本模块/导入的顶层常量（`COUNTER = COUNTER + 1`），
+                // 也可能是顶层全局的字段（`PAIR.a = ...`，名字带点）。它们的声明在
+                // 导出登记时已经改成 `__tap_module_N.NAME`，这里要把根名同步改掉，
+                // 后面的 names.c 才能把 `__tap_module_N.PAIR.a` 识别成字段链。
+                // 局部变量不在导出表里，不受影响。
+                size_t root_length = strcspn(assignment->name, ".");
+                char *root = malloc(root_length + 1);
+                if (!root) return 1;
+                memcpy(root, assignment->name, root_length);
+                root[root_length] = '\0';
+                ModuleExport *export = find_constant_export(current_module, root);
+                if (!export) {
+                    export = find_bare_constant_import(bindings, root);
+                }
+                if (export) {
+                    const char *rest = assignment->name + root_length;
+                    size_t resolved_length = strlen(export->symbol) + strlen(rest);
+                    char *resolved = malloc(resolved_length + 1);
+                    if (!resolved) {
+                        free(root);
+                        return 1;
+                    }
+                    strcpy(resolved, export->symbol);
+                    strcat(resolved, rest);
+                    free(assignment->name);
+                    assignment->name = resolved;
+                }
+                free(root);
                 result = rewrite_expression(
-                    program, ((AssignmentNode *)statement)->expression,
+                    program, assignment->expression,
                     current_module, bindings);
                 break;
+            }
             case NODE_INDEX_ASSIGNMENT:
                 result = rewrite_expression(
                     program,
@@ -1966,6 +2004,38 @@ static int rewrite_expression(
                 return 0;
             }
 
+            // 顶层常量/全局的字段访问（`PAIR.a`）：根名是本模块导出的常量时，
+            // 要跟着改成 `__tap_module_N.PAIR.a`，后面的 names.c 才能按字段链处理。
+            {
+                size_t root_length = (size_t)(dot - identifier->name);
+                char *root = malloc(root_length + 1);
+                if (!root) {
+                    fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+                    return 1;
+                }
+                memcpy(root, identifier->name, root_length);
+                root[root_length] = '\0';
+                ModuleExport *export = find_constant_export(current_module, root);
+                if (!export) {
+                    export = find_bare_constant_import(bindings, root);
+                }
+                free(root);
+                if (export) {
+                    const char *rest = identifier->name + root_length;
+                    size_t resolved_length = strlen(export->symbol) + strlen(rest);
+                    char *resolved = malloc(resolved_length + 1);
+                    if (!resolved) {
+                        fprintf(stderr, "Out of memory\n");
+                        return 1;
+                    }
+                    strcpy(resolved, export->symbol);
+                    strcat(resolved, rest);
+                    free(identifier->name);
+                    identifier->name = resolved;
+                    return 0;
+                }
+            }
+
             // 枚举成员 `Foo.Bar`：Foo 是本模块的私有枚举时前缀要跟着改名，否则
             // 后面按别名解析会找不到符号。改完就是最终形态，不用再往下走。
             char *renamed_member =
@@ -2052,7 +2122,7 @@ static int load_module(
     ImportBinding *bindings = NULL;
     if (result == 0) result = build_bindings(context, program, module, &bindings);
     // 类型改名之后，模块自己的类型声明和常量类型标注也要跟着改。
-    if (result == 0) rewrite_declared_types(module, bindings, program);
+    if (result == 0) result = rewrite_declared_types(module, bindings, program);
     if (result == 0) result = rewrite_functions(program, module, bindings);
     if (result == 0) {
         append_functions(context->functions, program);
@@ -2088,7 +2158,7 @@ int load_modules(ProgramNode *program, const char *input_file,
     // 入口文件没有自己的模块前缀，但它引用的**导入类型**现在也带前缀了，所以它的
     // struct 字段类型、枚举载荷、常量标注同样要改写。以前 pub 类型保持裸名，这一步
     // 对入口文件是空操作，因此只对模块调；现在漏了就会出现「函数签名改了、声明没改」。
-    if (result == 0) rewrite_declared_types(NULL, bindings, program);
+    if (result == 0) result = rewrite_declared_types(NULL, bindings, program);
     if (result == 0) result = rewrite_functions(program, NULL, bindings);
     if (result == 0) append_functions(program, module_functions);
     // impl 签名校验**不在这里**：它要能查到 Prelude 里的 `Drop` 声明，所以挪到了

@@ -1,0 +1,75 @@
+// 原子操作与内存屏障（P1）：指针内建 atomic_* 方法 + 自由函数 atomic_fence。
+// 所有方法的内存序用字符串字面量给出：relaxed / acquire / release / acq_rel / seq_cst。
+import std.io.printf;
+
+fn main(): i32 {
+    let counter: u32 = 0;
+    let p: *u32 = &counter;
+
+    // load / store
+    p.atomic_store(10, "release");
+    printf("%u\n", p.atomic_load("acquire"));
+
+    // fetch_add 返回修改前的旧值
+    let old_add: u32 = p.atomic_fetch_add(5, "acq_rel");
+    printf("%u %u\n", old_add, p.atomic_load("relaxed"));
+
+    let old_sub: u32 = p.atomic_fetch_sub(3, "seq_cst");
+    printf("%u %u\n", old_sub, p.atomic_load("seq_cst"));
+
+    // fetch_or / fetch_and / fetch_xor
+    let old_or: u32 = p.atomic_fetch_or(0x3, "relaxed");
+    let old_and: u32 = p.atomic_fetch_and(0xE, "relaxed");
+    let old_xor: u32 = p.atomic_fetch_xor(0x1, "relaxed");
+    printf("%u %u %u %u\n",
+           old_or, old_and, old_xor, p.atomic_load("relaxed"));
+
+    // exchange 返回旧值
+    let previous: u32 = p.atomic_exchange(100, "acq_rel");
+    printf("%u %u\n", previous, p.atomic_load("relaxed"));
+
+    // compare_exchange 返回操作前内存里的值：等于 expected 表示成功。
+    let cas_ok: u32 = p.atomic_compare_exchange(100, 200, "acq_rel", "acquire");
+    printf("%u %u\n", cas_ok, p.atomic_load("relaxed"));
+    let cas_fail: u32 = p.atomic_compare_exchange(100, 300, "seq_cst", "seq_cst");
+    printf("%u %u\n", cas_fail, p.atomic_load("relaxed"));
+
+    // 自旋锁风格：CAS 0 -> 1 抢锁，release 解锁。
+    let lock: u32 = 0;
+    let lock_pointer: *u32 = &lock;
+    if (lock_pointer.atomic_compare_exchange(0, 1, "acq_rel", "acquire") == 0) {
+        printf("locked %u\n", lock_pointer.atomic_load("acquire"));
+        lock_pointer.atomic_store(0, "release");
+    }
+
+    // 无标注的 let 也能从元素类型推断出正确宽度（u64 不会退化成 i32）。
+    let wide: u64 = 0;
+    let wide_pointer: *u64 = &wide;
+    wide_pointer.atomic_store(0x123456789, "relaxed");
+    let loaded = wide_pointer.atomic_load("relaxed");
+    printf("%llu\n", loaded);
+
+    // 内存屏障：自由函数，无返回值。
+    atomic_fence("seq_cst");
+    atomic_fence("acquire");
+    atomic_fence("release");
+    atomic_fence("acq_rel");
+    printf("done\n");
+    return 0;
+}
+
+/** -- test
+- .stdout
+10
+10 15
+15 12
+12 15 14 15
+15 100
+100 200
+200 200
+locked 1
+4886718345
+done
+- .exit
+0
+-- */

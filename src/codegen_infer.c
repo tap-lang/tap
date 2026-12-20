@@ -46,6 +46,22 @@ static int is_runtime_memory_pointer_result(const FunctionCallNode *call) {
          strcmp(call->name, "__tap_realloc") == 0);
 }
 
+// 指针内建值方法（read_volatile / atomic_*）的返回类型：接收者 `*T` 的元素类型 T。
+// 无返回值的内建方法（write_volatile / atomic_store）返回 NULL。
+static VarTypeNode *pointer_builtin_method_result_type(
+    CodeGenContext *context, const FunctionCallNode *call) {
+    if (pointer_builtin_method_kind(call) != 1) return NULL;
+    VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+    if (!receiver_type || !receiver_type->is_pointer ||
+        !receiver_type->element_type) {
+        free_ast((ASTNode *)receiver_type);
+        return NULL;
+    }
+    VarTypeNode *result = tap_type_clone(receiver_type->element_type);
+    free_ast((ASTNode *)receiver_type);
+    return result;
+}
+
 // 检查取地址表达式的目标类型是否与指针元素类型一致。
 static int reference_assignable_to(
     CodeGenContext *context, const ReferenceNode *reference,
@@ -73,7 +89,11 @@ static int reference_assignable_to(
                    !element_type->enum_name && !element_type->struct_name &&
                    element_type->type == symbol->type;
         }
-
+        // 顶层变量（常量或可变全局）也能取地址。
+        VarDeclNode *global_variable = find_global_constant(context, name);
+        if (global_variable && global_variable->type) {
+            return tap_type_equal(global_variable->type, pointer_type->element_type);
+        }
     }
 
     if (reference->target->type == NODE_INDEX_EXPRESSION) {
@@ -146,7 +166,7 @@ int expression_assignable_to(CodeGenContext *context, ASTNode *expression,
     // 避免声明检查把转换后的值又当成原始值处理。
     if (expression && expression->type == NODE_CAST) {
         CastNode *cast = (CastNode *)expression;
-        return is_scalar_var_type(cast->target_type) &&
+        return is_cast_target_type(cast->target_type) &&
                tap_type_equal(cast->target_type, target_type);
     }
     // 字段访问：按字段自身的类型和目标类型比较，三种目标类型（指针 / 结构体 / 枚举）通用。
@@ -189,6 +209,13 @@ int expression_assignable_to(CodeGenContext *context, ASTNode *expression,
                 context, (ReferenceNode *)expression, target_type);
         }
         if (expression && expression->type == NODE_FUNCTION_CALL) {
+            VarTypeNode *builtin_result = pointer_builtin_method_result_type(
+                context, (FunctionCallNode *)expression);
+            if (builtin_result) {
+                int assignable = pointer_assignable(builtin_result, target_type);
+                free_ast((ASTNode *)builtin_result);
+                return assignable;
+            }
             FunctionNode *function = resolve_call_function(
                 context, (FunctionCallNode *)expression);
             const VarTypeNode *return_type = function_return_var_type(function);
@@ -197,8 +224,12 @@ int expression_assignable_to(CodeGenContext *context, ASTNode *expression,
         if (expression && expression->type == NODE_IDENTIFIER) {
             const char *name = ((IdentifierNode *)expression)->name;
             Symbol *symbol = find_symbol(context, name);
-            return symbol && symbol->declared_type &&
-                   pointer_assignable(symbol->declared_type, target_type);
+            if (symbol && symbol->declared_type) {
+                return pointer_assignable(symbol->declared_type, target_type);
+            }
+            VarDeclNode *global_variable = find_global_constant(context, name);
+            return global_variable && global_variable->type &&
+                   pointer_assignable(global_variable->type, target_type);
         }
         if (expression && expression->type == NODE_INDEX_EXPRESSION) {
             const VarTypeNode *element_type =
@@ -224,8 +255,16 @@ int expression_assignable_to(CodeGenContext *context, ASTNode *expression,
                 return target_enum && strcmp(target_enum->name, bare_enum->name) == 0;
             }
             Symbol *symbol = find_symbol(context, identifier->name);
-            return symbol && symbol->declared_type && symbol->declared_type->struct_name &&
-                   strcmp(symbol->declared_type->struct_name,
+            if (symbol && symbol->declared_type && symbol->declared_type->struct_name &&
+                strcmp(symbol->declared_type->struct_name,
+                       target_type->struct_name) == 0) {
+                return 1;
+            }
+            VarDeclNode *global_variable =
+                symbol ? NULL : find_global_constant(context, identifier->name);
+            return global_variable && global_variable->type &&
+                   global_variable->type->struct_name &&
+                   strcmp(global_variable->type->struct_name,
                           target_type->struct_name) == 0;
         }
         if (expression && expression->type == NODE_FUNCTION_CALL) {
@@ -237,6 +276,14 @@ int expression_assignable_to(CodeGenContext *context, ASTNode *expression,
                 EnumNode *target_enum =
                     struct_tagged_enum(context, target_type->struct_name);
                 return target_enum && strcmp(target_enum->name, enum_node->name) == 0;
+            }
+            VarTypeNode *builtin_result = pointer_builtin_method_result_type(
+                context, (FunctionCallNode *)expression);
+            if (builtin_result) {
+                int assignable = builtin_result->struct_name &&
+                    strcmp(builtin_result->struct_name, target_type->struct_name) == 0;
+                free_ast((ASTNode *)builtin_result);
+                return assignable;
             }
             FunctionNode *function = resolve_call_function(
                 context, (FunctionCallNode *)expression);
@@ -268,6 +315,14 @@ int expression_assignable_to(CodeGenContext *context, ASTNode *expression,
             }
         }
         if (expression && expression->type == NODE_FUNCTION_CALL) {
+            VarTypeNode *builtin_result = pointer_builtin_method_result_type(
+                context, (FunctionCallNode *)expression);
+            if (builtin_result) {
+                int assignable = builtin_result->enum_name &&
+                    strcmp(builtin_result->enum_name, target_type->enum_name) == 0;
+                free_ast((ASTNode *)builtin_result);
+                return assignable;
+            }
             FunctionNode *function = resolve_call_function(
                 context, (FunctionCallNode *)expression);
             const VarTypeNode *return_type = function_return_var_type(function);
@@ -300,6 +355,19 @@ const VarTypeNode *indexed_value_type(CodeGenContext *context, ASTNode *expressi
         const char *name = ((IdentifierNode *)expression)->name;
         Symbol *symbol = find_symbol(context, name);
         if (!symbol) {
+            VarDeclNode *global_variable = find_global_constant(context, name);
+            if (global_variable && global_variable->type) {
+                const VarTypeNode *type = global_variable->type;
+                if (type->is_pointer) return type->element_type;
+                if (!type->is_array) {
+                    if (type->type == LITERAL_STRING) {
+                        report_string_indexing((const ASTNode *)expression, name);
+                    }
+                    report_error((const ASTNode *)expression,
+                                 "variable '%s' is not an array or pointer", name); // 中文：变量不是数组或指针
+                }
+                return type;
+            }
             // `vec.data[i]` 里的 `vec.data` 是 NODE_FIELD_ACCESS，走下面的分支；
             // 走到这里说明名字根本不存在。
             report_undefined_name(context, name, expression);
@@ -394,9 +462,15 @@ VarTypeNode *infer_reference_type(
                 target_type = inferred_scalar;
             }
         } else {
-            // `&some_function`：取函数地址，类型是函数指针而不是 `*T`。
-            FunctionNode *function = tap_find_function(context->program, name);
-            if (function) return function_pointer_type_of(function);
+            // 顶层变量（常量或可变全局）也能取地址。
+            VarDeclNode *global_variable = find_global_constant(context, name);
+            if (global_variable && global_variable->type) {
+                target_type = global_variable->type;
+            } else {
+                // `&some_function`：取函数地址，类型是函数指针而不是 `*T`。
+                FunctionNode *function = tap_find_function(context->program, name);
+                if (function) return function_pointer_type_of(function);
+            }
         }
     } else if (target && target->type == NODE_INDEX_EXPRESSION) {
         target_type = indexed_value_type(context, target);
@@ -455,7 +529,7 @@ static VarTypeNode *compute_expression_full_type(
             return create_var_type(((LiteralNode *)expression)->literal_type);
         case NODE_CAST: {
             CastNode *cast = (CastNode *)expression;
-            return is_scalar_var_type(cast->target_type)
+            return is_cast_target_type(cast->target_type)
                 ? tap_type_clone(cast->target_type) : NULL;
         }
         case NODE_IDENTIFIER:
@@ -469,6 +543,12 @@ static VarTypeNode *compute_expression_full_type(
             if (callee && callee->declared_type &&
                 callee->declared_type->is_function_pointer) {
                 return tap_type_clone(callee->declared_type->return_type);
+            }
+            // 指针内建方法（read_volatile / atomic_*）：返回元素类型。
+            if (call->receiver) {
+                VarTypeNode *builtin_result = pointer_builtin_method_result_type(
+                    context, call);
+                if (builtin_result) return builtin_result;
             }
             // 载荷枚举的构造表达式产生该枚举（降级后是同名结构体）类型的值。
             EnumVariantNode *variant = NULL;
@@ -734,6 +814,16 @@ enum LiteralType expression_type(CodeGenContext *context, ASTNode *expression) {
                 callee->declared_type->is_function_pointer) {
                 const VarTypeNode *return_type = callee->declared_type->return_type;
                 return return_type ? return_type->type : default_integer_type();
+            }
+            // 指针内建方法（read_volatile / atomic_*）：标量种类取元素类型。
+            if (call->receiver) {
+                VarTypeNode *builtin_result = pointer_builtin_method_result_type(
+                    context, call);
+                if (builtin_result) {
+                    enum LiteralType result = builtin_result->type;
+                    free_ast((ASTNode *)builtin_result);
+                    return result;
+                }
             }
             FunctionNode *function = resolve_call_function(context, call);
             StringMethodKind method = internal_string_method(call);

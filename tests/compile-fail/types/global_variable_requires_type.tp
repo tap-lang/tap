@@ -1,0 +1,12 @@
+let GLOBAL = 1;
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: global variable declarations require an explicit type
+- .exit
+1
+-- */

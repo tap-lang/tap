@@ -536,6 +536,8 @@ static ASTNode *clone_statement(ASTNode *source, FunctionNode *template,
             return create_break_statement();
         case NODE_CONTINUE_STATEMENT:
             return create_continue_statement();
+        case NODE_ASM:
+            return (ASTNode *)create_asm(((AsmNode *)source)->template);
         default:
             fprintf(stderr, "error: cannot clone generic statement type %d\n",
                     source->type); // 中文：无法克隆泛型语句
@@ -2156,6 +2158,19 @@ static void rewrite_print_display(GenericContext *context, FunctionCallNode *cal
     free_ast((ASTNode *)argument_type);
 }
 
+// 指针内建值方法名单：名单与 codegen_expr.c 的 pointer_builtin_method_kind 保持一致。
+static int is_pointer_builtin_value_method(const char *name) {
+    return strcmp(name, "read_volatile") == 0 ||
+           strcmp(name, "atomic_load") == 0 ||
+           strcmp(name, "atomic_fetch_add") == 0 ||
+           strcmp(name, "atomic_fetch_sub") == 0 ||
+           strcmp(name, "atomic_fetch_and") == 0 ||
+           strcmp(name, "atomic_fetch_or") == 0 ||
+           strcmp(name, "atomic_fetch_xor") == 0 ||
+           strcmp(name, "atomic_exchange") == 0 ||
+           strcmp(name, "atomic_compare_exchange") == 0;
+}
+
 static VarTypeNode *process_call(GenericContext *context,
                                  FunctionCallNode *call,
                                  const VarTypeNode *expected) {
@@ -2201,6 +2216,18 @@ static VarTypeNode *process_call(GenericContext *context,
         string_method = string_method_find(call->name);
     }
     if (string_method) return create_var_type(string_method->return_type);
+    // 指针内建方法（read_volatile / atomic_*）：返回类型是接收者 *T 的元素类型。
+    if (call->receiver && is_pointer_builtin_value_method(call->name)) {
+        VarTypeNode *receiver_type =
+            process_expression(context, call->receiver, NULL);
+        if (receiver_type && receiver_type->is_pointer &&
+            receiver_type->element_type) {
+            VarTypeNode *result = tap_type_clone(receiver_type->element_type);
+            free_ast((ASTNode *)receiver_type);
+            return result;
+        }
+        free_ast((ASTNode *)receiver_type);
+    }
     return expected ? tap_type_clone(expected) : create_var_type(LITERAL_I32);
 }
 

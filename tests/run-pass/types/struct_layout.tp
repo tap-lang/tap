@@ -1,0 +1,106 @@
+// 结构体布局测试：字段按声明顺序、自然对齐、末尾补齐到最大对齐（C ABI 规则）。
+// 覆盖内核描述符 / Linux 系统调用结构体常见的字段组合。
+import std.io.printf;
+
+struct Mixed {
+    tag: u8,
+    value: u64,
+    small: u16,
+    next: *u8,
+}
+
+struct Pair {
+    first: i64,
+    second: i64,
+}
+
+struct Outer {
+    head: u8,
+    inner: Pair,
+    tail: u32,
+}
+
+struct Descriptor {
+    base: u64,
+    limit: u16,
+    access: u8,
+    flags: u8,
+}
+
+struct Table {
+    entries: [Descriptor; 4],
+    count: u32,
+}
+
+let GLOBAL_OUTER: Outer = Outer {
+    head: 1,
+    inner: Pair { first: 2, second: 3 },
+    tail: 4,
+};
+
+fn main(): i32 {
+    // sizeof：C ABI 对齐与末尾补齐。
+    printf("%d %d %d %d %d\n",
+           sizeof(Mixed), sizeof(Pair), sizeof(Outer),
+           sizeof(Descriptor), sizeof(Table));
+    printf("%d %d %d\n", sizeof(*u8), sizeof([u64; 3]), sizeof([Descriptor; 2]));
+
+    // 局部变量的字段偏移 = 字段地址 - 结构体地址。
+    let m: Mixed = Mixed { tag: 1, value: 2, small: 3, next: null };
+    let m_base: u64 = (&m) as u64;
+    printf("%d %d %d %d\n",
+           ((&m.tag) as u64) - m_base,
+           ((&m.value) as u64) - m_base,
+           ((&m.small) as u64) - m_base,
+           ((&m.next) as u64) - m_base);
+
+    // 嵌套结构体与数组字段。
+    let o: Outer = Outer {
+        head: 5,
+        inner: Pair { first: 6, second: 7 },
+        tail: 8,
+    };
+    let o_base: u64 = (&o) as u64;
+    printf("%d %d %d\n",
+           ((&o.head) as u64) - o_base,
+           ((&o.inner) as u64) - o_base,
+           ((&o.tail) as u64) - o_base);
+
+    // 全局变量走同一套布局。
+    let g_base: u64 = (&GLOBAL_OUTER) as u64;
+    printf("%d %d %d\n",
+           ((&GLOBAL_OUTER.head) as u64) - g_base,
+           ((&GLOBAL_OUTER.inner) as u64) - g_base,
+           ((&GLOBAL_OUTER.tail) as u64) - g_base);
+
+    // 描述符字段偏移（GDT/IDT/TSS 描述符的典型形状）。
+    let d: Descriptor = Descriptor { base: 0, limit: 0, access: 0, flags: 0 };
+    let d_base: u64 = (&d) as u64;
+    printf("%d %d %d %d\n",
+           ((&d.base) as u64) - d_base,
+           ((&d.limit) as u64) - d_base,
+           ((&d.access) as u64) - d_base,
+           ((&d.flags) as u64) - d_base);
+
+    // 数组元素步长等于 sizeof(Descriptor)，结构体数组字段偏移正确。
+    let t: Table = Table { entries: [Descriptor { base: 0, limit: 0, access: 0, flags: 0 }; 4], count: 0 };
+    let t_base: u64 = (&t) as u64;
+    printf("%d %d %d\n",
+           ((&t.entries[1]) as u64) - ((&t.entries[0]) as u64),
+           ((&t.entries) as u64) - t_base,
+           ((&t.count) as u64) - t_base);
+    return 0;
+}
+
+/** -- test
+- .stdout
+32 16 32 16 72
+8 24 32
+0 8 16 24
+0 8 24
+0 8 24
+0 8 10 11
+16 0 64
+- .exit
+0
+-- */

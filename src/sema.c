@@ -162,8 +162,16 @@ static VarTypeNode *compute_expression_type(SemaContext *context, ASTNode *expre
 
         case NODE_CAST: {
             CastNode *cast = (CastNode *)expression;
-            return is_scalar_type(cast->target_type)
-                ? tap_type_clone(cast->target_type) : NULL;
+            if (is_scalar_type(cast->target_type)) {
+                return tap_type_clone(cast->target_type);
+            }
+            // 裸指针 / 函数指针转换目标同样保留完整类型。
+            if (cast->target_type && !cast->target_type->is_reference &&
+                (cast->target_type->is_pointer ||
+                 cast->target_type->is_function_pointer)) {
+                return tap_type_clone(cast->target_type);
+            }
+            return NULL;
         }
 
         case NODE_SIZEOF:
@@ -387,6 +395,10 @@ static void analyze_statement(SemaContext *context, ASTNode *statement) {
 
         case NODE_RETURN:
             analyze_expression_only(context, ((ReturnNode *)statement)->expression);
+            break;
+
+        case NODE_ASM:
+            // 内联汇编没有操作数、也不产生类型，语义阶段无事可做。
             break;
 
         case NODE_MATCH_STATEMENT: {

@@ -1,0 +1,18 @@
+// -mno-red-zone：内核构建用开关，普通程序带该开关也应正常编译运行。
+fn add(a: i32, b: i32): i32 {
+    return a + b;
+}
+
+fn main(): i32 {
+    if (add(20, 22) != 42) {
+        return 1;
+    }
+    return 0;
+}
+
+/** -- test
+- .flags
+-mno-red-zone
+- .exit
+0
+-- */

@@ -1,0 +1,14 @@
+fn main(): i32 {
+    let value: u32 = 0;
+    let p: *u32 = &value;
+    let order: String = "relaxed";
+    let loaded: u32 = p.atomic_load(order);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: 'atomic_load' ordering must be a string literal
+- .exit
+1
+-- */

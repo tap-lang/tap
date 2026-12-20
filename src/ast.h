@@ -20,6 +20,7 @@ enum NodeType {
     NODE_BINARY_OP,                 // 二元操作符节点
     NODE_REFERENCE,                 // 取地址表达式节点
     NODE_SIZEOF,                    // 编译期类型大小表达式节点
+    NODE_ASM,                       // 内联汇编语句节点（asm!("...");）
     NODE_CAST,                      // 显式类型转换表达式节点（expr as Type）
     NODE_VAR_DECL,                  // 变量声明节点
     NODE_ASSIGNMENT,                // 赋值语句节点
@@ -339,6 +340,13 @@ typedef struct {
     VarTypeNode *operand_type; // 要计算 ABI 大小的完整类型
 } SizeofNode;
 
+// 内联汇编语句节点：`asm!("...");`。
+// 目前只支持无操作数的汇编模板（模板本身用 AT&T 语法，可包含多条指令）。
+typedef struct {
+    ASTNode base;
+    char *template;           // 汇编模板字符串，节点持有
+} AsmNode;
+
 // 显式类型转换表达式节点。
 typedef struct {
     ASTNode base;
@@ -586,6 +594,7 @@ ReferenceNode *create_reference(ASTNode *target, int is_mutable);
 // 创建解引用表达式节点，并接管 operand 的所有权。
 DereferenceNode *create_dereference(ASTNode *operand);
 SizeofNode *create_sizeof(VarTypeNode *operand_type);
+AsmNode *create_asm(const char *template);
 CastNode *create_cast(ASTNode *expression, VarTypeNode *target_type);
 VarDeclNode *create_var_decl(
     char *name, VarTypeNode *type, ASTNode *expression, int is_const);

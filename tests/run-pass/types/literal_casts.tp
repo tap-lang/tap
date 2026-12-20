@@ -1,0 +1,22 @@
+// 整数字面量直接 cast：按目标宽度从字面量原文构造常量，不能被截断到 i32。
+// 字面量默认类型是 i32，以前 `0x123456789abcdef0 as u64` 会先按 i32 截断再符号扩展。
+import std.io.printf;
+
+fn main(): i32 {
+    let wide: u64 = 0x123456789abcdef0 as u64;
+    let pointer: *u8 = 0x0000deadbeef0000 as *u8;
+    let unsigned32: u64 = 0xdeadbeef as u64;
+    printf("%llu\n", wide);
+    printf("%llu\n", pointer as u64);
+    printf("%llu\n", unsigned32);
+    return 0;
+}
+
+/** -- test
+- .stdout
+1311768467463790320
+244837814042624
+3735928559
+- .exit
+0
+-- */

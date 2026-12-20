@@ -537,6 +537,33 @@ static void generate_assignment(CodeGenContext *context, AssignmentNode *assignm
                      ((FunctionCallNode *)assignment->expression)->name);
     }
     Symbol *symbol = find_symbol(context, assignment->name);
+    VarDeclNode *global_variable =
+        symbol ? NULL : find_global_constant(context, assignment->name);
+    if (global_variable) {
+        if (global_variable->is_const) {
+            report_error((const ASTNode *)assignment,
+                         "cannot assign to constant '%s'", assignment->name); // 中文：不能给常量赋值
+        }
+        if (global_variable->type->is_array) {
+            report_error((const ASTNode *)assignment,
+                         "assigning an entire array is not supported yet"); // 中文：第一版数组暂不支持整个数组赋值
+        }
+        if (!expression_assignable_to(context, assignment->expression,
+                                      global_variable->type)) {
+            report_error((const ASTNode *)assignment->expression,
+                         "assignment type mismatch for '%s'", assignment->name); // 中文：赋值类型不匹配
+        }
+        LLVMValueRef value = generate_expression_for_type(
+            context, assignment->expression, global_variable->type);
+        LLVMValueRef global =
+            global_variable_address(context, assignment->name);
+        if (!global) {
+            report_undefined_name(context, assignment->name,
+                                  (const ASTNode *)assignment);
+        }
+        LLVMBuildStore(context->builder, value, global);
+        return;
+    }
     if (!symbol) {
         // 带点的名字在这里已经不可能出现：names.c 把 `p.x = v` 改写成了
         // FIELD_ASSIGNMENT（见 generate_field_assignment）。这条兜底只剩「名字根本不是
@@ -718,7 +745,10 @@ static void generate_index_assignment(
     CodeGenContext *context, IndexAssignmentNode *assignment) {
     const char *base_name = index_base_name((ASTNode *)assignment->target);
     Symbol *symbol = base_name ? find_symbol(context, base_name) : NULL;
-    if (symbol && symbol->is_const) {
+    VarDeclNode *global_variable =
+        (symbol || !base_name) ? NULL : find_global_constant(context, base_name);
+    if ((symbol && symbol->is_const) ||
+        (global_variable && global_variable->is_const)) {
         report_error((const ASTNode *)assignment, "cannot assign to constant '%s'", base_name); // 中文：不能给常量赋值
     }
 
@@ -1299,6 +1329,41 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                 LLVMBuildRet(context->builder, value);
                 break;
             }
+            case NODE_ASM: {
+                // 内联汇编：无操作数、无返回值的 `call void asm sideeffect "..."()`。
+                // 必须带 sideeffect，否则优化器会认为没有输出/内存副作用的汇编可以被删掉。
+                // LLVM 内联汇编串里 `$` 是操作数占位符前缀，字面 `$` 要写成 `$$`；
+                // tap 的 asm! 不支持操作数，所以这里把模板里所有 `$` 转义成 `$$`，
+                // 让用户可以按 AT&T 习惯直接写 `mov $1, %eax`。
+                AsmNode *asm_node = (AsmNode *)statement;
+                const char *source = asm_node->template;
+                size_t source_length = strlen(source);
+                size_t escaped_length = 0;
+                for (size_t i = 0; i < source_length; i++) {
+                    escaped_length += source[i] == '$' ? 2 : 1;
+                }
+                char *escaped = malloc(escaped_length + 1);
+                if (!escaped) {
+                    fprintf(stderr, "Out of memory\n");
+                    exit(1);
+                }
+                size_t out = 0;
+                for (size_t i = 0; i < source_length; i++) {
+                    if (source[i] == '$') escaped[out++] = '$';
+                    escaped[out++] = source[i];
+                }
+                escaped[out] = '\0';
+                LLVMTypeRef asm_type = LLVMFunctionType(
+                    LLVMVoidTypeInContext(context->context), NULL, 0, 0);
+                LLVMValueRef asm_function = LLVMGetInlineAsm(
+                    asm_type, escaped, escaped_length,
+                    "", 0, 1, 0, LLVMInlineAsmDialectATT, 0);
+                free(escaped);
+                LLVMValueRef no_arguments[1];
+                LLVMBuildCall2(context->builder, asm_type, asm_function,
+                               no_arguments, 0, "");
+                break;
+            }
             case NODE_FUNCTION_CALL: {
                 FunctionCallNode *call = (FunctionCallNode *)statement;
                 if (strcmp(call->name, "assert") == 0) {
@@ -1502,6 +1567,7 @@ CodeGenContext *create_codegen_context(const char *module_name,
     context->pending_owned = NULL;
     context->reloc = LLVMRelocPIC;
     context->code_model = LLVMCodeModelDefault;
+    context->no_red_zone = 0;
 
     if (configure_module_target(context, target_triple) != 0) {
         free_codegen_context(context);
@@ -1523,6 +1589,10 @@ void set_codegen_reloc(CodeGenContext *context, LLVMRelocMode reloc) {
 
 void set_codegen_code_model(CodeGenContext *context, LLVMCodeModel code_model) {
     if (context) context->code_model = code_model;
+}
+
+void set_codegen_no_red_zone(CodeGenContext *context, int enabled) {
+    if (context) context->no_red_zone = enabled;
 }
 
 // 在程序中查找用户声明的 main 函数。
@@ -1562,54 +1632,189 @@ static LLVMValueRef string_constant_initializer(
     return LLVMConstStructInContext(context->context, values, 2, 0);
 }
 
-// 将顶层常量的字面量初始化表达式转换为 LLVM 常量初始值。
-static LLVMValueRef constant_initializer(
-    CodeGenContext *context, VarDeclNode *constant) {
-    if (!constant->type || constant->type->is_array) {
-        report_error((const ASTNode *)constant, "global constants must have a scalar type"); // 中文：全局常量必须是标量类型
-    }
-    if (!constant->expression || constant->expression->type != NODE_LITERAL) {
-        report_error((const ASTNode *)constant, "global constant '%s' must be initialized with a literal",
-                constant->name); // 中文：全局常量必须使用字面量初始化
-    }
-
-    LiteralNode *literal = (LiteralNode *)constant->expression;
-    LLVMTypeRef target_type = get_llvm_type(context, constant->type->type);
-    if (is_integer_type(constant->type->type) && is_integer_type(literal->literal_type)) {
-        if (literal->integer_text) {
-            return LLVMConstIntOfStringAndSize(
-                target_type, literal->integer_text,
-                (unsigned)strlen(literal->integer_text), 10);
-        }
-        return LLVMConstInt(target_type, literal_integer_value(literal), 0);
-    }
-    if (is_float_type(constant->type->type) && is_float_type(literal->literal_type)) {
-        return LLVMConstReal(target_type, literal->value.float_value);
-    }
-    if (constant->type->type == LITERAL_STRING &&
-        literal->literal_type == LITERAL_STRING) {
-        return string_constant_initializer(
-            context, literal->value.string_value, literal->string_length);
-    }
-    if (constant->type->type == LITERAL_C_STRING &&
-        literal->literal_type == LITERAL_STRING) {
-        // c_string 常量保持 C ABI，只用零结尾数组的首地址，不生成 `{data, length}`。
-        return string_constant_data(
-            context, literal->value.string_value, literal->string_length, NULL);
-    }
-    report_error((const ASTNode *)constant, "global constant '%s' initializer type mismatch",
-            constant->name); // 中文：全局常量初始化类型不匹配
+// 顶层变量类型是否是可空指针（裸数据指针 / 函数指针）。借用类型不能做全局变量。
+static int global_pointer_type(const VarTypeNode *type) {
+    return type && !type->is_reference &&
+           (type->is_pointer || type->is_function_pointer);
 }
 
-// 为所有顶层常量生成 LLVM 全局常量，并设置为内部链接。
+static LLVMValueRef global_initializer_value(
+    CodeGenContext *context, VarDeclNode *variable, ASTNode *expression,
+    const VarTypeNode *type) {
+    if (!type) {
+        report_error((const ASTNode *)variable,
+                     "global variable '%s' requires an explicit type",
+                     variable->name); // 中文：全局变量需要显式类型
+    }
+    if (type->is_reference) {
+        report_error((const ASTNode *)variable,
+                     "global variable '%s' cannot have a reference type",
+                     variable->name); // 中文：全局变量不能是借用类型
+    }
+    if (global_pointer_type(type)) {
+        LLVMTypeRef pointer_type = get_llvm_var_type(context, type);
+        if (is_null_literal(expression)) {
+            return LLVMConstNull(pointer_type);
+        }
+        // 常量指针：`0x3F8 as *u8` 这类字面量到指针的转换。
+        if (expression && expression->type == NODE_CAST) {
+            CastNode *cast = (CastNode *)expression;
+            if (cast->expression && cast->expression->type == NODE_LITERAL) {
+                LiteralNode *literal = (LiteralNode *)cast->expression;
+                if (is_integer_type(literal->literal_type)) {
+                    LLVMTypeRef ptr_int_type = LLVMIntPtrTypeInContext(
+                        context->context, LLVMGetModuleDataLayout(context->module));
+                    LLVMValueRef integer = literal->integer_text
+                        ? LLVMConstIntOfStringAndSize(
+                              ptr_int_type, literal->integer_text,
+                              (unsigned)strlen(literal->integer_text), 10)
+                        : LLVMConstInt(ptr_int_type, literal_integer_value(literal), 0);
+                    return LLVMConstIntToPtr(integer, pointer_type);
+                }
+            }
+        }
+        report_error((const ASTNode *)variable,
+                     "global variable '%s' initializer must be null or a constant integer cast",
+                     variable->name); // 中文：全局指针变量初始化必须是 null 或常量整数转换
+    }
+    if (is_scalar_var_type(type) || (type->enum_name && !type->struct_name)) {
+        if (type->type == LITERAL_C_STRING && is_null_literal(expression)) {
+            return LLVMConstNull(get_llvm_type(context, LITERAL_C_STRING));
+        }
+        if (!expression || expression->type != NODE_LITERAL) {
+            report_error((const ASTNode *)variable,
+                         "global '%s' must be initialized with a literal",
+                         variable->name); // 中文：全局变量必须使用字面量初始化
+        }
+        LiteralNode *literal = (LiteralNode *)expression;
+        LLVMTypeRef target_type = get_llvm_type(context, type->type);
+        if (is_integer_type(type->type) && is_integer_type(literal->literal_type)) {
+            if (literal->integer_text) {
+                return LLVMConstIntOfStringAndSize(
+                    target_type, literal->integer_text,
+                    (unsigned)strlen(literal->integer_text), 10);
+            }
+            return LLVMConstInt(target_type, literal_integer_value(literal), 0);
+        }
+        if (is_float_type(type->type) && is_float_type(literal->literal_type)) {
+            return LLVMConstReal(target_type, literal->value.float_value);
+        }
+        if (type->type == LITERAL_STRING &&
+            literal->literal_type == LITERAL_STRING) {
+            return string_constant_initializer(
+                context, literal->value.string_value, literal->string_length);
+        }
+        if (type->type == LITERAL_C_STRING &&
+            literal->literal_type == LITERAL_STRING) {
+            // c_string 常量保持 C ABI，只用零结尾数组的首地址，不生成 `{data, length}`。
+            return string_constant_data(
+                context, literal->value.string_value, literal->string_length, NULL);
+        }
+        report_error((const ASTNode *)variable,
+                     "global '%s' initializer type mismatch",
+                     variable->name); // 中文：全局变量初始化类型不匹配
+    }
+    if (type->is_array) {
+        if (!expression || expression->type != NODE_ARRAY_LITERAL) {
+            report_error((const ASTNode *)variable,
+                         "global array '%s' must be initialized with an array literal",
+                         variable->name); // 中文：全局数组必须用数组字面量初始化
+        }
+        ArrayLiteralNode *array = (ArrayLiteralNode *)expression;
+        uint64_t count = array->is_repeat ? array->repeat_count : array->count;
+        if (count != type->array_length) {
+            report_error((const ASTNode *)variable,
+                         "global array '%s' initializer length mismatch",
+                         variable->name); // 中文：全局数组初始化长度不匹配
+        }
+        LLVMValueRef *values =
+            count ? malloc(sizeof(LLVMValueRef) * (size_t)count) : NULL;
+        if (count && !values) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+        if (array->is_repeat) {
+            LLVMValueRef element = global_initializer_value(
+                context, variable, array->elements, type->element_type);
+            for (uint64_t i = 0; i < count; i++) values[i] = element;
+        } else {
+            uint64_t index = 0;
+            for (ASTNode *element = array->elements;
+                 element && index < count; element = element->next, index++) {
+                values[index] = global_initializer_value(
+                    context, variable, element, type->element_type);
+            }
+        }
+        LLVMTypeRef element_type = get_llvm_var_type(context, type->element_type);
+        LLVMValueRef result = LLVMConstArray2(element_type, values, count);
+        free(values);
+        return result;
+    }
+    if (type->struct_name) {
+        if (!expression || expression->type != NODE_STRUCT_LITERAL) {
+            report_error((const ASTNode *)variable,
+                         "global struct '%s' must be initialized with a struct literal",
+                         variable->name); // 中文：全局结构体必须用结构体字面量初始化
+        }
+        StructLiteralNode *literal = (StructLiteralNode *)expression;
+        if (strcmp(literal->struct_name, type->struct_name) != 0) {
+            report_error((const ASTNode *)variable,
+                         "global '%s' initializer type mismatch",
+                         variable->name); // 中文：全局变量初始化类型不匹配
+        }
+        StructNode *struct_node = tap_find_struct(context->program, type->struct_name);
+        if (!struct_node) {
+            report_error((const ASTNode *)variable,
+                         "undefined struct type '%s'", type->struct_name); // 中文：未定义的结构体类型
+        }
+        validate_struct_literal_fields(context, struct_node, literal);
+        unsigned field_count = 0;
+        for (ASTNode *field = struct_node->fields; field; field = field->next) {
+            field_count++;
+        }
+        LLVMValueRef *values =
+            field_count ? malloc(sizeof(LLVMValueRef) * field_count) : NULL;
+        if (field_count && !values) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+        unsigned index = 0;
+        for (ASTNode *field_node = struct_node->fields;
+             field_node; field_node = field_node->next, index++) {
+            StructFieldNode *field = (StructFieldNode *)field_node;
+            StructInitFieldNode *init =
+                find_struct_init_field(literal, field->name);
+            values[index] = global_initializer_value(
+                context, variable, init->expression, field->field_type);
+        }
+        // 结构体是具名类型（%Point），必须用 NamedStruct 构造；ConstStruct 产出的是
+        // 匿名字面量结构体 { i32, i32 }，和具名类型不兼容。
+        LLVMValueRef result = LLVMConstNamedStruct(
+            get_llvm_var_type(context, type), values, field_count);
+        free(values);
+        return result;
+    }
+    report_error((const ASTNode *)variable,
+                 "unsupported type for global variable '%s'", variable->name); // 中文：全局变量类型不支持
+    return NULL;
+}
+
+// 为所有顶层变量生成 LLVM 全局：`const` 是只读常量，顶层 `let` 是可变全局。
 static void generate_global_constants(CodeGenContext *context, ProgramNode *program) {
     for (ASTNode *node = program->constants; node; node = node->next) {
-        VarDeclNode *constant = (VarDeclNode *)node;
+        VarDeclNode *variable = (VarDeclNode *)node;
+        if (!variable->is_const &&
+            type_contains_string(context, variable->type)) {
+            report_error((const ASTNode *)variable,
+                         "mutable global '%s' cannot contain String values",
+                         variable->name); // 中文：可变全局变量不能包含 String
+        }
+        LLVMTypeRef llvm_type = get_llvm_var_type(context, variable->type);
         LLVMValueRef global = LLVMAddGlobal(
-            context->module, get_llvm_type(context, constant->type->type),
-            constant->name);
-        LLVMSetInitializer(global, constant_initializer(context, constant));
-        LLVMSetGlobalConstant(global, 1);
+            context->module, llvm_type, variable->name);
+        LLVMSetInitializer(global, global_initializer_value(
+            context, variable, variable->expression, variable->type));
+        if (variable->is_const) LLVMSetGlobalConstant(global, 1);
         LLVMSetLinkage(global, LLVMInternalLinkage);
     }
 }
@@ -1799,6 +2004,16 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
         if (find_variadic_forward(context, function->name)) continue;
         LLVMValueRef llvm_function = LLVMGetNamedFunction(
             context->module, llvm_function_name(function));
+        if (context->no_red_zone) {
+            // 红区是 rsp 下方 128 字节的叶子函数临时区；内核中断会往同一栈上压帧，
+            // 必须让后端完全不使用红区。
+            unsigned kind = LLVMGetEnumAttributeKindForName("noredzone", 9);
+            if (kind != 0) {
+                LLVMAddAttributeAtIndex(
+                    llvm_function, LLVMAttributeFunctionIndex,
+                    LLVMCreateEnumAttribute(context->context, kind, 0));
+            }
+        }
 
         free_symbols(context->symbols);
         context->symbols = NULL;

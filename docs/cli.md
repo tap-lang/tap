@@ -35,6 +35,7 @@ tap check [选项] <源文件>
 | `--freestanding` | 裸机模式：不注入 prelude、不生成包装 `main` / `__tap_init_args`，用户函数保持外部链接，入口由链接器指定 |
 | `-fno-pic` | 关闭位置无关代码，使用静态重定位（内核用）；默认 PIC |
 | `-mcmodel=<模型>` | 代码模型：`small` / `kernel` / `medium` / `large`（也可写 `-mcmodel <模型>`）；默认 `default` |
+| `-mno-red-zone` | 关闭 System V 红区（函数加 `noredzone` 属性）；内核中断复用同一内核栈时必须关闭 |
 | `-g` | 生成 DWARF 调试信息（行号表），可被 `gdb` / `lldb` 按 `源文件:行号` 断点 |
 | `-lex` | 仅词法分析：逐 token 输出（文件、行列、类型、词素） |
 | `-parse` | 词法 + 语法分析：将 AST 打印到 stdout，不生成代码；有语法错误时照样打印（残缺的树），退出码 1 |
@@ -73,11 +74,13 @@ tap check [选项] <源文件>
   目前只支持 `-emit-obj` / `-emit-llvm-ir` / `-emit-wasm` / `check` / `-lex` / `-parse`，
   与 `run`、`-run-lli` 及默认链接模式互斥。内核链接由构建脚本直接调用 `ld.lld`
   （`-nostdlib -static -T linker.ld -e _start ...`）完成，编译器不提供 `--kernel` 之类的聚合开关；
-  需要的内核代码生成选项用 `-fno-pic` / `-mcmodel=kernel` 单独拼接。
+  需要的内核代码生成选项用 `-fno-pic` / `-mcmodel=kernel` / `-mno-red-zone` 单独拼接。
   入口函数不要命名为 `main`（`main` 在 tap 里有特殊包装语义，会被映射为 `__tap_user_main`）。
 - **`-fno-pic`**：关闭 PIC，目标文件使用静态重定位（`LLVMRelocStatic`）。默认保持 PIC。
 - **`-mcmodel=<模型>`**：传给 LLVM TargetMachine 的代码模型，支持 `small` / `kernel` / `medium` / `large`
-  （`default` / `tiny` 也认）。典型内核组合：`--freestanding --target x86_64-unknown-none -fno-pic -mcmodel=kernel -emit-obj`。
+  （`default` / `tiny` 也认）。典型内核组合：`--freestanding --target x86_64-unknown-none -fno-pic -mcmodel=kernel -mno-red-zone -emit-obj`。
+- **`-mno-red-zone`**：关闭 x86_64 System V ABI 的 128 字节红区（给每个函数加 LLVM 枚举属性 `noredzone`）。
+  内核在同一个内核栈上压中断帧，红区里的局部变量会被踩坏，所以内核必须带这个开关。默认仍启用红区。
 - **`-g`**：生成 DWARF 调试信息。只做**行号表**——每个函数一个 `DISubprogram`、每条语句一个
   位置，所以 `gdb` 里 `break prog.tp:8`、`bt`、`info line` 都能给出 tap 源码行。
   **不描述局部变量和形参的类型**（代价大、收益小），因此 `info locals` 是 `No locals.`、

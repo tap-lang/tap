@@ -96,7 +96,7 @@ LLVMValueRef generate_expression(CodeGenContext *context, ASTNode *expression) {
                     report_error((const ASTNode *)identifier, "array constant '%s' must be accessed with an index", identifier->name); // 中文：数组常量必须通过下标访问
                 }
                 return LLVMBuildLoad2(
-                    context->builder, get_llvm_type(context, constant->type->type),
+                    context->builder, get_llvm_var_type(context, constant->type),
                     global, "loaded_global_const");
             }
             if (symbol->array_type) {
@@ -362,6 +362,14 @@ int is_scalar_var_type(const VarTypeNode *type) {
     return type && !type->is_array && !type->is_pointer &&
            !type->is_function_pointer &&
            !type->struct_name && !type->enum_name && !type->type_arguments;
+}
+// 显式 `as` 允许的目标：标量，或裸数据指针 / 函数指针（`*T`、`*fn(...)`）。
+// 借用类型 `&T` 不是合法转换目标 —— 它带借用契约，不能凭空从整数或别的指针造出来。
+int is_cast_target_type(const VarTypeNode *type) {
+    if (!type) return 0;
+    if (is_scalar_var_type(type)) return 1;
+    if (type->is_reference) return 0;
+    return type->is_pointer || type->is_function_pointer;
 }
 // 判断表达式是不是 null 字面量。
 //
@@ -752,6 +760,12 @@ VarDeclNode *find_global_constant(CodeGenContext *context, const char *name) {
     }
     return NULL;
 }
+// 顶层变量（常量或可变全局）的 LLVM 全局地址。调用方保证没有同名局部变量遮蔽。
+LLVMValueRef global_variable_address(CodeGenContext *context, const char *name) {
+    VarDeclNode *variable = find_global_constant(context, name);
+    if (!variable) return NULL;
+    return LLVMGetNamedGlobal(context->module, variable->name);
+}
 // 非标识符接收者由 Parser 降低为保留的内部调用名称。
 StringMethodKind internal_string_method(const FunctionCallNode *call) {
     const StringMethodSpec *spec = string_method_find_internal(call->name);
@@ -825,11 +839,11 @@ static int split_field_access_name(
 // 空指针守卫。定义在后面的「数值守卫」一节，字段访问 / 下标 / 解引用都要用。
 // `node` 只用来给运行时消息带上源码位置，可以传 NULL。
 
-// 按名字取可寻址值的地址：只认局部变量（字段链走 expression_address）。
+// 按名字取可寻址值的地址：局部变量优先，其次是顶层变量（字段链走 expression_address）。
 static LLVMValueRef named_value_address(CodeGenContext *context, const char *name) {
     Symbol *symbol = find_symbol(context, name);
     if (symbol) return symbol->value;
-    return NULL;
+    return global_variable_address(context, name);
 }
 // 诊断优先用改名前的原名，避免把 __tap_module_N. 内部符号名泄漏给用户。
 const char *function_display_name(const FunctionNode *function) {
@@ -1123,11 +1137,37 @@ LLVMValueRef generate_index_address(
         index_expression->array->type == NODE_IDENTIFIER) {
         const char *name = ((IdentifierNode *)index_expression->array)->name;
         Symbol *symbol = find_symbol(context, name);
-        if (!symbol) {
+        VarDeclNode *global_variable =
+            symbol ? NULL : find_global_constant(context, name);
+        if (!symbol && !global_variable) {
             // `vec.data[i]` 里的 `vec.data` 已经是 NODE_FIELD_ACCESS，走下面
             // 「基是任意表达式」的分支；走到这里说明这个符号根本不存在。
             report_undefined_name(context, name,
                                   (const ASTNode *)index_expression);
+        }
+        if (global_variable) {
+            // 顶层变量：数组直接拿全局地址；指针先 load 出指针值再走指针下标。
+            LLVMValueRef global = global_variable_address(context, name);
+            if (!global) {
+                report_undefined_name(context, name,
+                                      (const ASTNode *)index_expression);
+            }
+            if (global_variable->type->is_pointer) {
+                array_type = global_variable->type;
+                pointer_value = LLVMBuildLoad2(
+                    context->builder, get_llvm_var_type(context, array_type),
+                    global, "loaded_global_pointer");
+                is_pointer_index = 1;
+            } else if (global_variable->type->is_array) {
+                array_address = global;
+                array_type = global_variable->type;
+            } else {
+                if (global_variable->type->type == LITERAL_STRING) {
+                    report_string_indexing((const ASTNode *)index_expression, name);
+                }
+                report_error((const ASTNode *)index_expression,
+                             "variable '%s' is not an array or pointer", name); // 中文：变量不是数组或指针
+            }
         } else if (symbol->declared_type && symbol->declared_type->is_pointer) {
             // `&[T; N]`：引用承诺「恰好一个数组」，下标要按**数组元素**算 —— 先把
             // 指针值当成数组地址再走数组路径，这样才有边界检查。当成 `*T` 做指针算术
@@ -1417,12 +1457,27 @@ LLVMValueRef generate_reference(
                 context->module, llvm_call_name(function->name));
             if (llvm_function) return llvm_function;
         }
+
+        // 顶层变量：全局符号本身就是存储地址。
+        VarDeclNode *global_variable = find_global_constant(context, name);
+        if (global_variable) {
+            if (global_variable->is_const) {
+                report_error((const ASTNode *)reference,
+                             "cannot take mutable reference to constant '%s'",
+                             name); // 中文：不能取得常量的可写引用
+            }
+            LLVMValueRef global = global_variable_address(context, name);
+            if (global) return global;
+        }
     }
 
     if (target && target->type == NODE_INDEX_EXPRESSION) {
         const char *base_name = index_base_name(target);
         Symbol *symbol = base_name ? find_symbol(context, base_name) : NULL;
-        if (symbol && symbol->is_const) {
+        VarDeclNode *global_variable =
+            (symbol || !base_name) ? NULL : find_global_constant(context, base_name);
+        if ((symbol && symbol->is_const) ||
+            (global_variable && global_variable->is_const)) {
             report_error((const ASTNode *)reference, "cannot take mutable reference to constant '%s'",
                     base_name); // 中文：不能取得常量元素的可写引用
         }
@@ -1438,11 +1493,15 @@ LLVMValueRef generate_reference(
             root = ((FieldAccessNode *)root)->object;
         }
         if (root && root->type == NODE_IDENTIFIER) {
-            Symbol *symbol = find_symbol(context, ((IdentifierNode *)root)->name);
-            if (symbol && symbol->is_const) {
+            const char *root_name = ((IdentifierNode *)root)->name;
+            Symbol *symbol = find_symbol(context, root_name);
+            VarDeclNode *global_variable =
+                symbol ? NULL : find_global_constant(context, root_name);
+            if ((symbol && symbol->is_const) ||
+                (global_variable && global_variable->is_const)) {
                 report_error((const ASTNode *)reference,
                              "cannot take mutable reference to constant '%s'",
-                             symbol->name); // 中文：不能取得常量字段的可写引用
+                             root_name); // 中文：不能取得常量字段的可写引用
             }
         }
         // expression_address 已经处理了「接收者是指针要先 load」「裸指针空指针检查」
@@ -1839,22 +1898,68 @@ LLVMValueRef call_runtime_function(
 }
 // 生成显式标量转换。字符串转换通过 Runtime 的稳定 C ABI 完成，数值转换则使用 LLVM 原生指令。
 LLVMValueRef generate_cast_expression(CodeGenContext *context, CastNode *cast) {
-    if (!cast || !is_scalar_var_type(cast->target_type)) {
+    if (!cast || !is_cast_target_type(cast->target_type)) {
         report_error_at(cast ? cast->filename : NULL,
                         cast ? cast->line : 0, cast ? cast->column : 0,
-                        "cast target must be a scalar type");
+                        "cast target must be a scalar or pointer type");
     }
 
     enum LiteralType target = cast->target_type->type;
     VarTypeNode *source_full = expression_full_type(context, cast->expression);
-    if (source_full && !is_scalar_var_type(source_full)) {
-        report_error_at(cast->filename, cast->line, cast->column,
-                        "cannot cast a non-scalar value to %s",
-                        literal_type_name(target));
+    int source_is_pointer = 0;
+    if (source_full) {
+        if (source_full->is_pointer || source_full->is_function_pointer) {
+            source_is_pointer = 1;
+        } else if (!is_scalar_var_type(source_full)) {
+            report_error_at(cast->filename, cast->line, cast->column,
+                            "cannot cast a non-scalar value to %s",
+                            literal_type_name(target));
+        }
     }
     enum LiteralType source = source_full
         ? source_full->type : expression_type(context, cast->expression);
+    if (source == LITERAL_C_STRING) source_is_pointer = 1;
     free_ast((ASTNode *)source_full);
+
+    // 指针 / 整数的互转。c_string 在类型系统里是标量，但底层就是一个指针，
+    // 所以 `0x3F8 as c_string` 和 `c_string as u64` 也走这一套。
+    int target_is_pointer =
+        (cast->target_type->is_pointer && !cast->target_type->is_reference) ||
+        cast->target_type->is_function_pointer || target == LITERAL_C_STRING;
+    LLVMTypeRef pointer_type = target == LITERAL_C_STRING
+        ? get_llvm_type(context, LITERAL_C_STRING)
+        : get_llvm_var_type(context, cast->target_type);
+
+    // null 没有自己的类型，必须先看目标类型再决定要不要生成源表达式 —— 否则
+    // NODE_LITERAL 的 null 分支会先报「null needs a target type」。
+    if (is_null_literal(cast->expression)) {
+        if (target_is_pointer) return LLVMConstNull(pointer_type);
+        report_error_at(cast->filename, cast->line, cast->column,
+                        "cannot cast null to %s", literal_type_name(target));
+    }
+
+    // 整数字面量直接转成整数/指针：字面量默认类型是 i32，先按 i32 生成再扩展
+    // 会截掉高位（`0x123456789abcdef0 as u64`、`0x0000deadbeef0000 as *u64`
+    // 都会只剩低 32 位并符号扩展）。这里按目标宽度从字面量原文直接构造常量。
+    if (cast->expression && cast->expression->type == NODE_LITERAL) {
+        LiteralNode *literal = (LiteralNode *)cast->expression;
+        if (is_integer_type(literal->literal_type) &&
+            (is_integer_type(target) || target_is_pointer)) {
+            LLVMTypeRef integer_type = target_is_pointer
+                ? LLVMIntPtrTypeInContext(context->context,
+                                          LLVMGetModuleDataLayout(context->module))
+                : get_llvm_type(context, target);
+            LLVMValueRef integer = literal->integer_text
+                ? LLVMConstIntOfStringAndSize(integer_type, literal->integer_text,
+                                              (unsigned)strlen(literal->integer_text), 10)
+                : LLVMConstInt(integer_type, literal_integer_value(literal), 0);
+            if (target_is_pointer) {
+                return LLVMConstIntToPtr(integer, pointer_type);
+            }
+            return integer;
+        }
+    }
+
     LLVMValueRef value = generate_expression(context, cast->expression);
 
     if (source == LITERAL_STRING && target == LITERAL_C_STRING) {
@@ -1975,6 +2080,51 @@ LLVMValueRef generate_cast_expression(CodeGenContext *context, CastNode *cast) {
             &float_value, parameter_types, 1);
     }
 
+    // 指针 / 整数的互转（target_is_pointer / pointer_type 已在前面算好）。
+    if (target_is_pointer) {
+        if (source_is_pointer) {
+            // LLVM 不透明指针下所有指针类型相同，指针↔指针转换是恒等。
+            return value;
+        }
+        if (is_integer_type(source)) {
+            LLVMTypeRef ptr_int_type = LLVMIntPtrTypeInContext(
+                context->context, LLVMGetModuleDataLayout(context->module));
+            unsigned ptr_bits = LLVMGetIntTypeWidth(ptr_int_type);
+            unsigned source_bits = integer_type_bits(source);
+            LLVMValueRef integer_value = value;
+            if (source_bits < ptr_bits) {
+                integer_value = is_unsigned_type(source)
+                    ? LLVMBuildZExt(context->builder, value, ptr_int_type, "ptr_cast_zext")
+                    : LLVMBuildSExt(context->builder, value, ptr_int_type, "ptr_cast_sext");
+            } else if (source_bits > ptr_bits) {
+                integer_value = LLVMBuildTrunc(
+                    context->builder, value, ptr_int_type, "ptr_cast_trunc");
+            }
+            return LLVMBuildIntToPtr(context->builder, integer_value, pointer_type,
+                                     "int_to_ptr");
+        }
+        report_error_at(cast->filename, cast->line, cast->column,
+                        "cannot cast %s to %s", literal_type_name(source),
+                        target == LITERAL_C_STRING ? "c_string" : "pointer");
+    }
+    if (source_is_pointer && is_integer_type(target)) {
+        LLVMTypeRef ptr_int_type = LLVMIntPtrTypeInContext(
+            context->context, LLVMGetModuleDataLayout(context->module));
+        unsigned ptr_bits = LLVMGetIntTypeWidth(ptr_int_type);
+        LLVMValueRef integer_value = LLVMBuildPtrToInt(
+            context->builder, value, ptr_int_type, "ptr_to_int");
+        LLVMTypeRef target_llvm_type = get_llvm_type(context, target);
+        unsigned target_bits = integer_type_bits(target);
+        if (ptr_bits > target_bits) {
+            return LLVMBuildTrunc(context->builder, integer_value,
+                                  target_llvm_type, "ptr_int_trunc");
+        }
+        if (ptr_bits < target_bits) {
+            return LLVMBuildZExt(context->builder, integer_value,
+                                 target_llvm_type, "ptr_int_zext");
+        }
+        return integer_value;
+    }
     if (target == LITERAL_STRING || source == LITERAL_STRING ||
         target == LITERAL_C_STRING || source == LITERAL_C_STRING) {
         report_error_at(cast->filename, cast->line, cast->column,
@@ -2710,7 +2860,313 @@ static LLVMValueRef generate_drop_intrinsic(CodeGenContext *context,
     free_ast((ASTNode *)pointer_type);
     return NULL;
 }
+// 指针内建 volatile 访问：`p.read_volatile()` 读、`p.write_volatile(v)` 写。
+// 生成的 load / store 带 LLVM volatile 标记，不会被优化器删掉或合并。
+static LLVMValueRef generate_volatile_pointer_access(
+    CodeGenContext *context, FunctionCallNode *call,
+    const VarTypeNode *receiver_type, int is_write) {
+    unsigned argument_count = 0;
+    for (ASTNode *argument = call->arguments; argument; argument = argument->next) {
+        argument_count++;
+    }
+    if (is_write) {
+        if (argument_count != 1) {
+            report_error_at(call->filename, call->line, call->column,
+                            "method 'write_volatile' expects 1 argument, but got %u",
+                            argument_count); // 中文：write_volatile 需要 1 个参数
+        }
+    } else if (argument_count != 0) {
+        report_error_at(call->filename, call->line, call->column,
+                        "method 'read_volatile' expects 0 arguments, but got %u",
+                        argument_count); // 中文：read_volatile 不接受参数
+    }
+
+    LLVMValueRef pointer = generate_expression(context, call->receiver);
+    LLVMTypeRef element_llvm_type =
+        get_llvm_var_type(context, receiver_type->element_type);
+    if (is_write) {
+        ASTNode *argument = call->arguments;
+        if (!expression_assignable_to(context, argument, receiver_type->element_type)) {
+            report_error_at(call->filename, call->line, call->column,
+                            "method 'write_volatile' argument type mismatch"); // 中文：write_volatile 参数类型不匹配
+        }
+        LLVMValueRef value = generate_expression_for_type(
+            context, argument, receiver_type->element_type);
+        LLVMValueRef store = LLVMBuildStore(context->builder, value, pointer);
+        LLVMSetVolatile(store, 1);
+        return store;
+    }
+    LLVMValueRef load = LLVMBuildLoad2(
+        context->builder, element_llvm_type, pointer, "volatile_load");
+    LLVMSetVolatile(load, 1);
+    return load;
+}
+
+// 指针内建方法分类（read_volatile / write_volatile / atomic_*）。
+// 类型推断、泛型单态化和 Codegen 都靠这一份名单保持一致。
+int pointer_builtin_method_kind(const FunctionCallNode *call) {
+    if (!call || !call->receiver) return 0;
+    const char *name = call->name;
+    if (strcmp(name, "read_volatile") == 0 ||
+        strcmp(name, "atomic_load") == 0 ||
+        strcmp(name, "atomic_fetch_add") == 0 ||
+        strcmp(name, "atomic_fetch_sub") == 0 ||
+        strcmp(name, "atomic_fetch_and") == 0 ||
+        strcmp(name, "atomic_fetch_or") == 0 ||
+        strcmp(name, "atomic_fetch_xor") == 0 ||
+        strcmp(name, "atomic_exchange") == 0 ||
+        strcmp(name, "atomic_compare_exchange") == 0) {
+        return 1;
+    }
+    if (strcmp(name, "write_volatile") == 0 ||
+        strcmp(name, "atomic_store") == 0) {
+        return 2;
+    }
+    return 0;
+}
+static int is_atomic_pointer_method(const char *name) {
+    return strcmp(name, "atomic_load") == 0 ||
+           strcmp(name, "atomic_store") == 0 ||
+           strcmp(name, "atomic_fetch_add") == 0 ||
+           strcmp(name, "atomic_fetch_sub") == 0 ||
+           strcmp(name, "atomic_fetch_and") == 0 ||
+           strcmp(name, "atomic_fetch_or") == 0 ||
+           strcmp(name, "atomic_fetch_xor") == 0 ||
+           strcmp(name, "atomic_exchange") == 0 ||
+           strcmp(name, "atomic_compare_exchange") == 0;
+}
+static unsigned call_argument_count(const FunctionCallNode *call) {
+    unsigned count = 0;
+    for (ASTNode *argument = call->arguments; argument; argument = argument->next) {
+        count++;
+    }
+    return count;
+}
+// 解析内存序字符串字面量。LLVM 的原子内存序是编译期属性，所以这里要求字面量。
+static int atomic_ordering_from_text(const char *text, LLVMAtomicOrdering *out) {
+    if (!text) return 0;
+    if (strcmp(text, "relaxed") == 0 || strcmp(text, "monotonic") == 0) {
+        *out = LLVMAtomicOrderingMonotonic;
+    } else if (strcmp(text, "acquire") == 0) {
+        *out = LLVMAtomicOrderingAcquire;
+    } else if (strcmp(text, "release") == 0) {
+        *out = LLVMAtomicOrderingRelease;
+    } else if (strcmp(text, "acq_rel") == 0 || strcmp(text, "acqrel") == 0) {
+        *out = LLVMAtomicOrderingAcquireRelease;
+    } else if (strcmp(text, "seq_cst") == 0 || strcmp(text, "seqcst") == 0) {
+        *out = LLVMAtomicOrderingSequentiallyConsistent;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+static LLVMAtomicOrdering atomic_order_argument(
+    const FunctionCallNode *call, ASTNode *argument,
+    const char *method, const char *role) {
+    if (!argument || argument->type != NODE_LITERAL ||
+        ((LiteralNode *)argument)->literal_type != LITERAL_STRING) {
+        report_error_at(call->filename, call->line, call->column,
+                        "'%s' %s must be a string literal", method, role);
+    }
+    const char *text = ((LiteralNode *)argument)->value.string_value;
+    LLVMAtomicOrdering ordering = LLVMAtomicOrderingMonotonic;
+    if (!atomic_ordering_from_text(text, &ordering)) {
+        report_error_at(call->filename, call->line, call->column,
+                        "unknown atomic ordering '%s' (use relaxed, acquire, release, acq_rel or seq_cst)",
+                        text ? text : "");
+    }
+    return ordering;
+}
+static LLVMValueRef atomic_value_argument(
+    CodeGenContext *context, const FunctionCallNode *call, ASTNode *argument,
+    const VarTypeNode *element_type, const char *method) {
+    if (!argument || !expression_assignable_to(context, argument, element_type)) {
+        report_error_at(call->filename, call->line, call->column,
+                        "method '%s' argument type mismatch", method);
+    }
+    return generate_expression_for_type(context, argument, element_type);
+}
+// 指针内建原子操作：p.atomic_load / atomic_store / atomic_fetch_* / atomic_exchange /
+// atomic_compare_exchange。元素类型限定为 8/16/32/64 位整数，内存序用字符串字面量给出。
+static LLVMValueRef generate_atomic_pointer_access(
+    CodeGenContext *context, FunctionCallNode *call,
+    const VarTypeNode *receiver_type) {
+    const char *method = call->name;
+    const VarTypeNode *element_type = receiver_type->element_type;
+    if (!element_type || !is_integer_type(element_type->type) ||
+        element_type->type == LITERAL_BOOL) {
+        report_error_at(call->filename, call->line, call->column,
+                        "method '%s' requires a pointer to an 8/16/32/64-bit integer",
+                        method);
+    }
+    unsigned bits = integer_type_bits(element_type->type);
+    if (bits != 8 && bits != 16 && bits != 32 && bits != 64) {
+        report_error_at(call->filename, call->line, call->column,
+                        "method '%s' requires a pointer to an 8/16/32/64-bit integer",
+                        method);
+    }
+    LLVMTypeRef element_llvm_type = get_llvm_var_type(context, element_type);
+
+    int is_load = strcmp(method, "atomic_load") == 0;
+    int is_store = strcmp(method, "atomic_store") == 0;
+    int is_cmpxchg = strcmp(method, "atomic_compare_exchange") == 0;
+    int is_exchange = strcmp(method, "atomic_exchange") == 0;
+    LLVMAtomicRMWBinOp rmw_op = LLVMAtomicRMWBinOpAdd;
+    int is_rmw = 0;
+    if (strcmp(method, "atomic_fetch_add") == 0) {
+        rmw_op = LLVMAtomicRMWBinOpAdd;
+        is_rmw = 1;
+    } else if (strcmp(method, "atomic_fetch_sub") == 0) {
+        rmw_op = LLVMAtomicRMWBinOpSub;
+        is_rmw = 1;
+    } else if (strcmp(method, "atomic_fetch_and") == 0) {
+        rmw_op = LLVMAtomicRMWBinOpAnd;
+        is_rmw = 1;
+    } else if (strcmp(method, "atomic_fetch_or") == 0) {
+        rmw_op = LLVMAtomicRMWBinOpOr;
+        is_rmw = 1;
+    } else if (strcmp(method, "atomic_fetch_xor") == 0) {
+        rmw_op = LLVMAtomicRMWBinOpXor;
+        is_rmw = 1;
+    }
+
+    unsigned expected_count = is_cmpxchg ? 4 : (is_load ? 1 : 2);
+    unsigned argument_count = call_argument_count(call);
+    if (argument_count != expected_count) {
+        report_error_at(call->filename, call->line, call->column,
+                        "method '%s' expects %u arguments, but got %u",
+                        method, expected_count, argument_count);
+    }
+
+    LLVMValueRef pointer = generate_expression(context, call->receiver);
+    if (is_load) {
+        LLVMAtomicOrdering ordering =
+            atomic_order_argument(call, call->arguments, method, "ordering");
+        if (ordering != LLVMAtomicOrderingMonotonic &&
+            ordering != LLVMAtomicOrderingAcquire &&
+            ordering != LLVMAtomicOrderingSequentiallyConsistent) {
+            report_error_at(call->filename, call->line, call->column,
+                            "atomic_load ordering must be relaxed, acquire or seq_cst");
+        }
+        LLVMValueRef load = LLVMBuildLoad2(
+            context->builder, element_llvm_type, pointer, "atomic_load");
+        LLVMSetOrdering(load, ordering);
+        return load;
+    }
+    if (is_store) {
+        ASTNode *value_argument = call->arguments;
+        LLVMAtomicOrdering ordering = atomic_order_argument(
+            call, value_argument->next, method, "ordering");
+        if (ordering != LLVMAtomicOrderingMonotonic &&
+            ordering != LLVMAtomicOrderingRelease &&
+            ordering != LLVMAtomicOrderingSequentiallyConsistent) {
+            report_error_at(call->filename, call->line, call->column,
+                            "atomic_store ordering must be relaxed, release or seq_cst");
+        }
+        LLVMValueRef value = atomic_value_argument(
+            context, call, value_argument, element_type, method);
+        LLVMValueRef store = LLVMBuildStore(context->builder, value, pointer);
+        LLVMSetOrdering(store, ordering);
+        return store;
+    }
+    if (is_cmpxchg) {
+        ASTNode *expected_argument = call->arguments;
+        ASTNode *desired_argument = expected_argument->next;
+        ASTNode *success_argument = desired_argument->next;
+        ASTNode *failure_argument = success_argument->next;
+        LLVMAtomicOrdering success_order = atomic_order_argument(
+            call, success_argument, method, "success ordering");
+        LLVMAtomicOrdering failure_order = atomic_order_argument(
+            call, failure_argument, method, "failure ordering");
+        if (failure_order != LLVMAtomicOrderingMonotonic &&
+            failure_order != LLVMAtomicOrderingAcquire &&
+            failure_order != LLVMAtomicOrderingSequentiallyConsistent) {
+            report_error_at(call->filename, call->line, call->column,
+                            "atomic_compare_exchange failure ordering must be relaxed, acquire or seq_cst");
+        }
+        int failure_allowed = failure_order == LLVMAtomicOrderingMonotonic;
+        if (failure_order == LLVMAtomicOrderingAcquire) {
+            failure_allowed = success_order == LLVMAtomicOrderingAcquire ||
+                              success_order == LLVMAtomicOrderingAcquireRelease ||
+                              success_order == LLVMAtomicOrderingSequentiallyConsistent;
+        } else if (failure_order == LLVMAtomicOrderingSequentiallyConsistent) {
+            failure_allowed =
+                success_order == LLVMAtomicOrderingSequentiallyConsistent;
+        }
+        if (!failure_allowed) {
+            report_error_at(call->filename, call->line, call->column,
+                            "atomic_compare_exchange failure ordering cannot be stronger than success ordering");
+        }
+        LLVMValueRef expected = atomic_value_argument(
+            context, call, expected_argument, element_type, method);
+        LLVMValueRef desired = atomic_value_argument(
+            context, call, desired_argument, element_type, method);
+        LLVMValueRef cas = LLVMBuildAtomicCmpXchg(
+            context->builder, pointer, expected, desired,
+            success_order, failure_order, 0);
+        // 返回操作前内存里的旧值；调用方拿它和 expected 比较就知道是否成功。
+        return LLVMBuildExtractValue(context->builder, cas, 0, "atomic_cas_old");
+    }
+    // fetch_* / exchange：返回修改前的旧值。
+    ASTNode *value_argument = call->arguments;
+    LLVMAtomicOrdering ordering = atomic_order_argument(
+        call, value_argument->next, method, "ordering");
+    LLVMValueRef value = atomic_value_argument(
+        context, call, value_argument, element_type, method);
+    LLVMAtomicRMWBinOp op = is_exchange ? LLVMAtomicRMWBinOpXchg : rmw_op;
+    (void)is_rmw;
+    return LLVMBuildAtomicRMW(
+        context->builder, op, pointer, value, ordering, 0);
+}
+// 内存屏障：`atomic_fence("seq_cst")` 等，自由函数形式，无返回值。
+static LLVMValueRef generate_atomic_fence(
+    CodeGenContext *context, FunctionCallNode *call) {
+    unsigned argument_count = call_argument_count(call);
+    if (argument_count != 1) {
+        report_error_at(call->filename, call->line, call->column,
+                        "atomic_fence expects 1 argument, but got %u",
+                        argument_count);
+    }
+    LLVMAtomicOrdering ordering =
+        atomic_order_argument(call, call->arguments, "atomic_fence", "ordering");
+    if (ordering == LLVMAtomicOrderingMonotonic) {
+        report_error_at(call->filename, call->line, call->column,
+                        "atomic_fence ordering must be acquire, release, acq_rel or seq_cst");
+    }
+    return LLVMBuildFence(context->builder, ordering, 0, "");
+}
+
 LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *call) {
+    // 内存屏障是自由函数内建：`atomic_fence("seq_cst");`。
+    if (!call->receiver && strcmp(call->name, "atomic_fence") == 0) {
+        return generate_atomic_fence(context, call);
+    }
+    // 指针内建原子操作优先于普通方法查找。
+    if (call->receiver && is_atomic_pointer_method(call->name)) {
+        VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+        if (receiver_type && receiver_type->is_pointer && receiver_type->element_type) {
+            LLVMValueRef result = generate_atomic_pointer_access(
+                context, call, receiver_type);
+            free_ast((ASTNode *)receiver_type);
+            return result;
+        }
+        free_ast((ASTNode *)receiver_type);
+    }
+    // 指针内建 volatile 访问优先于普通方法查找：`p.read_volatile()` / `p.write_volatile(v)`。
+    if (call->receiver &&
+        (strcmp(call->name, "read_volatile") == 0 ||
+         strcmp(call->name, "write_volatile") == 0)) {
+        VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+        if (receiver_type && receiver_type->is_pointer && receiver_type->element_type) {
+            LLVMValueRef result = generate_volatile_pointer_access(
+                context, call, receiver_type,
+                strcmp(call->name, "write_volatile") == 0);
+            free_ast((ASTNode *)receiver_type);
+            return result;
+        }
+        free_ast((ASTNode *)receiver_type);
+    }
+
     // 函数指针调用要先判：`fp(1, 2)` 里的 fp 是局部变量，不是顶层函数。
     // 放在最前面，免得它被当成字符串内建 / 方法调用 / 未定义函数。
     Symbol *callee_symbol = find_symbol(context, call->name);
@@ -2939,6 +3395,18 @@ LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *c
 //
 // 两种来源都要覆盖：具名函数省略了 `: T`；函数指针签名的返回类型为空（`*fn(...)`）。
 int call_returns_no_value(CodeGenContext *context, FunctionCallNode *call) {
+    if (call && !call->receiver && strcmp(call->name, "atomic_fence") == 0) {
+        return 1;
+    }
+    if (call && call->receiver &&
+        (strcmp(call->name, "write_volatile") == 0 ||
+         strcmp(call->name, "atomic_store") == 0)) {
+        VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+        int is_pointer = receiver_type && receiver_type->is_pointer &&
+                         receiver_type->element_type;
+        free_ast((ASTNode *)receiver_type);
+        if (is_pointer) return 1;
+    }
     FunctionNode *function = resolve_call_function(context, call);
     if (function) return function->return_type == NULL;
 

@@ -1,0 +1,56 @@
+// 整数 ↔ 指针转换（P1）：地址常量、指针重解释、函数指针互转、volatile 读写。
+import std.io.printf;
+
+fn handler(): i32 {
+    return 7;
+}
+
+fn main(): i32 {
+    let address: u64 = 0x1234;
+    let p: *u8 = address as *u8;
+    let back: u64 = p as u64;
+    printf("%llu\n", back);
+
+    // 窄整数按符号扩展（i32）或零扩展（无符号）到指针宽度再转。
+    let small: i32 = 0x3F8;
+    let io: *u8 = small as *u8;
+    printf("%llu\n", io as u64);
+
+    // 指针 ↔ 指针：不透明指针下是恒等转换。
+    let word: *u64 = p as *u64;
+    printf("%d\n", (word as u64) == (p as u64));
+
+    // 函数指针 ↔ 整数。
+    let code: u64 = (&handler) as u64;
+    let fn_ptr: *fn(): i32 = code as *fn(): i32;
+    printf("%d\n", fn_ptr());
+
+    // null 也能显式转成指针。
+    let none: *u8 = null as *u8;
+    printf("%d\n", none == null);
+
+    // volatile 读写：先写再读，结果一致。
+    let value: i32 = 0;
+    let slot: *i32 = &value;
+    slot.write_volatile(99);
+    printf("%d\n", slot.read_volatile());
+
+    // 8 位整数转指针（零扩展到指针宽度）。
+    let byte_value: u8 = 0xAB;
+    let byte_ptr: *u8 = byte_value as *u8;
+    printf("%llu\n", byte_ptr as u64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+4660
+1016
+1
+7
+1
+99
+171
+- .exit
+0
+-- */

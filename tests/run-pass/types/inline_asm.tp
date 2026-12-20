@@ -1,0 +1,24 @@
+// 内联汇编（P1）：无操作数 asm! 语句。
+// 模板用目标汇编语法（x86_64 为 AT&T），可写多条指令。
+import std.io.printf;
+
+// AT&T 立即数里的 `$` 由编译器转义成 `$$`，不能被 LLVM 当成操作数占位符。
+fn dollar_immediate() {
+    asm!("mov $1, %eax; xor %eax, %eax");
+}
+
+fn main(): i32 {
+    let x: i32 = 7;
+    asm!("nop");
+    asm!("nop; pause");
+    dollar_immediate();
+    printf("%d\n", x);
+    return 0;
+}
+
+/** -- test
+- .stdout
+7
+- .exit
+0
+-- */

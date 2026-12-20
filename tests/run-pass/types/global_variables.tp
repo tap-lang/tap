@@ -1,0 +1,56 @@
+// 顶层可变全局（P1）：标量 / 数组 / 结构体 / 指针的初始化、读写与取地址。
+// 顶层 `let` 和顶层 `const` 放在同一张符号表里，靠 is_const 区分只读与可写。
+import std.io.printf;
+
+struct Point { x: i32, y: i32 }
+
+let COUNTER: i32 = 10;
+let TABLE: [i32; 3] = [1, 2, 3];
+let POINT: Point = Point { x: 3, y: 4 };
+let PTR: *i32 = null;
+const CONST_TABLE: [i32; 2] = [5, 6];
+const ORIGIN: Point = Point { x: 0, y: 0 };
+
+fn bump() {
+    COUNTER = COUNTER + 1;
+}
+
+fn main(): i32 {
+    bump();
+    printf("%d\n", COUNTER);
+
+    TABLE[1] = 20;
+    let r: &mut i32 = &mut TABLE[1];
+    r[0] = 21;
+    printf("%d %d %d\n", TABLE[0], TABLE[1], TABLE[2]);
+
+    POINT.x = 7;
+    printf("%d %d\n", POINT.x, POINT.y);
+    printf("%d %d\n", CONST_TABLE[0], CONST_TABLE[1]);
+    printf("%d %d\n", ORIGIN.x, ORIGIN.y);
+
+    let local: i32 = 5;
+    PTR = &local;
+    PTR[0] = 9;
+    printf("%d\n", local);
+
+    let value: i32 = 0;
+    let address: u64 = (&value) as u64;
+    let slot: *i32 = address as *i32;
+    slot.write_volatile(42);
+    printf("%d %d\n", value, slot.read_volatile());
+    return 0;
+}
+
+/** -- test
+- .stdout
+11
+1 21 3
+7 4
+5 6
+0 0
+9
+42 42
+- .exit
+0
+-- */

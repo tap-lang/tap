@@ -55,6 +55,7 @@ static void print_usage_zh(void) {
     printf("  --freestanding    裸机模式：不注入 prelude、不生成包装 main，入口由链接器指定\n");
     printf("  -fno-pic          关闭位置无关代码（内核用静态重定位）\n");
     printf("  -mcmodel=<模型>   代码模型：small / kernel / medium / large\n");
+    printf("  -mno-red-zone     禁用 System V 红区（内核中断使用同一内核栈时必须关闭）\n");
     printf("  -l<名字>          链接库；可重复，顺序即命令行顺序\n");
     printf("  -L<目录>          追加库搜索路径；可重复\n");
     printf("  -Wl,<参数>        把参数透传给链接器，逗号分隔多个\n");
@@ -87,6 +88,7 @@ static void print_usage_en(void) {
     printf("  --freestanding    bare-metal mode: no prelude, no main wrapper; entry set by linker\n");
     printf("  -fno-pic          disable position-independent code (static relocations for kernels)\n");
     printf("  -mcmodel=<model>  code model: small / kernel / medium / large\n");
+    printf("  -mno-red-zone     disable the System V red zone (required for kernel stacks on interrupt)\n");
     printf("  -l<name>          link a library; repeatable, order follows the command line\n");
     printf("  -L<dir>           add a library search directory; repeatable\n");
     printf("  -Wl,<arg>         pass <arg> through to the linker, comma-separated\n");
@@ -146,6 +148,7 @@ int main(int argc, char *argv[]) {
     const char *target_triple = NULL;
     int freestanding = 0;
     int static_reloc = 0;
+    int no_red_zone = 0;
     LLVMCodeModel code_model = LLVMCodeModelDefault;
     int emit_ir = 0;        
     int emit_obj = 0;
@@ -213,6 +216,8 @@ int main(int argc, char *argv[]) {
             freestanding = 1;
         } else if (strcmp(argv[i], "-fno-pic") == 0) {
             static_reloc = 1;
+        } else if (strcmp(argv[i], "-mno-red-zone") == 0) {
+            no_red_zone = 1;
         } else if (strncmp(argv[i], "-mcmodel=", 9) == 0) {
             if (!parse_code_model(argv[i] + 9, &code_model)) {
                 fprintf(stderr, "error: unknown code model '%s' (expected small, kernel, medium or large)\n", argv[i] + 9); // 中文：未知代码模型
@@ -516,6 +521,7 @@ int main(int argc, char *argv[]) {
     set_codegen_freestanding(codegen_context, freestanding);
     if (static_reloc) set_codegen_reloc(codegen_context, LLVMRelocStatic);
     set_codegen_code_model(codegen_context, code_model);
+    set_codegen_no_red_zone(codegen_context, no_red_zone);
     generate_code(codegen_context, program);
 
     // 类型检查长在 Codegen 里，现在也是「报完继续查」：同一个文件里的多处类型错误

@@ -361,6 +361,10 @@ static void dump_stmt(ASTNode *n, int depth) {
         printf("Return\n");
         dump_expr(((ReturnNode *)n)->expression, depth + 2);
         break;
+    case NODE_ASM:
+        print_indent(depth);
+        printf("Asm: %s\n", ((AsmNode *)n)->template);
+        break;
     case NODE_IF_STATEMENT: {
         IfStatementNode *in = (IfStatementNode *)n;
         print_indent(depth);
@@ -1053,6 +1057,23 @@ SizeofNode *create_sizeof(VarTypeNode *operand_type) {
     size_expression->base.next = NULL;
     size_expression->operand_type = operand_type;
     return size_expression;
+}
+
+// 创建 asm! 内联汇编语句节点，复制并接管模板字符串。
+AsmNode *create_asm(const char *template) {
+    AsmNode *asm_node = (AsmNode *)calloc(1, sizeof(AsmNode));
+    if (!asm_node) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    asm_node->base.type = NODE_ASM;
+    asm_node->base.next = NULL;
+    asm_node->template = strdup(template ? template : "");
+    if (!asm_node->template) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    return asm_node;
 }
 
 // 创建显式类型转换节点，并接管 expression / target_type 的所有权。
@@ -1939,6 +1960,9 @@ void free_ast(ASTNode *node) {
             break;
         case NODE_SIZEOF:
             free_ast((ASTNode *)((SizeofNode *)node)->operand_type);
+            break;
+        case NODE_ASM:
+            free(((AsmNode *)node)->template);
             break;
         case NODE_CAST: {
             CastNode *cast = (CastNode *)node;

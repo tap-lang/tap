@@ -1,0 +1,11 @@
+fn main(): i32 {
+    asm!(123);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: asm! expects a string literal template
+- .exit
+1
+-- */

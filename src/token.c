@@ -14,6 +14,7 @@ const char *TokenNames[] = {
     [TOKEN_LET] = "let",
     [TOKEN_CONST] = "const",
     [TOKEN_SIZEOF] = "sizeof",
+    [TOKEN_ASM] = "asm",
     [TOKEN_ENUM] = "enum",
     [TOKEN_STRUCT] = "struct",
     [TOKEN_IF] = "if",

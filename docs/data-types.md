@@ -94,6 +94,25 @@ const GREETING: String = "hello, tap";
 （`GREETING.len()`、`conf.GREETING.len()` 都行）。
 用例见 [`string_constants.tp`](../tests/run-pass/types/string_constants.tp)。
 
+### 顶层可变全局变量
+
+顶层 `let` 声明可变全局变量，必须显式写类型；`pub` 控制跨模块可见：
+
+```text
+let COUNTER: i32 = 0;
+pub let TABLE: [i32; 4] = [0; 4];
+let POINT: Point = Point { x: 1, y: 2 };
+let CURSOR: *u8 = null;
+```
+
+- 初始化器必须是编译期常量：标量/枚举字面量、`null` 或整数常量 cast 出来的指针、
+  数组字面量、结构体字面量（字段递归常量）。
+- 全局变量可读写、可取地址（`&TABLE[1]`、`&POINT.x`）、可传 `&mut` 借用；
+  整个数组不能整体赋值（`TABLE = [...]` 报错），要逐元素改。
+- 可变全局不能包含 `String`（报 `mutable global 'X' cannot contain String values`）。
+- 和 `const` 一样按模块可见性导出：模块外用 `别名.名字`，模块内用裸名。
+- 用例见 [`global_variables.tp`](../tests/run-pass/types/global_variables.tp)。
+
 ### 变量声明
 
 `let` 声明局部变量，可以带类型标注，也可以省略、由初始化表达式推断：
@@ -283,6 +302,10 @@ let number: Box<i32> = Box<i32> { value: 42 };
   和逐元素写 `b.data[0] = 9`。
 - **结构体不能直接用 `==` / `!=` 比较**（`String` 除外，它按内容比较），要逐字段比。
   载荷枚举同理，它降级后就是结构体。
+- **布局遵循 C ABI**：字段按声明顺序排列、按自然对齐插入填充、末尾补齐到最大字段对齐；
+  布局按目标 DataLayout 计算，所以 `--target x86_64-unknown-none` 与宿主上一致（x86_64 SysV）。
+  `sizeof(T)` 给出完整大小；字段偏移可以用 `((&s.field) as u64) - ((&s) as u64)` 验证。
+  用例见 [`struct_layout.tp`](../tests/run-pass/types/struct_layout.tp)。
 - **按值递归不成立**：字段不能直接或间接（含经由数组）包含自身，否则类型大小无限，
   编译期报 `recursive type 'Node' has infinite size; field 'next' must be a pointer ('*Node')`。
   用 `*Node` 或 `&Node` 打断这条环就可以，这也是链表 / 树的常规写法。
@@ -580,6 +603,44 @@ print("{}\n", *p);      // 5
 的指针来说那是越界写，**编译器不检查也不会报错**（和 C 一样，`*T` 是「我自己负责」的
 出口）。唯一会拦的是空指针：`*p`、`p[i]`、`p.field` 都插了运行时守卫，空指针时打印
 `Null pointer dereference at 文件:行:列` 并退出。**引用 `&T` / `&mut T` 有更严的下标限制，见下一节。**
+
+**指针与整数互转**用显式 `as`：`addr as *u8` 得到指针，`p as u64` 得到地址；
+`0x3F8 as *u8` 可以直接访问物理地址。指针之间 `p as *u8` 是恒等转换（LLVM 不透明指针）。
+`null as *T` 得到空指针。注意 `&` 优先级低于 `as`，函数地址转整数要写 `(&handler) as u64`。
+浮点不能转指针。详见 [tap-syntax.md](tap-syntax.md) 3.3 节。
+
+**`volatile` 读写**（MMIO、寄存器、DMA 缓冲区）用指针内建方法：
+
+```text
+let uart: *u8 = 0x3F8 as *u8;
+uart.write_volatile(0x41);          // store volatile i8
+let byte: u8 = uart.read_volatile(); // load volatile i8
+```
+
+`p.read_volatile()` 返回 `*p` 类型的值，`p.write_volatile(v)` 是语句（不能当值用）。
+底层生成带 `volatile` 标记的 `load`/`store`，优化器不会合并、消除或重排这些访问。
+结构体字段可以先算地址再转成对应类型的指针：
+
+```text
+let field: *u64 = ((&POINT) as u64 + 8) as *u64;
+field.write_volatile(42);
+```
+
+**原子操作**同样是指针内建方法，面向多核同步（自旋锁、计数器）：
+
+```text
+let lock: *u32 = ...;
+if (lock.atomic_compare_exchange(0, 1, "acq_rel", "acquire") == 0) {
+    // 拿到锁
+    lock.atomic_store(0, "release");
+}
+atomic_fence("seq_cst");
+```
+
+`atomic_load` / `atomic_store` / `atomic_fetch_add/sub/and/or/xor` / `atomic_exchange` /
+`atomic_compare_exchange` 支持 8/16/32/64 位整数元素，内存序用字符串字面量指定；
+`atomic_compare_exchange` 返回操作前的旧值。完整清单与内存序约束见
+[tap-syntax.md](tap-syntax.md) 5.7 节，用例见 [`atomics.tp`](../tests/run-pass/types/atomics.tp)。
 
 ### 借用类型 `&T` / `&mut T`
 

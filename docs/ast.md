@@ -115,6 +115,7 @@ Sema 目前是**影子模式**：只填类型，不接管诊断，推不出来�
 | `NODE_BINARY_OP` | `BinaryOpNode` | 操作符、左操作数和右操作数 |
 | `NODE_REFERENCE` | `ReferenceNode` | `target` 指向被取地址的变量、结构体字段或索引表达式 |
 | `NODE_SIZEOF` | `SizeofNode` | `operand_type` 保存 `sizeof(T)` 中的完整类型 |
+| `NODE_ASM` | `AsmNode` | `template` 保存 `asm!("...")` 的汇编模板字符串 |
 | `NODE_VAR_DECL` | `VarDeclNode` | 变量名、可选类型、初始化表达式，以及 `is_const` 声明标记；顶层常量用 `is_pub` 标记可被其他模块导入 |
 | `NODE_ASSIGNMENT` | `AssignmentNode` | 被赋值变量名和新的值表达式 |
 | `NODE_ARRAY_LITERAL` | `ArrayLiteralNode` | 初始化元素链表和元素数量 |
@@ -186,6 +187,8 @@ Module Loader 消费导入列表、解析限定/裸名函数调用并合并模�
 - `NODE_CONTINUE_STATEMENT`：`continue;`，进入最内层循环的更新阶段。
 - `MatchStatementNode`：`match (value) { Enum.Member(a, b) => ... }`，解构带载荷枚举；
   分支体可以是代码块或单条语句，`_` 表示通配分支。
+- `AsmNode`：`asm!("模板");`，内联汇编语句；`template` 保存模板字符串，Codegen 用
+  `LLVMGetInlineAsm` 生成带副作用的 `call void asm sideeffect`。
 
 `IfStatementNode.consequence` 指向真分支的语句链表。`alternative` 一律是语句链表：
 

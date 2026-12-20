@@ -53,6 +53,8 @@ enum LiteralType default_integer_type(void);
 // 种类判定：整数 / 浮点 / 标量类型节点。
 int is_float_type(enum LiteralType type);
 int is_scalar_var_type(const VarTypeNode *type);
+// 显式 `as` 转换允许的目标类型：标量，或裸数据指针 / 函数指针（不含借用 &T）。
+int is_cast_target_type(const VarTypeNode *type);
 
 // 二元运算的结果类型：两个操作数同族时取较宽的那个，跨族时由调用方先转浮点。
 enum LiteralType common_float_type(enum LiteralType left, enum LiteralType right);
@@ -70,6 +72,8 @@ void describe_var_type(const VarTypeNode *type, char *buffer, size_t size);
 // 符号查找与几个 AST 查询工具。
 Symbol *find_symbol(CodeGenContext *context, const char *name);
 VarDeclNode *find_global_constant(CodeGenContext *context, const char *name);
+// 顶层变量（常量或可变全局）对应的 LLVM 全局地址；找不到返回 NULL。
+LLVMValueRef global_variable_address(CodeGenContext *context, const char *name);
 EnumNode *struct_tagged_enum(CodeGenContext *context, const char *struct_name);
 int enum_variant_value(CodeGenContext *context, const char *name, uint64_t *value_out);
 
@@ -159,6 +163,9 @@ LLVMValueRef generate_index_address(CodeGenContext *context,
 // 调用生成。
 LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *call);
 int call_returns_no_value(CodeGenContext *context, FunctionCallNode *call);
+// 指针内建方法（read_volatile / write_volatile / atomic_*）的分类：
+// 1 = 返回值（元素类型），2 = 无返回值（语句），0 = 不是内建方法。
+int pointer_builtin_method_kind(const FunctionCallNode *call);
 
 // 值构造的小工具：整数字面量、String 值、全局字符串数据。
 LLVMValueRef integer_constant(CodeGenContext *context, LiteralNode *literal,

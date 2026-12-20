@@ -873,6 +873,23 @@ static StructNode *parse_struct(Parser *parser) {
 static ASTNode *parse_statement(Parser *parser);
 static ASTNode *parse_match(Parser *parser, int as_value);
 
+// 解析内联汇编语句：`asm!("模板");`。
+// 模板是单个字符串字面量，使用目标汇编语法（x86_64 下为 AT&T），可含多条指令。
+static ASTNode *parse_asm_statement(Parser *parser) {
+    consume(parser, TOKEN_ASM);
+    consume(parser, TOKEN_NOT);
+    consume(parser, TOKEN_LPAREN);
+    Token *token = parser->current_token;
+    if (token->type != TOKEN_STRING || !token->value.string_value) {
+        parser_error(parser, "asm! expects a string literal template"); // 中文：asm! 需要字符串字面量模板
+    }
+    AsmNode *asm_node = create_asm(token->value.string_value);
+    consume(parser, TOKEN_STRING);
+    consume(parser, TOKEN_RPAREN);
+    consume(parser, TOKEN_SEMICOLON);
+    return (ASTNode *)asm_node;
+}
+
 // 解析一条语句；不消费包围代码块的右大括号。
 static ASTNode *parse_statement(Parser *parser) {
     // 位置取语句首 token：var_decl / return / if 都会先消费关键字再建节点，
@@ -903,6 +920,8 @@ static ASTNode *parse_statement(Parser *parser) {
 
         consume(parser, TOKEN_SEMICOLON);
         node = (ASTNode *)create_return(expression);
+    } else if (parser->current_token->type == TOKEN_ASM) {
+        node = parse_asm_statement(parser);
     } else if (parser->current_token->type == TOKEN_IF) {
         node = parse_if_statement(parser);
     } else if (parser->current_token->type == TOKEN_FOR) {
@@ -2371,6 +2390,16 @@ ProgramNode *parse_program(Parser *parser) {
             constant->is_pub = is_pub;
             add_constant(program, constant);
             stamp_location((ASTNode *)constant, start);
+        } else if (parser->current_token->type == TOKEN_LET) {
+            // 顶层 `let`：可变全局变量。和顶层常量放在同一条链表里（都是 NODE_VAR_DECL，
+            // 靠 is_const 区分），模块导出、类型校验和名字改写因此自动覆盖全局变量。
+            VarDeclNode *global = parse_var_decl(parser, 1);
+            if (!global->type) {
+                parser_error(parser, "global variable declarations require an explicit type"); // 中文：全局变量声明必须显式指定类型
+            }
+            global->is_pub = is_pub;
+            add_constant(program, global);
+            stamp_location((ASTNode *)global, start);
         } else if (parser->current_token->type == TOKEN_EXTERN) {
             // Only functions are supported by the first external ABI version.
             consume(parser, TOKEN_EXTERN);
@@ -2399,9 +2428,9 @@ ProgramNode *parse_program(Parser *parser) {
             add_impl(program, impl_node);
             stamp_location((ASTNode *)impl_node, start);
         } else if (is_pub) {
-            parser_error(parser, "`pub` must be followed by a function, constant, enum, struct or trait declaration"); // 中文：pub 后必须是函数、常量、枚举、结构体或 trait 声明
+            parser_error(parser, "`pub` must be followed by a function, constant, variable, enum, struct or trait declaration"); // 中文：pub 后必须是函数、常量、变量、枚举、结构体或 trait 声明
         } else {
-            parser_error(parser, "expected module import, enum declaration, struct declaration, constant declaration, trait declaration, impl block, or function definition"); // 中文：期望模块导入、枚举声明、结构体声明、常量声明、trait 声明、impl 块或函数定义
+            parser_error(parser, "expected module import, enum declaration, struct declaration, constant declaration, variable declaration, trait declaration, impl block, or function definition"); // 中文：期望模块导入、枚举声明、结构体声明、常量声明、变量声明、trait 声明、impl 块或函数定义
         }
 
         parser->error_frame = frame.previous;

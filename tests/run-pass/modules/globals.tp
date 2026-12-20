@@ -1,0 +1,28 @@
+// 模块内顶层可变全局：初始化表达式里的结构体名与赋值目标名都要随模块改名。
+// 模块内写裸名 COUNTER / PAIR / TABLE，模块外写 globals.COUNTER / globals.bump() 等。
+import modules.globals as g;
+import std.io.printf;
+
+fn main(): i32 {
+    printf("%d %d\n", g.COUNTER, g.bump());
+    printf("%d %d\n", g.COUNTER, g.bump());
+    printf("%d %d %d\n", g.TABLE[0], g.TABLE[1], g.TABLE[2]);
+
+    let pair: *g.Pair = (&g.PAIR) as *g.Pair;
+    printf("%d %d\n", pair[0].a, pair[0].b);
+    printf("%d\n", g.touch());
+    printf("%d %d\n", pair[0].a, pair[0].b);
+    return 0;
+}
+
+/** -- test
+- .stdout
+5 6
+6 7
+10 20 30
+1 2
+11
+11 2
+- .exit
+0
+-- */

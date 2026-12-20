@@ -163,6 +163,7 @@ static enum TokenType check_keyword(const char *text, int length) {
     case 3:
         if (memcmp(text, "pub", 3) == 0) return TOKEN_PUB;
         if (memcmp(text, "for", 3) == 0) return TOKEN_FOR;
+        if (memcmp(text, "asm", 3) == 0) return TOKEN_ASM;
         if (memcmp(text, "let", 3) == 0) return TOKEN_LET;
         if (memcmp(text, "mut", 3) == 0) return TOKEN_MUT;
         if (memcmp(text, "int", 3) == 0) return TOKEN_INT;

@@ -1550,6 +1550,7 @@ static void prescan_statement(NllScan *scan, ASTNode *statement) {
 
         case NODE_BREAK_STATEMENT:
         case NODE_CONTINUE_STATEMENT:
+        case NODE_ASM:
             break;
 
         default:
@@ -2201,6 +2202,10 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
 
         case NODE_MATCH_STATEMENT:
             walk_expression(context, statement);
+            break;
+
+        case NODE_ASM:
+            // 内联汇编没有操作数，不涉及借用/移动。
             break;
 
         default:

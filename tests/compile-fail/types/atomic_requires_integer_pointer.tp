@@ -1,0 +1,13 @@
+fn main(): i32 {
+    let value: u128 = 0;
+    let p: *u128 = &value;
+    let loaded: u128 = p.atomic_load("relaxed");
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: method 'atomic_load' requires a pointer to an 8/16/32/64-bit integer
+- .exit
+1
+-- */

@@ -131,6 +131,7 @@ typedef struct {
     // ---- 目标机代码生成选项（-fno-pic / -mcmodel=<model>）----
     LLVMRelocMode reloc;            // 默认 LLVMRelocPIC；-fno-pic 时为 LLVMRelocStatic
     LLVMCodeModel code_model;       // 默认 LLVMCodeModelDefault
+    int no_red_zone;                // -mno-red-zone：给生成的函数加 no-red-zone 属性
     char *source_file;              // 主源文件路径（malloc），DIFile 与 DICompileUnit 用它
     LLVMDIBuilderRef di_builder;
     LLVMMetadataRef di_compile_unit;
@@ -153,6 +154,8 @@ void set_codegen_freestanding(CodeGenContext *context, int enabled);
 // 目标机代码生成选项：重定位模型（默认 PIC，-fno-pic 切静态）与代码模型（默认 Default）。
 void set_codegen_reloc(CodeGenContext *context, LLVMRelocMode reloc);
 void set_codegen_code_model(CodeGenContext *context, LLVMCodeModel code_model);
+// 禁用 System V 红区（-mno-red-zone）：内核中断使用同一内核栈时，红区会被中断帧覆盖。
+void set_codegen_no_red_zone(CodeGenContext *context, int enabled);
 void generate_code(CodeGenContext *context, ProgramNode *program);
 // 本次生成里是否报过类型错误。报过之后调用方不能再写文件 / 链接 / 运行。
 int codegen_had_error(const CodeGenContext *context);

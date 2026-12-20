@@ -32,10 +32,10 @@ fn main(): i32 {
 
 `[A-Za-z_][A-Za-z0-9_]*`，区分大小写。**不支持中文/Unicode 标识符**（字符串里可以随便写）。
 
-### 2.3 关键字（全部，共 43 个）
+### 2.3 关键字（全部，共 44 个）
 
 ```text
-as  bool  break  char  const  continue  c_string  else  elseif  enum  extern  f32  f64
+as  asm  bool  break  char  const  continue  c_string  else  elseif  enum  extern  f32  f64
 false  fn  for  i8  i16  i32  i64  i128  if  impl  import  int  let  match  mut  null
 pub  return  sizeof  String  struct  trait  true  u8  u16  u32  u64  u128  uint  while
 ```
@@ -126,15 +126,28 @@ Name<T1, T2>        泛型实例（`Vec<i32>`、`Result<i64, String>`）
 | 整数 → 整数 | `n as i8`（窄化按位截断）、`wide as i32` |
 | 整数 → 浮点 | `n as f64` |
 | 浮点 → 浮点 | `x as f32` |
+| 整数 → 指针 / 函数指针 | `0x3F8 as *u8`、`addr as *fn()`（先按符号扩展到指针宽度，再 `inttoptr`） |
+| 指针 → 整数 | `ptr as u64`（`ptrtoint` 后按目标位宽截断/零扩展） |
+| 指针 ↔ 指针 | `ptr as *u8`（不透明指针，恒等） |
+| `null` → 指针 | `null as *u8` |
 | String → 整数 / bool | `"42" as i32`、`"true" as bool`（运行时解析，要错误处理用 `std.parse`） |
 | String ↔ c_string | `s as c_string`（零拷贝取内部指针）、`c as String`（扫到第一个 NUL） |
+
+指针/整数转换的边界：
+
+- `&` 的优先级比 `as` 低，函数地址转整数要写括号：`(&handler) as u64`，不能写 `&handler as u64`。
+- 整数字面量直接 `as` 成更宽的整数或指针时，按目标宽度从字面量原文构造常量（`0x0000deadbeef0000 as *u8`、`0x123456789abcdef0 as u64` 不会先截断成 i32）；非字面量表达式仍按自身类型扩展。
+- 窄整数转指针时，无符号类型零扩展、有符号类型符号扩展；指针转窄整数按位截断。
+- `c_string` 在类型系统里是标量，但底层是指针，同样参与上述转换（`addr as c_string`、`c as u64`）。
 
 **不支持**的方向（会编译报错）：
 
 ```tap
 let i = 1.5 as i32;      // error: cannot cast f64 to i32（浮点不能转整数）
-let p = arr as *i32;     // error: cast target must be a scalar type（数组/指针不能互转）
+let f = 1.5 as *u8;      // error: cannot cast f64 to pointer（浮点不能转指针）
+let p = arr as *i32;     // error: cannot cast a non-scalar value to pointer（数组不是标量）
 let f = "1.5" as f64;    // error: cannot cast String to f64（文本转浮点走 std.parse.parse_f64）
+let x = null as i32;     // error: cannot cast null to i32
 ```
 
 赋值/传参/返回时的隐式转换只允许：整数之间、浮点之间、int → float，以及 `String` → `c_string`。
@@ -144,12 +157,12 @@ let f = "1.5" as f64;    // error: cannot cast String to f64（文本转浮点�
 
 ```text
 程序     := { 顶层项 }
-顶层项   := ['pub'] ( fn | extern_fn | struct | enum | const | trait | impl ) | import
+顶层项   := ['pub'] ( fn | extern_fn | struct | enum | const | let | trait | impl ) | import
 ```
 
-- 顶层只有这几种：`import`、`fn`、`extern fn`、`struct`、`enum`、`const`、`trait`、`impl`。
-  **没有**全局变量、没有 `mod` 块、没有 `use`、没有前置声明。
-- `pub` 只能修饰 `fn` / `const` / `struct` / `enum` / `trait`；写 `pub import`、`pub impl` 是错误。
+- 顶层只有这几种：`import`、`fn`、`extern fn`、`struct`、`enum`、`const`、`let`（可变全局）、`trait`、`impl`。
+  **没有** `mod` 块、没有 `use`、没有前置声明。
+- `pub` 只能修饰 `fn` / `const` / `let` / `struct` / `enum` / `trait`；写 `pub import`、`pub impl` 是错误。
 - 不写 `pub` 的顶层符号是**模块私有**：别的模块 import 不到，也不会占用全局名字。
 - 函数可以调用后面才定义的函数，互相递归也没问题。
 
@@ -269,6 +282,21 @@ pub const PI: f64 = 3.14;      // 跨模块可见
 ```
 
 局部也可以用 `const`，规则相同（必须写类型、必须初始化）。
+
+### 4.4.1 顶层可变全局 `let`
+
+顶层 `let` 声明可变全局变量，**必须显式写类型**，`pub` 控制跨模块可见：
+
+```tap
+let GDT: [u64; 3] = [0, 0, 0];            // 可变全局数组
+pub let CURRENT: *u8 = null;              // 跨模块可见的全局指针
+let TICKS: u64 = 0;
+```
+
+- 初始化器必须是编译期常量：标量/枚举字面量、`null` 或整数常量 cast 出来的指针、数组字面量（含 `[v; N]`）、结构体字面量（字段递归常量）。
+- 全局变量可以读写、取地址（`&GDT[1]`、`&TICKS`）、作为 `&mut` 借用传给函数；`const` 仍然禁止赋值和取可变地址。
+- 可变全局不能包含 `String`（`mutable global 'X' cannot contain String values`）。
+- 与顶层 `const` 共享同一套模块导出与可见性规则（`模块.名字`）。
 
 ### 4.5 trait 与 impl
 
@@ -462,6 +490,62 @@ let name: String = match (color) {
     _ => "other",
 };
 ```
+
+### 5.6 内联汇编 `asm!`
+
+```tap
+asm!("cli");
+asm!("nop; pause");
+asm!("hlt");
+```
+
+- 语法：`asm!("模板");`，**语句**形式，模板必须是单个字符串字面量。
+- 模板使用目标汇编语法（x86_64 为 AT&T），可写多条以 `;` 分隔的指令，字符串转义照常生效（`\n` 等）。
+- 模板里的 `$` 会被编译器自动转义（LLVM 内联汇编中 `$` 是操作数占位符），所以 AT&T 立即数照常写：
+  `asm!("mov $1, %eax")`。
+- 生成 `call void asm sideeffect "模板"()`：带副作用，优化器不会删除或重排。
+- 目前**不支持操作数/输出/寄存器约束**；需要传值或固定寄存器的场景（`out`/`in`/`lgdt` 等）先用 `extern fn` 声明 `.S` 桩。
+- 用例见 [`inline_asm.tp`](../tests/run-pass/types/inline_asm.tp)。
+
+### 5.7 原子操作与内存屏障
+
+指针内建方法提供原子读改写；内存序用字符串字面量给出（编译期常量）：
+
+```tap
+let counter: u32 = 0;
+let p: *u32 = &counter;
+
+p.atomic_store(10, "release");
+let v: u32 = p.atomic_load("acquire");
+
+let old: u32 = p.atomic_fetch_add(1, "acq_rel");   // 返回修改前的值
+p.atomic_fetch_sub(1, "relaxed");
+p.atomic_fetch_and(0xFF, "relaxed");
+p.atomic_fetch_or(0x1, "relaxed");
+p.atomic_fetch_xor(0x1, "relaxed");
+let prev: u32 = p.atomic_exchange(100, "acq_rel"); // 返回旧值
+
+// CAS：返回操作前内存里的旧值，等于 expected 表示成功。
+let before: u32 = p.atomic_compare_exchange(100, 200, "acq_rel", "acquire");
+
+atomic_fence("seq_cst");                           // 自由函数，无返回值
+```
+
+| 方法 | 参数 | 返回值 |
+|---|---|---|
+| `atomic_load(order)` | 内存序 | 元素值 |
+| `atomic_store(value, order)` | 新值、内存序 | 无（语句） |
+| `atomic_fetch_add/sub/and/or/xor(delta, order)` | 操作数、内存序 | 修改前的旧值 |
+| `atomic_exchange(value, order)` | 新值、内存序 | 旧值 |
+| `atomic_compare_exchange(expected, desired, success_order, failure_order)` | 期望值、新值、成功/失败内存序 | 操作前的旧值（等于 `expected` 即成功） |
+| `atomic_fence(order)` | 内存序 | 无（自由函数） |
+
+- 元素类型必须是 8/16/32/64 位整数（`i8`…`u64`）；指针元素不支持原子方法，可先转成 `u64` 指针。
+- 内存序取值：`"relaxed"`（同 `monotonic`）、`"acquire"`、`"release"`、`"acq_rel"`、`"seq_cst"`。
+  `atomic_load` 不能用 `release`/`acq_rel`；`atomic_store` 不能用 `acquire`/`acq_rel`；
+  `atomic_fence` 不能用 `relaxed`；CAS 的失败内存序不能是 `release`/`acq_rel`，也不能强于成功内存序。
+- 生成 `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` LLVM 指令。
+- 用例见 [`atomics.tp`](../tests/run-pass/types/atomics.tp)。
 
 ## 6. 表达式
 
