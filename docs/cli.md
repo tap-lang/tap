@@ -32,6 +32,7 @@ tap check [选项] <源文件>
 | `-emit-obj` | 写出目标文件（默认 `output.o`，可用 `-o` 覆盖） |
 | `-emit-wasm` | 写出 WebAssembly 目标文件（默认 `output.wasm`，可用 `-o` 覆盖） |
 | `--target <triple>` | 指定目标三元组（也支持 `--target=<triple>`），影响模块的 target triple / DataLayout 与目标文件输出；默认宿主目标 |
+| `--freestanding` | 裸机模式：不注入 prelude、不生成包装 `main` / `__tap_init_args`，用户函数保持外部链接，入口由链接器指定 |
 | `-g` | 生成 DWARF 调试信息（行号表），可被 `gdb` / `lldb` 按 `源文件:行号` 断点 |
 | `-lex` | 仅词法分析：逐 token 输出（文件、行列、类型、词素） |
 | `-parse` | 词法 + 语法分析：将 AST 打印到 stdout，不生成代码；有语法错误时照样打印（残缺的树），退出码 1 |
@@ -64,6 +65,12 @@ tap check [选项] <源文件>
   与 `-emit-wasm`、`run`、`-run-lli` 以及默认的链接模式互斥（交叉链接 / 内核链接尚未支持）。
   三元组无法识别时报 `unknown target triple`。不传时行为与之前完全一致。
   例：`./build/tap --target x86_64-unknown-none -emit-obj -o hello.o examples/hello.tp`。
+- **`--freestanding`**：裸机模式。不注入 `std/prelude.tp`（`print` / `panic` / `Result` / `Drop` 等不可用），
+  不生成包装 `main` 与 `__tap_init_args`，不要求存在 `main`；用户函数保持外部链接，由链接器按入口符号取用。
+  代码生成仍可能引用 `__tap_panic` / `__tap_exit` 等 Runtime 符号，裸机下由内核侧提供同名桩。
+  目前只支持 `-emit-obj` / `-emit-llvm-ir` / `-emit-wasm` / `check` / `-lex` / `-parse`，
+  与 `run`、`-run-lli` 及默认链接模式互斥（内核链接由后续的 `--kernel` 提供）。
+  入口函数不要命名为 `main`（`main` 在 tap 里有特殊包装语义，会被映射为 `__tap_user_main`）。
 - **`-g`**：生成 DWARF 调试信息。只做**行号表**——每个函数一个 `DISubprogram`、每条语句一个
   位置，所以 `gdb` 里 `break prog.tp:8`、`bt`、`info line` 都能给出 tap 源码行。
   **不描述局部变量和形参的类型**（代价大、收益小），因此 `info locals` 是 `No locals.`、
@@ -87,7 +94,8 @@ tap check [选项] <源文件>
 （`-o` / `-emit-llvm-ir` / `-emit-*` / `-run-lli` / `-lex` / `-parse` / `-static`）组合，
 `--` 程序参数只能跟 `run` 一起用，`-static` 只能用于生成或运行本地可执行文件，
 `-g` 不能与 `-emit-wasm` 同用，`run` / `check` / `build` 只能给一个；`--target` 不能与
-`-emit-wasm` / `run` / `-run-lli` 及默认链接模式同用。
+`-emit-wasm` / `run` / `-run-lli` 及默认链接模式同用；`--freestanding` 不能与 `run` /
+`-run-lli` 及默认链接模式同用。
 `--dump-symbols` 也不能与其他模式（`-o` / `-emit-*` / `-run-lli` / `-lex` / `-parse` /
 `-static` / `run` / `check` / `build`）组合。
 

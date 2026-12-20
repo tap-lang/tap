@@ -52,6 +52,7 @@ static void print_usage_zh(void) {
     printf("  -emit-obj         生成目标文件\n");
     printf("  -emit-wasm        生成WebAssembly目标文件\n");
     printf("  --target <triple> 指定目标三元组（如 x86_64-unknown-none）\n");
+    printf("  --freestanding    裸机模式：不注入 prelude、不生成包装 main，入口由链接器指定\n");
     printf("  -l<名字>          链接库；可重复，顺序即命令行顺序\n");
     printf("  -L<目录>          追加库搜索路径；可重复\n");
     printf("  -Wl,<参数>        把参数透传给链接器，逗号分隔多个\n");
@@ -81,6 +82,7 @@ static void print_usage_en(void) {
     printf("  -emit-obj         emit an object file\n");
     printf("  -emit-wasm        emit a WebAssembly object file\n");
     printf("  --target <triple> set the target triple (e.g. x86_64-unknown-none)\n");
+    printf("  --freestanding    bare-metal mode: no prelude, no main wrapper; entry set by linker\n");
     printf("  -l<name>          link a library; repeatable, order follows the command line\n");
     printf("  -L<dir>           add a library search directory; repeatable\n");
     printf("  -Wl,<arg>         pass <arg> through to the linker, comma-separated\n");
@@ -127,6 +129,7 @@ int main(int argc, char *argv[]) {
     char *input_file = NULL;       
     char *output_file = NULL;   
     const char *target_triple = NULL;
+    int freestanding = 0;
     int emit_ir = 0;        
     int emit_obj = 0;
     int emit_wasm = 0;
@@ -189,6 +192,8 @@ int main(int argc, char *argv[]) {
                 return 1;
             }
             target_triple = argv[i] + 9;
+        } else if (strcmp(argv[i], "--freestanding") == 0) {
+            freestanding = 1;
         } else if (strcmp(argv[i], "-run-lli") == 0) {
             run_lli = 1;
         } else if (strcmp(argv[i], "-lex") == 0) {
@@ -313,6 +318,18 @@ int main(int argc, char *argv[]) {
             return 1;
         }
     }
+    // --freestanding 目前只支持「只编译不按宿主方式链接」的模式（裸机链接在 --kernel 里）。
+    if (freestanding) {
+        if (run_native || run_lli) {
+            fprintf(stderr, "error: --freestanding cannot be combined with run or -run-lli\n"); // 中文：--freestanding 不能与 run / -run-lli 组合
+            return 1;
+        }
+        if (!emit_ir && !emit_obj && !emit_wasm && !check_only && !lex_only && !parse_only && !dump_symbols) {
+            fprintf(stderr,
+                "error: linking is not supported with --freestanding yet; use -emit-obj, -emit-llvm-ir or check\n"); // 中文：--freestanding 暂不支持直接链接，请使用 -emit-obj、-emit-llvm-ir 或 check
+            return 1;
+        }
+    }
     // check 只检查不产出，所以任何「要写出东西」或「要执行」的选项都不能和它同用。
     // `-v` 不算：它只影响回显，检查过程照样能打外部命令。
     if (check_only &&
@@ -397,10 +414,11 @@ int main(int argc, char *argv[]) {
     // Prelude 的名字要在模块绑定**之前**拿到：通配/单成员导入的裸名一旦盖住
     // `print` 这类名字，编译能过、行为却变了。Prelude 本身仍然等模块合并完再注入
     // （注入顺序决定「裸名解析到谁」，不能提前）。
-    PreludeNames *prelude_names = collect_prelude_names(argv[0]);
+    // --freestanding 不注入 prelude：没有 print / panic / Result，也没有 Drop/Display trait。
+    PreludeNames *prelude_names = freestanding ? NULL : collect_prelude_names(argv[0]);
 
     if (load_modules(program, input_file, argv[0], prelude_names) != 0 
-        || load_prelude(program, argv[0]) != 0
+        || (!freestanding && load_prelude(program, argv[0]) != 0)
         // impl 签名校验和 owned 标记都要等到 Prelude 注入之后：`Drop` 的 trait 声明
         // 就在 Prelude 里，早一步跑，`impl Drop for T` 会因为查不到 trait 被整条跳过。
         || validate_impl_signatures(program) != 0
@@ -461,6 +479,7 @@ int main(int argc, char *argv[]) {
     }
 
     set_codegen_debug_info(codegen_context, debug_info);
+    set_codegen_freestanding(codegen_context, freestanding);
     generate_code(codegen_context, program);
 
     // 类型检查长在 Codegen 里，现在也是「报完继续查」：同一个文件里的多处类型错误

@@ -1509,6 +1509,11 @@ CodeGenContext *create_codegen_context(const char *module_name,
     return context;
 }
 
+// 裸机模式（--freestanding）：见 codegen.h。只在 generate_code 开始时读这个开关。
+void set_codegen_freestanding(CodeGenContext *context, int enabled) {
+    if (context) context->freestanding = enabled;
+}
+
 // 在程序中查找用户声明的 main 函数。
 static FunctionNode *find_user_main(ProgramNode *program) {
     for (ASTNode *node = program->functions; node; node = node->next) {
@@ -1763,12 +1768,16 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
             llvm_function = LLVMAddFunction(context->module, name, function_type);
         }
         // 可执行产物只暴露 main；GlobalDCE 可能移除所有不可达 helper。
-        if (!function->is_extern) {
+        // --freestanding 没有包装 main，用户函数就是链接器要取的入口/根，保持外部链接。
+        if (!function->is_extern && !context->freestanding) {
             LLVMSetLinkage(llvm_function, LLVMInternalLinkage);
         }
     }
 
-    generate_entry_point(context, user_main);
+    // --freestanding 不生成包装 main：不要求用户定义 main，也不调用 __tap_init_args。
+    if (!context->freestanding) {
+        generate_entry_point(context, user_main);
+    }
 
     for (ASTNode *node = program->functions; node; node = node->next) {
         if (node->type != NODE_FUNCTION) continue;

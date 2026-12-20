@@ -406,5 +406,55 @@ else
     report_pass "--target 缺参数报错"
 fi
 
+# 12) --freestanding：不注入 prelude、不生成包装 main、用户函数保持外部链接。
+mkdir -p "$work/free"
+printf 'extern fn outb(port: u16, value: u8);\n\npub fn _start() {\n    outb(0x3F8, 65);\n}\n' \
+    > "$work/free/mini.tp"
+printf 'fn main() {\n    print("hi\\n");\n}\n' > "$work/free/uses_print.tp"
+
+if (cd "$work/free" && "$tap" check --freestanding mini.tp >/dev/null 2>&1); then
+    report_pass "--freestanding: 最小内核源文件 check 通过"
+else
+    report_fail "--freestanding: 最小内核源文件 check 通过" "check 返回非 0"
+fi
+
+if (cd "$work/free" && "$tap" --freestanding --target x86_64-unknown-none -emit-llvm-ir -o mini.ll mini.tp >/dev/null 2>&1) &&
+    grep -q 'define void @_start()' "$work/free/mini.ll" &&
+    ! grep -q '__tap_init_args' "$work/free/mini.ll" &&
+    ! grep -q 'define i32 @main' "$work/free/mini.ll"; then
+    report_pass "--freestanding: IR 无包装 main / __tap_init_args"
+else
+    report_fail "--freestanding: IR 无包装 main / __tap_init_args" "IR 不符合预期"
+fi
+
+if (cd "$work/free" && "$tap" --freestanding --target x86_64-unknown-none -emit-obj -o mini.o mini.tp >/dev/null 2>&1) &&
+    [ "$(od -An -tx1 -N4 "$work/free/mini.o" | tr -d ' \n')" = "7f454c46" ]; then
+    report_pass "--freestanding: 产出 ELF 目标文件"
+else
+    report_fail "--freestanding: 产出 ELF 目标文件" "未产出 ELF"
+fi
+
+out=$(cd "$work/free" && "$tap" check --freestanding uses_print.tp 2>&1)
+if [ $? -eq 1 ]; then
+    case $out in
+        *"undefined function 'print'"*) report_pass "--freestanding: 不注入 prelude（print 未定义）" ;;
+        *) report_fail "--freestanding: 不注入 prelude（print 未定义）" "实际: $out" ;;
+    esac
+else
+    report_fail "--freestanding: 不注入 prelude（print 未定义）" "居然成功了"
+fi
+
+if (cd "$work/free" && "$tap" run --freestanding mini.tp >/dev/null 2>&1); then
+    report_fail "--freestanding 与 run 互斥" "居然成功了"
+else
+    report_pass "--freestanding 与 run 互斥"
+fi
+
+if (cd "$work/free" && "$tap" --freestanding mini.tp >/dev/null 2>&1); then
+    report_fail "--freestanding 暂不支持直接链接" "居然成功了"
+else
+    report_pass "--freestanding 暂不支持直接链接"
+fi
+
 printf '\n%s checks: %s passed, %s failed\n' "$((passed + failed))" "$passed" "$failed"
 [ "$failed" -eq 0 ]

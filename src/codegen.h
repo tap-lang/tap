@@ -125,6 +125,9 @@ typedef struct {
     // ---- 调试信息（-g）----
     // 未开启时 di_builder 为 NULL，所有 debug_* 入口都是空操作。
     int debug_info;                 // 是否生成 DWARF
+    // ---- 裸机模式（--freestanding）----
+    // 跳过包装 main / __tap_init_args，用户函数保持外部链接（由链接器指定入口）。
+    int freestanding;
     char *source_file;              // 主源文件路径（malloc），DIFile 与 DICompileUnit 用它
     LLVMDIBuilderRef di_builder;
     LLVMMetadataRef di_compile_unit;
@@ -141,6 +144,9 @@ typedef struct {
 CodeGenContext *create_codegen_context(const char *module_name, const char *target_triple);
 // 打开/关闭 DWARF 生成。必须在 generate_code 之前调用（它只在生成开始时读这个开关）。
 void set_codegen_debug_info(CodeGenContext *context, int enabled);
+// 打开/关闭裸机模式（--freestanding）。必须在 generate_code 之前调用：不生成包装 main，
+// 不要求存在 main，用户函数保持外部链接以便链接器按入口符号取用。
+void set_codegen_freestanding(CodeGenContext *context, int enabled);
 void generate_code(CodeGenContext *context, ProgramNode *program);
 // 本次生成里是否报过类型错误。报过之后调用方不能再写文件 / 链接 / 运行。
 int codegen_had_error(const CodeGenContext *context);
