@@ -456,5 +456,38 @@ else
     report_pass "--freestanding 暂不支持直接链接"
 fi
 
+# 13) 底层代码生成开关：-fno-pic / -mcmodel，由构建脚本按需拼接。
+mkdir -p "$work/knobs"
+printf 'const MSG: c_string = "hi";\nextern fn puts(s: c_string): i32;\n\npub fn _start() {\n    puts(MSG);\n}\n' \
+    > "$work/knobs/k.tp"
+
+if (cd "$work/knobs" && "$tap" --freestanding --target x86_64-unknown-none -fno-pic -mcmodel=kernel -emit-obj -o k.o k.tp >/dev/null 2>&1) &&
+    [ "$(od -An -tx1 -N4 "$work/knobs/k.o" | tr -d ' \n')" = "7f454c46" ]; then
+    report_pass "-fno-pic / -mcmodel=kernel: 产出 ELF 目标文件"
+else
+    report_fail "-fno-pic / -mcmodel=kernel: 产出 ELF 目标文件" "未产出 ELF"
+fi
+
+if (cd "$work/knobs" && "$tap" --freestanding --target x86_64-unknown-none -fno-pic -mcmodel kernel -emit-obj -o k2.o k.tp >/dev/null 2>&1); then
+    report_pass "-mcmodel kernel 空格写法可用"
+else
+    report_fail "-mcmodel kernel 空格写法可用" "返回非 0"
+fi
+
+if (cd "$work/knobs" && "$tap" -mcmodel=nope --target x86_64-unknown-none -emit-obj -o k3.o k.tp >/dev/null 2>"$work/knobs/bad.err"); then
+    report_fail "-mcmodel: 未知模型报错" "居然成功了"
+else
+    case $(cat "$work/knobs/bad.err") in
+        *"unknown code model"*) report_pass "-mcmodel: 未知模型报错" ;;
+        *) report_fail "-mcmodel: 未知模型报错" "实际: $(cat "$work/knobs/bad.err")" ;;
+    esac
+fi
+
+if (cd "$work/knobs" && "$tap" -mcmodel --target x86_64-unknown-none -emit-obj -o k4.o k.tp >/dev/null 2>&1); then
+    report_fail "-mcmodel 缺参数报错" "居然成功了"
+else
+    report_pass "-mcmodel 缺参数报错"
+fi
+
 printf '\n%s checks: %s passed, %s failed\n' "$((passed + failed))" "$passed" "$failed"
 [ "$failed" -eq 0 ]

@@ -1459,7 +1459,7 @@ static int configure_module_target(CodeGenContext *context,
 
     LLVMTargetMachineRef target_machine = LLVMCreateTargetMachine(
         target, target_triple, "", "", LLVMCodeGenLevelDefault,
-        LLVMRelocPIC, LLVMCodeModelDefault);
+        context->reloc, context->code_model);
     if (!target_machine) {
         fprintf(stderr, "failed to create target machine for '%s'\n", target_triple); // 中文：创建目标机器失败
         free(target_triple);
@@ -1500,6 +1500,8 @@ CodeGenContext *create_codegen_context(const char *module_name,
     // 登记临时 owned 值时要带类型；String 节点整份程序只有一个，不随语句增删。
     context->string_type_node = create_var_type(LITERAL_STRING);
     context->pending_owned = NULL;
+    context->reloc = LLVMRelocPIC;
+    context->code_model = LLVMCodeModelDefault;
 
     if (configure_module_target(context, target_triple) != 0) {
         free_codegen_context(context);
@@ -1512,6 +1514,15 @@ CodeGenContext *create_codegen_context(const char *module_name,
 // 裸机模式（--freestanding）：见 codegen.h。只在 generate_code 开始时读这个开关。
 void set_codegen_freestanding(CodeGenContext *context, int enabled) {
     if (context) context->freestanding = enabled;
+}
+
+// 目标机代码生成选项：重定位模型与代码模型。必须在写目标文件之前调用。
+void set_codegen_reloc(CodeGenContext *context, LLVMRelocMode reloc) {
+    if (context) context->reloc = reloc;
+}
+
+void set_codegen_code_model(CodeGenContext *context, LLVMCodeModel code_model) {
+    if (context) context->code_model = code_model;
 }
 
 // 在程序中查找用户声明的 main 函数。
@@ -1943,7 +1954,8 @@ int write_ir_to_file(CodeGenContext *context, const char *filename) {
 // 按指定目标三元组输出目标文件。
 static int write_object_for_triple(
     CodeGenContext *context, const char *filename,
-    const char *target_triple_override, const char *output_kind) {
+    const char *target_triple_override, const char *output_kind,
+    LLVMRelocMode reloc, LLVMCodeModel code_model) {
     initialize_all_targets();
 
     char *error = NULL;
@@ -1968,7 +1980,7 @@ static int write_object_for_triple(
 
     LLVMTargetMachineRef target_machine = LLVMCreateTargetMachine(
         target, target_triple, "", "", LLVMCodeGenLevelDefault,
-        LLVMRelocPIC, LLVMCodeModelDefault);
+        reloc, code_model);
     if (!target_machine) {
         fprintf(stderr, "failed to create target machine\n"); // 中文：创建目标机器失败
         if (target_triple_override) {
@@ -2022,11 +2034,13 @@ static int write_object_for_triple(
 
 // 使用上下文配置的目标输出目标文件（未指定 --target 时即宿主目标）。
 int write_object_to_file(CodeGenContext *context, const char *filename) {
-    return write_object_for_triple(context, filename, context->target_triple, "object");
+    return write_object_for_triple(context, filename, context->target_triple, "object",
+                                   context->reloc, context->code_model);
 }
 
 // 使用 wasm32 目标输出 WebAssembly 对象文件。
 int write_wasm_to_file(CodeGenContext *context, const char *filename) {
     return write_object_for_triple(
-        context, filename, "wasm32-unknown-unknown", "WebAssembly");
+        context, filename, "wasm32-unknown-unknown", "WebAssembly",
+        LLVMRelocPIC, LLVMCodeModelDefault);
 }

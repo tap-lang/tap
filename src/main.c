@@ -53,6 +53,8 @@ static void print_usage_zh(void) {
     printf("  -emit-wasm        生成WebAssembly目标文件\n");
     printf("  --target <triple> 指定目标三元组（如 x86_64-unknown-none）\n");
     printf("  --freestanding    裸机模式：不注入 prelude、不生成包装 main，入口由链接器指定\n");
+    printf("  -fno-pic          关闭位置无关代码（内核用静态重定位）\n");
+    printf("  -mcmodel=<模型>   代码模型：small / kernel / medium / large\n");
     printf("  -l<名字>          链接库；可重复，顺序即命令行顺序\n");
     printf("  -L<目录>          追加库搜索路径；可重复\n");
     printf("  -Wl,<参数>        把参数透传给链接器，逗号分隔多个\n");
@@ -83,6 +85,8 @@ static void print_usage_en(void) {
     printf("  -emit-wasm        emit a WebAssembly object file\n");
     printf("  --target <triple> set the target triple (e.g. x86_64-unknown-none)\n");
     printf("  --freestanding    bare-metal mode: no prelude, no main wrapper; entry set by linker\n");
+    printf("  -fno-pic          disable position-independent code (static relocations for kernels)\n");
+    printf("  -mcmodel=<model>  code model: small / kernel / medium / large\n");
     printf("  -l<name>          link a library; repeatable, order follows the command line\n");
     printf("  -L<dir>           add a library search directory; repeatable\n");
     printf("  -Wl,<arg>         pass <arg> through to the linker, comma-separated\n");
@@ -102,6 +106,17 @@ static void print_usage(void) {
     } else {
         print_usage_en();
     }
+}
+
+// 把 -mcmodel=<模型> 的取值映射到 LLVM 的代码模型枚举。不认识返回 0。
+static int parse_code_model(const char *value, LLVMCodeModel *out) {
+    if (strcmp(value, "default") == 0) { *out = LLVMCodeModelDefault; return 1; }
+    if (strcmp(value, "tiny") == 0) { *out = LLVMCodeModelTiny; return 1; }
+    if (strcmp(value, "small") == 0) { *out = LLVMCodeModelSmall; return 1; }
+    if (strcmp(value, "kernel") == 0) { *out = LLVMCodeModelKernel; return 1; }
+    if (strcmp(value, "medium") == 0) { *out = LLVMCodeModelMedium; return 1; }
+    if (strcmp(value, "large") == 0) { *out = LLVMCodeModelLarge; return 1; }
+    return 0;
 }
 
 int main(int argc, char *argv[]) {
@@ -130,6 +145,8 @@ int main(int argc, char *argv[]) {
     char *output_file = NULL;   
     const char *target_triple = NULL;
     int freestanding = 0;
+    int static_reloc = 0;
+    LLVMCodeModel code_model = LLVMCodeModelDefault;
     int emit_ir = 0;        
     int emit_obj = 0;
     int emit_wasm = 0;
@@ -194,6 +211,23 @@ int main(int argc, char *argv[]) {
             target_triple = argv[i] + 9;
         } else if (strcmp(argv[i], "--freestanding") == 0) {
             freestanding = 1;
+        } else if (strcmp(argv[i], "-fno-pic") == 0) {
+            static_reloc = 1;
+        } else if (strncmp(argv[i], "-mcmodel=", 9) == 0) {
+            if (!parse_code_model(argv[i] + 9, &code_model)) {
+                fprintf(stderr, "error: unknown code model '%s' (expected small, kernel, medium or large)\n", argv[i] + 9); // 中文：未知代码模型
+                return 1;
+            }
+        } else if (strcmp(argv[i], "-mcmodel") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "error: -mcmodel requires a value\n"); // 中文：-mcmodel 需要指定模型
+                print_usage();
+                return 1;
+            }
+            if (!parse_code_model(argv[++i], &code_model)) {
+                fprintf(stderr, "error: unknown code model '%s' (expected small, kernel, medium or large)\n", argv[i]); // 中文：未知代码模型
+                return 1;
+            }
         } else if (strcmp(argv[i], "-run-lli") == 0) {
             run_lli = 1;
         } else if (strcmp(argv[i], "-lex") == 0) {
@@ -480,6 +514,8 @@ int main(int argc, char *argv[]) {
 
     set_codegen_debug_info(codegen_context, debug_info);
     set_codegen_freestanding(codegen_context, freestanding);
+    if (static_reloc) set_codegen_reloc(codegen_context, LLVMRelocStatic);
+    set_codegen_code_model(codegen_context, code_model);
     generate_code(codegen_context, program);
 
     // 类型检查长在 Codegen 里，现在也是「报完继续查」：同一个文件里的多处类型错误

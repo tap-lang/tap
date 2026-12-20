@@ -33,6 +33,8 @@ tap check [选项] <源文件>
 | `-emit-wasm` | 写出 WebAssembly 目标文件（默认 `output.wasm`，可用 `-o` 覆盖） |
 | `--target <triple>` | 指定目标三元组（也支持 `--target=<triple>`），影响模块的 target triple / DataLayout 与目标文件输出；默认宿主目标 |
 | `--freestanding` | 裸机模式：不注入 prelude、不生成包装 `main` / `__tap_init_args`，用户函数保持外部链接，入口由链接器指定 |
+| `-fno-pic` | 关闭位置无关代码，使用静态重定位（内核用）；默认 PIC |
+| `-mcmodel=<模型>` | 代码模型：`small` / `kernel` / `medium` / `large`（也可写 `-mcmodel <模型>`）；默认 `default` |
 | `-g` | 生成 DWARF 调试信息（行号表），可被 `gdb` / `lldb` 按 `源文件:行号` 断点 |
 | `-lex` | 仅词法分析：逐 token 输出（文件、行列、类型、词素） |
 | `-parse` | 词法 + 语法分析：将 AST 打印到 stdout，不生成代码；有语法错误时照样打印（残缺的树），退出码 1 |
@@ -69,8 +71,13 @@ tap check [选项] <源文件>
   不生成包装 `main` 与 `__tap_init_args`，不要求存在 `main`；用户函数保持外部链接，由链接器按入口符号取用。
   代码生成仍可能引用 `__tap_panic` / `__tap_exit` 等 Runtime 符号，裸机下由内核侧提供同名桩。
   目前只支持 `-emit-obj` / `-emit-llvm-ir` / `-emit-wasm` / `check` / `-lex` / `-parse`，
-  与 `run`、`-run-lli` 及默认链接模式互斥（内核链接由后续的 `--kernel` 提供）。
+  与 `run`、`-run-lli` 及默认链接模式互斥。内核链接由构建脚本直接调用 `ld.lld`
+  （`-nostdlib -static -T linker.ld -e _start ...`）完成，编译器不提供 `--kernel` 之类的聚合开关；
+  需要的内核代码生成选项用 `-fno-pic` / `-mcmodel=kernel` 单独拼接。
   入口函数不要命名为 `main`（`main` 在 tap 里有特殊包装语义，会被映射为 `__tap_user_main`）。
+- **`-fno-pic`**：关闭 PIC，目标文件使用静态重定位（`LLVMRelocStatic`）。默认保持 PIC。
+- **`-mcmodel=<模型>`**：传给 LLVM TargetMachine 的代码模型，支持 `small` / `kernel` / `medium` / `large`
+  （`default` / `tiny` 也认）。典型内核组合：`--freestanding --target x86_64-unknown-none -fno-pic -mcmodel=kernel -emit-obj`。
 - **`-g`**：生成 DWARF 调试信息。只做**行号表**——每个函数一个 `DISubprogram`、每条语句一个
   位置，所以 `gdb` 里 `break prog.tp:8`、`bt`、`info line` 都能给出 tap 源码行。
   **不描述局部变量和形参的类型**（代价大、收益小），因此 `info locals` 是 `No locals.`、
