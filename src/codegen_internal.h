@@ -412,6 +412,14 @@ void debug_info_dispose(CodeGenContext *context);
 // 生成阶段也会调它（例如处理 `sizeof(T)`、字段声明），所以不是一次性前置检查。
 void validate_var_type(CodeGenContext *context, VarTypeNode *type);
 
+// 类型的实际对齐（字节），包含 `#[align(N)]` 结构体与嵌套字段/数组元素。
+unsigned tap_type_alignment(CodeGenContext *context, const VarTypeNode *type);
+// 取结构体字段的字节偏移。成功返回 1 并写入 *offset_out；类型不是结构体或字段
+// 不存在时报错（不返回）。供 offsetof 的常量求值与运行期生成共用。
+int tap_struct_field_offset(CodeGenContext *context, VarTypeNode *type,
+                            const char *field_name, const ASTNode *blame,
+                            uint64_t *offset_out);
+
 // 全程序校验：重复声明、未知类型、按值递归导致的无限大小。
 void validate_user_types(CodeGenContext *context, ProgramNode *program);
 

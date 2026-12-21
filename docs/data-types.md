@@ -97,7 +97,7 @@ const GREETING: String = "hello, tap";
 顶层 `const` / 顶层 `let` 的初始化器都按**常量表达式**求值（编译期完成，不生成运行时代码）：
 
 - 整数/浮点算术、取模、位运算、移位、比较、`&&` / `||`、一元负号；
-- `sizeof(T)`、显式 `as` 转换（整数↔整数/浮点、整数→指针、`null` → 指针）；
+- `sizeof(T)`、`alignof(T)`、`offsetof(T, field)`、显式 `as` 转换（整数↔整数/浮点、整数→指针、`null` → 指针）；
 - 引用前面声明过的 `const`（含数组/结构体/字符串常量），循环引用、除零、移位越界都会在编译期报错；
 - 指针字面量（`0x1000 as *u8`、`"hi" as *u8`）、字符串、`c_string`、数组字面量（含 `[v; N]`）、
   结构体字面量（字段递归常量）。
@@ -125,7 +125,7 @@ let CURSOR: *u8 = null;
 ```
 
 - 初始化器必须是编译期常量表达式（规则同上一节 `const`）：字面量、算术/位运算/移位/比较、
-  `sizeof`、`as` 转换、引用其他 `const`、`null` 或常量 cast 出来的指针、数组字面量、结构体字面量。
+  `sizeof` / `alignof` / `offsetof`、`as` 转换、引用其他 `const`、`null` 或常量 cast 出来的指针、数组字面量、结构体字面量。
   可变全局不能在常量表达式里被引用（`cannot use mutable global 'X' in a constant expression`）。
 - 全局变量可读写、可取地址（`&TABLE[1]`、`&POINT.x`）、可传 `&mut` 借用；
   整个数组不能整体赋值（`TABLE = [...]` 报错），要逐元素改。
@@ -284,6 +284,9 @@ print("{}", zh as String); // 中
 ### 类型大小
 
 `sizeof(T)` 是编译期表达式，返回类型为 `uint`，表示 `T` 在输出目标 ABI 下占用的字节数。
+`alignof(T)` 返回 `T` 的对齐字节数（含 `#[align]` 结构体与嵌套字段的有效对齐）；
+`offsetof(T, field)` 返回结构体字段 `field` 相对结构体起始的字节偏移。两者同样是编译期
+`uint` 常量，可用于 `const` 初始化、数组长度之外的所有常量表达式场景。
 `T` 可以是标量、`String`、`c_string`、指针、固定长度数组、枚举、结构体或泛型类型参数：
 
 ```text

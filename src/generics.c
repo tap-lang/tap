@@ -371,6 +371,15 @@ static ASTNode *clone_expression(ASTNode *source, FunctionNode *template,
         case NODE_SIZEOF:
             return (ASTNode *)create_sizeof(substitute_type(
                 template, ((SizeofNode *)source)->operand_type, bindings));
+        case NODE_ALIGNOF:
+            return (ASTNode *)create_alignof(substitute_type(
+                template, ((AlignofNode *)source)->operand_type, bindings));
+        case NODE_OFFSETOF: {
+            OffsetofNode *offset = (OffsetofNode *)source;
+            return (ASTNode *)create_offsetof(
+                substitute_type(template, offset->operand_type, bindings),
+                offset->field_name);
+        }
         case NODE_CAST: {
             CastNode *cast = (CastNode *)source;
             CastNode *copy = create_cast(
@@ -541,8 +550,20 @@ static ASTNode *clone_statement(ASTNode *source, FunctionNode *template,
             return create_break_statement();
         case NODE_CONTINUE_STATEMENT:
             return create_continue_statement();
-        case NODE_ASM:
-            return (ASTNode *)create_asm(((AsmNode *)source)->template);
+        case NODE_ASM: {
+            AsmNode *asm_source = (AsmNode *)source;
+            AsmOperandNode *operands = NULL;
+            AsmOperandNode **tail = &operands;
+            for (AsmOperandNode *operand = asm_source->operands; operand;
+                 operand = operand->next) {
+                AsmOperandNode *copy = create_asm_operand(
+                    operand->kind, operand->constraint,
+                    clone_expression(operand->expression, template, bindings));
+                *tail = copy;
+                tail = &copy->next;
+            }
+            return (ASTNode *)create_asm(asm_source->template, operands);
+        }
         default:
             fprintf(stderr, "error: cannot clone generic statement type %d\n",
                     source->type); // 中文：无法克隆泛型语句
@@ -868,6 +889,14 @@ static void materialize_statements(GenericContext *context, ASTNode *statement) 
                 }
                 break;
             }
+            case NODE_ASM: {
+                AsmNode *node = (AsmNode *)statement;
+                for (AsmOperandNode *operand = node->operands; operand;
+                     operand = operand->next) {
+                    materialize_expression(context, operand->expression);
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -894,6 +923,12 @@ static void materialize_expression(GenericContext *context, ASTNode *expression)
             break;
         case NODE_SIZEOF:
             materialize_type(context, ((SizeofNode *)expression)->operand_type);
+            break;
+        case NODE_ALIGNOF:
+            materialize_type(context, ((AlignofNode *)expression)->operand_type);
+            break;
+        case NODE_OFFSETOF:
+            materialize_type(context, ((OffsetofNode *)expression)->operand_type);
             break;
         case NODE_CAST: {
             CastNode *node = (CastNode *)expression;
@@ -2330,6 +2365,8 @@ static VarTypeNode *process_expression(GenericContext *context,
             return element;
         }
         case NODE_SIZEOF:
+        case NODE_ALIGNOF:
+        case NODE_OFFSETOF:
             return create_var_type(LITERAL_UINT);
         case NODE_CAST: {
             CastNode *cast = (CastNode *)expression;

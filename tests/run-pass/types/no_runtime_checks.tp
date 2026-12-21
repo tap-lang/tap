@@ -1,0 +1,28 @@
+// --no-runtime-checks：关闭越界/空指针/除零等守卫与 String 引用计数插桩，普通程序照常运行。
+import std.io.printf;
+
+fn divide(a: i32, b: i32): i32 {
+    return a / b;
+}
+
+fn main(): i32 {
+    let values: [i32; 4] = [1, 2, 3, 4];
+    let index: i32 = 2;
+    let sum: i32 = 0;
+    for (let i: i32 = 0; i < 4; i++) {
+        sum = sum + values[i];
+    }
+    let hello: String = "hello";
+    let greeting: String = hello + " world";
+    printf("%d %d %d %s\n", divide(20, 4), sum, values[index], greeting);
+    return 0;
+}
+
+/** -- test
+- .flags
+--no-runtime-checks
+- .stdout
+5 10 3 hello world
+- .exit
+0
+-- */

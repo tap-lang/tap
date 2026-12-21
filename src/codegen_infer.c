@@ -613,6 +613,8 @@ static VarTypeNode *compute_expression_full_type(
             return result;
         }
         case NODE_SIZEOF:
+        case NODE_ALIGNOF:
+        case NODE_OFFSETOF:
             return create_var_type(LITERAL_UINT);
         case NODE_BINARY_OP: {
             BinaryOpNode *binary = (BinaryOpNode *)expression;
@@ -865,6 +867,8 @@ enum LiteralType expression_type(CodeGenContext *context, ASTNode *expression) {
             return result;
         }
         case NODE_SIZEOF:
+        case NODE_ALIGNOF:
+        case NODE_OFFSETOF:
             return LITERAL_UINT;
         case NODE_CAST: {
             CastNode *cast = (CastNode *)expression;

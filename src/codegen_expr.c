@@ -180,6 +180,23 @@ LLVMValueRef generate_expression(CodeGenContext *context, ASTNode *expression) {
             return LLVMSizeOf(get_llvm_var_type(
                 context, size_expression->operand_type));
         }
+        case NODE_ALIGNOF: {
+            AlignofNode *align_expression = (AlignofNode *)expression;
+            validate_var_type(context, align_expression->operand_type);
+            uint64_t alignment = tap_type_alignment(
+                context, align_expression->operand_type);
+            return LLVMConstInt(
+                LLVMInt64TypeInContext(context->context), alignment, 0);
+        }
+        case NODE_OFFSETOF: {
+            OffsetofNode *offset_expression = (OffsetofNode *)expression;
+            uint64_t offset = 0;
+            tap_struct_field_offset(context, offset_expression->operand_type,
+                                    offset_expression->field_name, expression,
+                                    &offset);
+            return LLVMConstInt(
+                LLVMInt64TypeInContext(context->context), offset, 0);
+        }
         case NODE_CAST:
             return generate_cast_expression(context, (CastNode *)expression);
         case NODE_ARRAY_LITERAL:
@@ -1378,6 +1395,13 @@ LLVMValueRef generate_index_address(
     }
 
     LLVMValueRef zero = LLVMConstInt(index_llvm_type, 0, 0);
+    if (context->no_runtime_checks) {
+        if (element_type_out) *element_type_out = array_type->element_type;
+        LLVMTypeRef llvm_array_type = get_llvm_var_type(context, array_type);
+        LLVMValueRef indexes[2] = {zero, index};
+        return LLVMBuildGEP2(context->builder, llvm_array_type, array_address,
+                             indexes, 2, "array_element_ptr");
+    }
     LLVMValueRef length = LLVMConstInt(index_llvm_type, array_type->array_length, 0);
     LLVMValueRef lower_ok = is_unsigned_type(index_type)
         ? LLVMConstInt(LLVMInt1TypeInContext(context->context), 1, 0)

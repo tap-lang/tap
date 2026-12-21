@@ -1,0 +1,12 @@
+fn main(): i32 {
+    let x: i32 = 1;
+    asm!("nop", in(foo) x);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: unknown asm constraint 'foo' (use reg, mem, imm or a string literal)
+- .exit
+1
+-- */

@@ -15,6 +15,8 @@ enum TokenType {
     TOKEN_LET,       // let 语句
     TOKEN_CONST,     // const 常量声明
     TOKEN_SIZEOF,    // sizeof 编译期类型大小表达式
+    TOKEN_ALIGNOF,   // alignof 编译期类型对齐表达式
+    TOKEN_OFFSETOF,  // offsetof 编译期结构体字段偏移表达式
     TOKEN_ASM,       // asm! 内联汇编语句
     TOKEN_ENUM,      // enum 枚举声明
     TOKEN_STRUCT,    // struct 结构体声明

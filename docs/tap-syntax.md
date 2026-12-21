@@ -32,12 +32,13 @@ fn main(): i32 {
 
 `[A-Za-z_][A-Za-z0-9_]*`，区分大小写。**不支持中文/Unicode 标识符**（字符串里可以随便写）。
 
-### 2.3 关键字（全部，共 44 个）
+### 2.3 关键字（全部，共 46 个）
 
 ```text
-as  asm  bool  break  char  const  continue  c_string  else  elseif  enum  extern  f32  f64
-false  fn  for  i8  i16  i32  i64  i128  if  impl  import  int  let  match  mut  null
-pub  return  sizeof  String  struct  trait  true  u8  u16  u32  u64  u128  uint  while
+alignof  as  asm  bool  break  char  const  continue  c_string  else  elseif  enum  extern
+f32  f64  false  fn  for  i8  i16  i32  i64  i128  if  impl  import  int  let  match  mut
+null  offsetof  pub  return  sizeof  String  struct  trait  true  u8  u16  u32  u64  u128
+uint  while
 ```
 
 `void` 不是关键字——**省略返回类型就是无返回值**。
@@ -555,15 +556,41 @@ let name: String = match (color) {
 asm!("cli");
 asm!("nop; pause");
 asm!("hlt");
+
+let result: i32 = 0;
+asm!("mov {1}, {0}; add {2}, {0}",
+     out(reg) result, in(reg) a, in(reg) b);
+
+let value: i32 = 10;
+asm!("add {1}, {0}", inout(reg) value, const 5);
+
+let out_val: u8 = 0;
+asm!("inb {1}, {0}", out("a") out_val, in("Nd") port);
+
+let slot: i32 = 0;
+let ptr: *i32 = &slot;
+asm!("movl {1}, ({0})", in(reg) ptr, in(reg) 99, clobber("memory"));
 ```
 
-- 语法：`asm!("模板");`，**语句**形式，模板必须是单个字符串字面量。
+- 语法：`asm!("模板" [, 操作数...]);`，**语句**形式，模板必须是字符串字面量。
 - 模板使用目标汇编语法（x86_64 为 AT&T），可写多条以 `;` 分隔的指令，字符串转义照常生效（`\n` 等）。
 - 模板里的 `$` 会被编译器自动转义（LLVM 内联汇编中 `$` 是操作数占位符），所以 AT&T 立即数照常写：
-  `asm!("mov $1, %eax")`。
-- 生成 `call void asm sideeffect "模板"()`：带副作用，优化器不会删除或重排。
-- 目前**不支持操作数/输出/寄存器约束**；需要传值或固定寄存器的场景（`out`/`in`/`lgdt` 等）先用 `extern fn` 声明 `.S` 桩。
-- 用例见 [`inline_asm.tp`](../tests/run-pass/types/inline_asm.tp)。
+  `asm!("mov $1, %eax")`。有操作数时用 `{}` / `{N}` 引用操作数（`{}` 按操作数书写顺序依次取
+  0、1、2…，`{N}` 取第 N 个），`{{` / `}}` 表示字面花括号。
+- 操作数类别：
+  - `in(约束) 表达式`：输入值（只读）。
+  - `out(约束) 左值`：输出写回变量 / 字段 / 数组元素（左值）。
+  - `inout(约束) 左值`：读入初值，执行后写回同一左值。
+  - `const 表达式`：编译期整数常量，约束为 `"i"`（不能是变量）。
+  - `clobber("名字")`：声明被破坏的寄存器或内存（如 `clobber("memory")`、`clobber("cc")`）。
+    在 x86 上编译器还会自动补上 `~{dirflag},~{fpsr},~{flags}`。
+- 约束写法：`reg`（= `"r"`）、`mem`（= `"m"`）、`imm`（= `"i"`），或字符串字面量直接写
+  目标约束（如 `"a"`、`"b"`、`"Nd"`、`"rm"`）。x86 上单字母固定寄存器约束 `a/b/c/d/S/D`
+  会按 GCC 习惯映射到对应寄存器（`al/ax/eax/rax` 等），`g` 展开为 `imr`。输出约束必须是寄存器。
+- 多个输出会按顺序打包成一个结构体再拆回各自左值；输出/输入/绑定输入的约束顺序由编译器安排。
+- 生成带副作用的 `call ... asm sideeffect`：优化器不会删除或重排。
+- 用例见 [`inline_asm.tp`](../tests/run-pass/types/inline_asm.tp) 与
+  [`inline_asm_operands.tp`](../tests/run-pass/types/inline_asm_operands.tp)。
 
 ### 5.7 原子操作与内存屏障
 
@@ -643,6 +670,8 @@ Enum.Variant       // 无载荷枚举值
 Enum.Variant(a)    // 带载荷
 Enum<T>.Variant(a) // 显式类型实参的泛型枚举
 sizeof(i64)        // 编译期大小，结果类型 uint
+alignof(i64)       // 编译期类型对齐（字节），结果类型 uint
+offsetof(Point, y) // 编译期结构体字段偏移（字节），结果类型 uint
 (x + 1)            // 括号
 ```
 

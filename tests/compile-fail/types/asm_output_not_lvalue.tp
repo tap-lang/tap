@@ -1,0 +1,11 @@
+fn main(): i32 {
+    asm!("mov {0}, {0}", out(reg) 1);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: asm output operand must be an lvalue
+- .exit
+1
+-- */

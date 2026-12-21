@@ -115,7 +115,9 @@ Sema 目前是**影子模式**：只填类型，不接管诊断，推不出来�
 | `NODE_BINARY_OP` | `BinaryOpNode` | 操作符、左操作数和右操作数 |
 | `NODE_REFERENCE` | `ReferenceNode` | `target` 指向被取地址的变量、结构体字段或索引表达式 |
 | `NODE_SIZEOF` | `SizeofNode` | `operand_type` 保存 `sizeof(T)` 中的完整类型 |
-| `NODE_ASM` | `AsmNode` | `template` 保存 `asm!("...")` 的汇编模板字符串 |
+| `NODE_ALIGNOF` | `AlignofNode` | `operand_type` 保存 `alignof(T)` 中的完整类型 |
+| `NODE_OFFSETOF` | `OffsetofNode` | `operand_type` 保存结构体类型，`field_name` 保存字段名 |
+| `NODE_ASM` | `AsmNode` | `template` 保存汇编模板字符串，`operands` 保存 `AsmOperandNode` 链表（in/out/inout/const/clobber） |
 | `NODE_VAR_DECL` | `VarDeclNode` | 变量名、可选类型、初始化表达式，以及 `is_const` 声明标记；顶层常量用 `is_pub` 标记可被其他模块导入 |
 | `NODE_ASSIGNMENT` | `AssignmentNode` | 被赋值变量名和新的值表达式 |
 | `NODE_ARRAY_LITERAL` | `ArrayLiteralNode` | 初始化元素链表和元素数量 |
@@ -187,8 +189,10 @@ Module Loader 消费导入列表、解析限定/裸名函数调用并合并模�
 - `NODE_CONTINUE_STATEMENT`：`continue;`，进入最内层循环的更新阶段。
 - `MatchStatementNode`：`match (value) { Enum.Member(a, b) => ... }`，解构带载荷枚举；
   分支体可以是代码块或单条语句，`_` 表示通配分支。
-- `AsmNode`：`asm!("模板");`，内联汇编语句；`template` 保存模板字符串，Codegen 用
-  `LLVMGetInlineAsm` 生成带副作用的 `call void asm sideeffect`。
+- `AsmNode`：`asm!("模板", 操作数...);`，内联汇编语句；`template` 保存模板字符串，
+  `operands` 是 `AsmOperandNode` 链表（`kind`、`constraint`、`expression`）。Codegen 把
+  `{}`/`{N}` 占位符翻译成 LLVM 的 `$N`，用 `LLVMGetInlineAsm` 生成带副作用的
+  `call ... asm sideeffect`，输出通过返回值（多个输出打包成结构体）写回左值。
 
 `IfStatementNode.consequence` 指向真分支的语句链表。`alternative` 一律是语句链表：
 
@@ -221,7 +225,8 @@ Codegen 使用循环上下文栈解析 `break` 和 `continue` 的目标基本块
   load；`*p = x` 在 `parse_simple_statement()` 里**脱糖**成 `p[0] = x`（`NODE_INDEX_ASSIGNMENT`
   + 字面量 0），所以 AST 里不会出现「解引用赋值」节点 —— 借用检查、codegen、泛型克隆、
   跨模块改名都不用为它开分支。
-- 类型大小表达式；`sizeof(T)` 使用 `SizeofNode` 保存完整类型并产生 `uint` 常量。
+- 类型大小表达式；`sizeof(T)`、`alignof(T)`、`offsetof(T, field)` 分别使用 `SizeofNode` /
+  `AlignofNode` / `OffsetofNode` 保存完整类型（与字段名），并产生 `uint` 常量。
 - 一元前缀；Parser 将 `-value` 转换成 `0 - value` 的 `BinaryOpNode`，
   将 `!value` 转换成 `value == false` 的 `BinaryOpNode`。
 
@@ -392,7 +397,8 @@ Parser 把 `fn identity<T>(...)` 中的 `T` 保存到 `FunctionNode.type_params`
 `StructLiteralNode.type_arguments`。模块与 Prelude
 加载完成后，`specialize_generics()` 根据显式类型实参、普通实参类型和调用目标类型推断绑定，
 克隆并替换函数 AST。例如 `identity<i32>(1)` 会生成内部函数 `identity$i32` 并改写调用名称。
-克隆 `SizeofNode` 时也会替换 `operand_type`，因此泛型函数可以使用 `sizeof(T)`。
+克隆 `SizeofNode` / `AlignofNode` / `OffsetofNode` 时也会替换 `operand_type`，因此泛型函数
+可以使用 `sizeof(T)` / `alignof(T)` / `offsetof(T, field)`。
 
 相同类型组合只生成一个具体函数或结构体，递归泛型调用也会指向同一个具体实例。例如
 `Vec<i32>` 会生成带稳定内部名称的具体结构体。全部可达调用处理完成后，泛型模板会从

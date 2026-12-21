@@ -1023,8 +1023,97 @@ static StructNode *parse_struct(Parser *parser) {
 static ASTNode *parse_statement(Parser *parser);
 static ASTNode *parse_match(Parser *parser, int as_value);
 
-// 解析内联汇编语句：`asm!("模板");`。
-// 模板是单个字符串字面量，使用目标汇编语法（x86_64 下为 AT&T），可含多条指令。
+// 解析 asm! 的约束参数：`reg` / `mem` / `imm` 或字符串字面量（如 "a"、"Nd"）。
+static char *parse_asm_constraint(Parser *parser, const char *kind_name) {
+    if (parser->current_token->type == TOKEN_STRING) {
+        const char *value = parser->current_token->value.string_value;
+        if (!value || !value[0]) {
+            parser_error(parser, "asm constraint must not be empty"); // 中文：汇编约束不能为空
+        }
+        char *copy = strdup(value);
+        consume(parser, TOKEN_STRING);
+        return copy;
+    }
+    if (parser->current_token->type == TOKEN_IDENTIFIER) {
+        const char *name = parser->current_token->lexeme;
+        const char *normalized = NULL;
+        if (strcmp(name, "reg") == 0) normalized = "r";
+        else if (strcmp(name, "mem") == 0) normalized = "m";
+        else if (strcmp(name, "imm") == 0) normalized = "i";
+        if (!normalized) {
+            char message[256];
+            snprintf(message, sizeof(message),
+                     "unknown asm constraint '%s' (use reg, mem, imm or a string literal)",
+                     name); // 中文：未知的汇编约束
+            parser_error(parser, message);
+        }
+        char *copy = strdup(normalized);
+        consume(parser, TOKEN_IDENTIFIER);
+        return copy;
+    }
+    char message[128];
+    snprintf(message, sizeof(message),
+             "expected asm constraint in '%s(...)'", kind_name); // 中文：期望汇编约束
+    parser_error(parser, message);
+    return NULL;
+}
+
+// 解析一条 asm! 操作数：in/out/inout/clobber(...) 或 const 表达式。
+static AsmOperandNode *parse_asm_operand(Parser *parser) {
+    if (parser->current_token->type == TOKEN_CONST) {
+        consume(parser, TOKEN_CONST);
+        ASTNode *expression = parse_expression(parser);
+        return create_asm_operand(ASM_OPERAND_CONST, "i", expression);
+    }
+    if (parser->current_token->type != TOKEN_IDENTIFIER) {
+        parser_error(parser,
+            "expected asm operand (in, out, inout, const or clobber)"); // 中文：期望汇编操作数
+    }
+    const char *name = parser->current_token->lexeme;
+    enum AsmOperandKind kind;
+    if (strcmp(name, "in") == 0) kind = ASM_OPERAND_IN;
+    else if (strcmp(name, "out") == 0) kind = ASM_OPERAND_OUT;
+    else if (strcmp(name, "inout") == 0) kind = ASM_OPERAND_INOUT;
+    else if (strcmp(name, "clobber") == 0) kind = ASM_OPERAND_CLOBBER;
+    else {
+        parser_error(parser,
+            "expected asm operand (in, out, inout, const or clobber)"); // 中文：期望汇编操作数
+        return NULL;
+    }
+    consume(parser, TOKEN_IDENTIFIER);
+    consume(parser, TOKEN_LPAREN);
+    if (kind == ASM_OPERAND_CLOBBER) {
+        const char *clobber_name = NULL;
+        if (parser->current_token->type == TOKEN_STRING) {
+            clobber_name = parser->current_token->value.string_value;
+            consume(parser, TOKEN_STRING);
+        } else if (parser->current_token->type == TOKEN_IDENTIFIER) {
+            clobber_name = parser->current_token->lexeme;
+            consume(parser, TOKEN_IDENTIFIER);
+        } else {
+            parser_error(parser, "clobber expects a register or memory name"); // 中文：clobber 需要名字
+        }
+        if (!clobber_name || !clobber_name[0]) {
+            parser_error(parser, "clobber name must not be empty"); // 中文：clobber 名字不能为空
+        }
+        char *copy = strdup(clobber_name);
+        consume(parser, TOKEN_RPAREN);
+        AsmOperandNode *operand =
+            create_asm_operand(ASM_OPERAND_CLOBBER, copy, NULL);
+        free(copy);
+        return operand;
+    }
+    char *constraint = parse_asm_constraint(parser, name);
+    consume(parser, TOKEN_RPAREN);
+    ASTNode *expression = parse_expression(parser);
+    AsmOperandNode *operand = create_asm_operand(kind, constraint, expression);
+    free(constraint);
+    return operand;
+}
+
+// 解析内联汇编语句：`asm!("模板" [, 操作数...]);`。
+// 模板是单个字符串字面量，使用目标汇编语法（x86_64 下为 AT&T），可含多条指令；
+// 占位符写成 `{}` / `{N}`，字面 `$` 会自动转义。
 static ASTNode *parse_asm_statement(Parser *parser) {
     consume(parser, TOKEN_ASM);
     consume(parser, TOKEN_NOT);
@@ -1033,8 +1122,19 @@ static ASTNode *parse_asm_statement(Parser *parser) {
     if (token->type != TOKEN_STRING || !token->value.string_value) {
         parser_error(parser, "asm! expects a string literal template"); // 中文：asm! 需要字符串字面量模板
     }
-    AsmNode *asm_node = create_asm(token->value.string_value);
+    AsmOperandNode *operands = NULL;
+    AsmOperandNode **tail = &operands;
+    char *template_copy = strdup(token->value.string_value);
     consume(parser, TOKEN_STRING);
+    while (parser->current_token->type == TOKEN_COMMA) {
+        consume(parser, TOKEN_COMMA);
+        if (parser->current_token->type == TOKEN_RPAREN) break;
+        AsmOperandNode *operand = parse_asm_operand(parser);
+        *tail = operand;
+        tail = &operand->next;
+    }
+    AsmNode *asm_node = create_asm(template_copy, operands);
+    free(template_copy);
     consume(parser, TOKEN_RPAREN);
     consume(parser, TOKEN_SEMICOLON);
     return (ASTNode *)asm_node;
@@ -1746,11 +1846,48 @@ static ASTNode *parse_sizeof_expression(Parser *parser) {
     return (ASTNode *)create_sizeof(operand_type);
 }
 
+// 解析 alignof(T)。
+static ASTNode *parse_alignof_expression(Parser *parser) {
+    consume(parser, TOKEN_ALIGNOF);
+    consume(parser, TOKEN_LPAREN);
+    VarTypeNode *operand_type = parse_type(parser);
+    consume(parser, TOKEN_RPAREN);
+    return (ASTNode *)create_alignof(operand_type);
+}
+
+// 解析 offsetof(T, field)。
+static ASTNode *parse_offsetof_expression(Parser *parser) {
+    consume(parser, TOKEN_OFFSETOF);
+    consume(parser, TOKEN_LPAREN);
+    VarTypeNode *operand_type = parse_type(parser);
+    if (parser->current_token->type != TOKEN_COMMA) {
+        free_ast((ASTNode *)operand_type);
+        parser_error(parser, "offsetof expects a field name after ','"); // 中文：offsetof 需要逗号后的字段名
+    }
+    consume(parser, TOKEN_COMMA);
+    if (parser->current_token->type != TOKEN_IDENTIFIER) {
+        free_ast((ASTNode *)operand_type);
+        parser_error(parser, "offsetof expects a field name"); // 中文：offsetof 需要字段名
+    }
+    char *field_name = strdup(parser->current_token->lexeme);
+    consume(parser, TOKEN_IDENTIFIER);
+    consume(parser, TOKEN_RPAREN);
+    OffsetofNode *node = create_offsetof(operand_type, field_name);
+    free(field_name);
+    return (ASTNode *)node;
+}
+
 static ASTNode *parse_primary(Parser *parser) {
     Token *token = parser->current_token;
 
     if (token->type == TOKEN_SIZEOF) {
         return parse_sizeof_expression(parser);
+    }
+    if (token->type == TOKEN_ALIGNOF) {
+        return parse_alignof_expression(parser);
+    }
+    if (token->type == TOKEN_OFFSETOF) {
+        return parse_offsetof_expression(parser);
     }
     if (token->type == TOKEN_I32 && isdigit((unsigned char)token->lexeme[0])) {
         LiteralNode *int_literal = create_int_literal_text(token->lexeme);

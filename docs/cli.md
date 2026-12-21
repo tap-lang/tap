@@ -36,6 +36,7 @@ tap check [选项] <源文件>
 | `-fno-pic` | 关闭位置无关代码，使用静态重定位（内核用）；默认 PIC |
 | `-mcmodel=<模型>` | 代码模型：`small` / `kernel` / `medium` / `large`（也可写 `-mcmodel <模型>`）；默认 `default` |
 | `-mno-red-zone` | 关闭 System V 红区（函数加 `noredzone` 属性）；内核中断复用同一内核栈时必须关闭 |
+| `--no-runtime-checks` | 关闭编译器插入的运行时检查（数组越界、空指针解引用、除零/取模溢出、移位越界、空函数指针）与 String 引用计数插桩（`retain`/`release`） |
 | `-g` | 生成 DWARF 调试信息（行号表），可被 `gdb` / `lldb` 按 `源文件:行号` 断点 |
 | `-lex` | 仅词法分析：逐 token 输出（文件、行列、类型、词素） |
 | `-parse` | 词法 + 语法分析：将 AST 打印到 stdout，不生成代码；有语法错误时照样打印（残缺的树），退出码 1 |
@@ -81,6 +82,11 @@ tap check [选项] <源文件>
   （`default` / `tiny` 也认）。典型内核组合：`--freestanding --target x86_64-unknown-none -fno-pic -mcmodel=kernel -mno-red-zone -emit-obj`。
 - **`-mno-red-zone`**：关闭 x86_64 System V ABI 的 128 字节红区（给每个函数加 LLVM 枚举属性 `noredzone`）。
   内核在同一个内核栈上压中断帧，红区里的局部变量会被踩坏，所以内核必须带这个开关。默认仍启用红区。
+- **`--no-runtime-checks`**：关闭编译器插入的运行时守卫（数组越界、空指针、除零/溢出、移位越界、
+  空函数指针）以及 String 的 `__tap_string_retain` / `__tap_string_release` 引用计数插桩。
+  裸机 / 内核构建可配合 `--freestanding` 使用，减少对 Runtime 符号的依赖；代价是越界/空指针
+  等未定义行为不再被诊断拦截，String 分配的缓冲区也不会自动释放（会泄漏）。用户显式调用的
+  `assert` 不受影响。
 - **`-g`**：生成 DWARF 调试信息。只做**行号表**——每个函数一个 `DISubprogram`、每条语句一个
   位置，所以 `gdb` 里 `break prog.tp:8`、`bt`、`info line` 都能给出 tap 源码行。
   **不描述局部变量和形参的类型**（代价大、收益小），因此 `info locals` 是 `No locals.`、

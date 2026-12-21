@@ -1661,6 +1661,17 @@ static int rewrite_statement_list(
             case NODE_FUNCTION_CALL:
                 result = rewrite_expression(program, statement, current_module, bindings);
                 break;
+            case NODE_ASM: {
+                AsmNode *asm_node = (AsmNode *)statement;
+                for (AsmOperandNode *operand = asm_node->operands;
+                     operand && result == 0; operand = operand->next) {
+                    if (operand->expression) {
+                        result = rewrite_expression(
+                            program, operand->expression, current_module, bindings);
+                    }
+                }
+                break;
+            }
             case NODE_IF_STATEMENT: {
                 IfStatementNode *if_node = (IfStatementNode *)statement;
                 result = rewrite_expression(
@@ -1906,6 +1917,14 @@ static int rewrite_expression(
             // sizeof(SomeType) 里的类型名同样要跟着改名。
             rewrite_var_type(
                 program, current_module, bindings, ((SizeofNode *)expression)->operand_type);
+            return 0;
+        case NODE_ALIGNOF:
+            rewrite_var_type(
+                program, current_module, bindings, ((AlignofNode *)expression)->operand_type);
+            return 0;
+        case NODE_OFFSETOF:
+            rewrite_var_type(
+                program, current_module, bindings, ((OffsetofNode *)expression)->operand_type);
             return 0;
         case NODE_CAST:
             // `value as Type` 的内层表达式可能包含模块函数调用；目标标量类型本身

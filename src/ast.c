@@ -207,6 +207,18 @@ static void dump_expr(ASTNode *n, int depth) {
         print_var_type(((SizeofNode *)n)->operand_type);
         printf("\n");
         break;
+    case NODE_ALIGNOF:
+        print_indent(depth);
+        printf("Alignof: ");
+        print_var_type(((AlignofNode *)n)->operand_type);
+        printf("\n");
+        break;
+    case NODE_OFFSETOF:
+        print_indent(depth);
+        printf("Offsetof: ");
+        print_var_type(((OffsetofNode *)n)->operand_type);
+        printf(".%s\n", ((OffsetofNode *)n)->field_name);
+        break;
     case NODE_CAST: {
         CastNode *cast = (CastNode *)n;
         print_indent(depth);
@@ -361,10 +373,27 @@ static void dump_stmt(ASTNode *n, int depth) {
         printf("Return\n");
         dump_expr(((ReturnNode *)n)->expression, depth + 2);
         break;
-    case NODE_ASM:
+    case NODE_ASM: {
+        AsmNode *asm_node = (AsmNode *)n;
         print_indent(depth);
-        printf("Asm: %s\n", ((AsmNode *)n)->template);
+        printf("Asm: %s\n", asm_node->template);
+        for (AsmOperandNode *operand = asm_node->operands; operand;
+             operand = operand->next) {
+            print_indent(depth + 2);
+            const char *kind = "?";
+            switch (operand->kind) {
+                case ASM_OPERAND_IN: kind = "in"; break;
+                case ASM_OPERAND_OUT: kind = "out"; break;
+                case ASM_OPERAND_INOUT: kind = "inout"; break;
+                case ASM_OPERAND_CONST: kind = "const"; break;
+                case ASM_OPERAND_CLOBBER: kind = "clobber"; break;
+            }
+            printf("Operand %s(%s)\n", kind,
+                   operand->constraint ? operand->constraint : "");
+            if (operand->expression) dump_expr(operand->expression, depth + 4);
+        }
         break;
+    }
     case NODE_IF_STATEMENT: {
         IfStatementNode *in = (IfStatementNode *)n;
         print_indent(depth);
@@ -1133,8 +1162,63 @@ SizeofNode *create_sizeof(VarTypeNode *operand_type) {
     return size_expression;
 }
 
-// 创建 asm! 内联汇编语句节点，复制并接管模板字符串。
-AsmNode *create_asm(const char *template) {
+// 创建 alignof(T) 表达式节点，并接管 operand_type 的所有权。
+AlignofNode *create_alignof(VarTypeNode *operand_type) {
+    AlignofNode *align_expression =
+        (AlignofNode *)calloc(1, sizeof(AlignofNode));
+    if (!align_expression) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    align_expression->base.type = NODE_ALIGNOF;
+    align_expression->base.next = NULL;
+    align_expression->operand_type = operand_type;
+    return align_expression;
+}
+
+// 创建 offsetof(T, field) 表达式节点，接管 operand_type 并复制字段名。
+OffsetofNode *create_offsetof(VarTypeNode *operand_type,
+                              const char *field_name) {
+    OffsetofNode *offset_expression =
+        (OffsetofNode *)calloc(1, sizeof(OffsetofNode));
+    if (!offset_expression) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    offset_expression->base.type = NODE_OFFSETOF;
+    offset_expression->base.next = NULL;
+    offset_expression->operand_type = operand_type;
+    offset_expression->field_name = strdup(field_name ? field_name : "");
+    if (!offset_expression->field_name) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    return offset_expression;
+}
+
+// 创建一条内联汇编操作数，接管 expression 所有权并复制约束名。
+AsmOperandNode *create_asm_operand(enum AsmOperandKind kind,
+                                   const char *constraint,
+                                   ASTNode *expression) {
+    AsmOperandNode *operand =
+        (AsmOperandNode *)calloc(1, sizeof(AsmOperandNode));
+    if (!operand) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    operand->kind = kind;
+    operand->constraint = strdup(constraint ? constraint : "");
+    if (!operand->constraint) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    operand->expression = expression;
+    operand->next = NULL;
+    return operand;
+}
+
+// 创建 asm! 内联汇编语句节点，复制并接管模板字符串与操作数链表。
+AsmNode *create_asm(const char *template, AsmOperandNode *operands) {
     AsmNode *asm_node = (AsmNode *)calloc(1, sizeof(AsmNode));
     if (!asm_node) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
@@ -1147,6 +1231,7 @@ AsmNode *create_asm(const char *template) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
         exit(1);
     }
+    asm_node->operands = operands;
     return asm_node;
 }
 
@@ -2038,9 +2123,26 @@ void free_ast(ASTNode *node) {
         case NODE_SIZEOF:
             free_ast((ASTNode *)((SizeofNode *)node)->operand_type);
             break;
-        case NODE_ASM:
-            free(((AsmNode *)node)->template);
+        case NODE_ALIGNOF:
+            free_ast((ASTNode *)((AlignofNode *)node)->operand_type);
             break;
+        case NODE_OFFSETOF:
+            free_ast((ASTNode *)((OffsetofNode *)node)->operand_type);
+            free(((OffsetofNode *)node)->field_name);
+            break;
+        case NODE_ASM: {
+            AsmNode *asm_node = (AsmNode *)node;
+            free(asm_node->template);
+            AsmOperandNode *operand = asm_node->operands;
+            while (operand) {
+                AsmOperandNode *next = operand->next;
+                free(operand->constraint);
+                free_ast(operand->expression);
+                free(operand);
+                operand = next;
+            }
+            break;
+        }
         case NODE_CAST: {
             CastNode *cast = (CastNode *)node;
             free_ast(cast->expression);

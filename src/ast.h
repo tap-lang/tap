@@ -20,7 +20,9 @@ enum NodeType {
     NODE_BINARY_OP,                 // 二元操作符节点
     NODE_REFERENCE,                 // 取地址表达式节点
     NODE_SIZEOF,                    // 编译期类型大小表达式节点
-    NODE_ASM,                       // 内联汇编语句节点（asm!("...");）
+    NODE_ALIGNOF,                   // 编译期类型对齐表达式节点（alignof(T)）
+    NODE_OFFSETOF,                  // 编译期字段偏移表达式节点（offsetof(T, field)）
+    NODE_ASM,                       // 内联汇编语句节点（asm!("...", ...);）
     NODE_CAST,                      // 显式类型转换表达式节点（expr as Type）
     NODE_VAR_DECL,                  // 变量声明节点
     NODE_ASSIGNMENT,                // 赋值语句节点
@@ -364,11 +366,42 @@ typedef struct {
     VarTypeNode *operand_type; // 要计算 ABI 大小的完整类型
 } SizeofNode;
 
-// 内联汇编语句节点：`asm!("...");`。
-// 目前只支持无操作数的汇编模板（模板本身用 AT&T 语法，可包含多条指令）。
+// 编译期类型对齐表达式节点（`alignof(T)`）。
+typedef struct {
+    ASTNode base;
+    VarTypeNode *operand_type; // 要计算对齐的完整类型
+} AlignofNode;
+
+// 编译期结构体字段偏移表达式节点（`offsetof(T, field)`）。
+typedef struct {
+    ASTNode base;
+    VarTypeNode *operand_type; // 结构体类型
+    char *field_name;          // 字段名，节点持有
+} OffsetofNode;
+
+// 内联汇编操作数类别。
+enum AsmOperandKind {
+    ASM_OPERAND_IN,       // in(constraint) expr
+    ASM_OPERAND_OUT,      // out(constraint) lvalue
+    ASM_OPERAND_INOUT,    // inout(constraint) lvalue
+    ASM_OPERAND_CONST,    // const expr
+    ASM_OPERAND_CLOBBER   // clobber("name")
+};
+
+// 一条内联汇编操作数。constraint 保存归一化后的约束名（reg -> r、mem -> m、
+// imm -> i，clobber 保存被破坏的寄存器/内存名）；expression 只对前四类有效。
+typedef struct AsmOperandNode {
+    enum AsmOperandKind kind;
+    char *constraint;         // 节点持有
+    ASTNode *expression;      // in/out/inout/const 的表达式或左值；clobber 为 NULL
+    struct AsmOperandNode *next;
+} AsmOperandNode;
+
+// 内联汇编语句节点：`asm!("...");` 或 `asm!("...", in(reg) x, out(reg) y);`。
 typedef struct {
     ASTNode base;
     char *template;           // 汇编模板字符串，节点持有
+    AsmOperandNode *operands; // 操作数与 clobber 列表
 } AsmNode;
 
 // 显式类型转换表达式节点。
@@ -628,7 +661,11 @@ ReferenceNode *create_reference(ASTNode *target, int is_mutable);
 // 创建解引用表达式节点，并接管 operand 的所有权。
 DereferenceNode *create_dereference(ASTNode *operand);
 SizeofNode *create_sizeof(VarTypeNode *operand_type);
-AsmNode *create_asm(const char *template);
+AlignofNode *create_alignof(VarTypeNode *operand_type);
+OffsetofNode *create_offsetof(VarTypeNode *operand_type, const char *field_name);
+AsmOperandNode *create_asm_operand(enum AsmOperandKind kind,
+                                   const char *constraint, ASTNode *expression);
+AsmNode *create_asm(const char *template, AsmOperandNode *operands);
 CastNode *create_cast(ASTNode *expression, VarTypeNode *target_type);
 VarDeclNode *create_var_decl(
     char *name, VarTypeNode *type, ASTNode *expression, int is_const);

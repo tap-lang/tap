@@ -51,6 +51,9 @@ int type_contains_string(CodeGenContext *context, const VarTypeNode *type) {
 }
 
 static void emit_string_retain_call(CodeGenContext *context, LLVMValueRef value) {
+    // --no-runtime-checks 关闭 RC 插桩：retain / release 成对跳过，避免引用计数
+    // 只增不减或只减不增。代价是 String 分配的缓冲区不会释放（裸机/内核场景接受）。
+    if (context->no_runtime_checks) return;
     LLVMTypeRef string_type = get_llvm_type(context, LITERAL_STRING);
     call_runtime_function(context, "__tap_string_retain",
                           LLVMVoidTypeInContext(context->context),
@@ -58,6 +61,7 @@ static void emit_string_retain_call(CodeGenContext *context, LLVMValueRef value)
 }
 
 static void emit_string_release_call(CodeGenContext *context, LLVMValueRef value) {
+    if (context->no_runtime_checks) return;
     LLVMTypeRef string_type = get_llvm_type(context, LITERAL_STRING);
     call_runtime_function(context, "__tap_string_release",
                           LLVMVoidTypeInContext(context->context),

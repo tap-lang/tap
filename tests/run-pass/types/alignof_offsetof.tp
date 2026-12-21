@@ -1,0 +1,52 @@
+// alignof / offsetof 编译期内建：基本类型、packed 结构体、#[align] 结构体、嵌套结构体。
+import std.io.printf;
+
+#[packed]
+struct Packed {
+    a: u8,
+    b: u32,
+    c: u16,
+}
+
+#[align(16)]
+struct Aligned {
+    x: u8,
+    y: i64,
+    z: u8,
+}
+
+struct Inner {
+    tag: u8,
+    value: i64,
+}
+
+struct Outer {
+    first: u8,
+    inner: Inner,
+    last: i32,
+}
+
+const PACKED_SIZE: uint = sizeof(Packed);
+const PACKED_B: uint = offsetof(Packed, b);
+const ALIGNED_ALIGN: uint = alignof(Aligned);
+const ALIGNED_Y: uint = offsetof(Aligned, y);
+
+fn main(): i32 {
+    printf("%d %d %d\n", sizeof(Packed), offsetof(Packed, b), offsetof(Packed, c));
+    printf("%d %d %d\n", sizeof(Aligned), alignof(Aligned), offsetof(Aligned, y));
+    printf("%d %d %d\n", alignof(i64), alignof(u8), alignof([i32; 4]));
+    printf("%d %d %d\n", sizeof(Inner), offsetof(Outer, inner), offsetof(Outer, last));
+    printf("%d %d %d %d\n", PACKED_SIZE, PACKED_B, ALIGNED_ALIGN, ALIGNED_Y);
+    return 0;
+}
+
+/** -- test
+- .stdout
+7 1 5
+32 16 8
+8 1 4
+16 8 24
+7 1 16 8
+- .exit
+0
+-- */

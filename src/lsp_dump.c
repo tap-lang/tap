@@ -457,6 +457,12 @@ static void walk_expr(OccList *list, ASTNode *n, const char *container,
     case NODE_SIZEOF:
         walk_type(list, ((SizeofNode *)n)->operand_type, container, fallback_file, parent);
         break;
+    case NODE_ALIGNOF:
+        walk_type(list, ((AlignofNode *)n)->operand_type, container, fallback_file, parent);
+        break;
+    case NODE_OFFSETOF:
+        walk_type(list, ((OffsetofNode *)n)->operand_type, container, fallback_file, parent);
+        break;
     case NODE_CAST: {
         CastNode *c = (CastNode *)n;
         walk_expr(list, c->expression, container, fallback_file, parent);
@@ -544,6 +550,8 @@ static void walk_stmt(OccList *list, ASTNode *n, const char *container,
     case NODE_REFERENCE:
     case NODE_DEREFERENCE:
     case NODE_SIZEOF:
+    case NODE_ALIGNOF:
+    case NODE_OFFSETOF:
     case NODE_CAST:
     case NODE_ARRAY_LITERAL:
     case NODE_INDEX_EXPRESSION:
@@ -594,6 +602,16 @@ static void walk_stmt(OccList *list, ASTNode *n, const char *container,
     case NODE_MATCH_STATEMENT:
         walk_match(list, (MatchStatementNode *)n, container, fallback_file, parent);
         break;
+    case NODE_ASM: {
+        AsmNode *asm_node = (AsmNode *)n;
+        for (AsmOperandNode *operand = asm_node->operands; operand;
+             operand = operand->next) {
+            if (operand->expression) {
+                walk_expr(list, operand->expression, container, fallback_file, parent);
+            }
+        }
+        break;
+    }
     case NODE_BREAK_STATEMENT:
     case NODE_CONTINUE_STATEMENT:
         break;

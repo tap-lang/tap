@@ -175,6 +175,8 @@ static VarTypeNode *compute_expression_type(SemaContext *context, ASTNode *expre
         }
 
         case NODE_SIZEOF:
+        case NODE_ALIGNOF:
+        case NODE_OFFSETOF:
             return create_var_type(LITERAL_UINT);
 
         case NODE_BINARY_OP: {
@@ -397,9 +399,16 @@ static void analyze_statement(SemaContext *context, ASTNode *statement) {
             analyze_expression_only(context, ((ReturnNode *)statement)->expression);
             break;
 
-        case NODE_ASM:
-            // 内联汇编没有操作数、也不产生类型，语义阶段无事可做。
+        case NODE_ASM: {
+            AsmNode *asm_node = (AsmNode *)statement;
+            for (AsmOperandNode *operand = asm_node->operands; operand;
+                 operand = operand->next) {
+                if (operand->expression) {
+                    analyze_expression_only(context, operand->expression);
+                }
+            }
             break;
+        }
 
         case NODE_MATCH_STATEMENT: {
             MatchStatementNode *match_node = (MatchStatementNode *)statement;

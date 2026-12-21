@@ -1550,8 +1550,18 @@ static void prescan_statement(NllScan *scan, ASTNode *statement) {
 
         case NODE_BREAK_STATEMENT:
         case NODE_CONTINUE_STATEMENT:
-        case NODE_ASM:
             break;
+
+        case NODE_ASM: {
+            AsmNode *asm_node = (AsmNode *)statement;
+            for (AsmOperandNode *operand = asm_node->operands; operand;
+                 operand = operand->next) {
+                if (operand->expression) {
+                    prescan_expression(scan, operand->expression, 0);
+                }
+            }
+            break;
+        }
 
         default:
             prescan_expression(scan, statement, 0);
@@ -1572,6 +1582,8 @@ static void prescan_expression(NllScan *scan, ASTNode *expression, int leaks) {
     switch (expression->type) {
         case NODE_LITERAL:
         case NODE_SIZEOF:
+        case NODE_ALIGNOF:
+        case NODE_OFFSETOF:
             return;
 
         case NODE_IDENTIFIER:
@@ -1734,6 +1746,8 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
     switch (expression->type) {
         case NODE_LITERAL:
         case NODE_SIZEOF:
+        case NODE_ALIGNOF:
+        case NODE_OFFSETOF:
             break;
 
         case NODE_IDENTIFIER: {
@@ -2204,9 +2218,25 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
             walk_expression(context, statement);
             break;
 
-        case NODE_ASM:
-            // 内联汇编没有操作数，不涉及借用/移动。
+        case NODE_ASM: {
+            AsmNode *asm_node = (AsmNode *)statement;
+            for (AsmOperandNode *operand = asm_node->operands; operand;
+                 operand = operand->next) {
+                if (!operand->expression) continue;
+                if (operand->kind == ASM_OPERAND_OUT ||
+                    operand->kind == ASM_OPERAND_INOUT) {
+                    LValueInfo info;
+                    resolve_lvalue(context, operand->expression, &info);
+                    check_write_target(context, &info, statement);
+                    if (!lvalue_borrow_base(&info)) {
+                        walk_expression(context, operand->expression);
+                    }
+                } else {
+                    walk_expression(context, operand->expression);
+                }
+            }
             break;
+        }
 
         default:
             walk_expression(context, statement);

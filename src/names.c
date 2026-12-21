@@ -407,6 +407,16 @@ static void rewrite_statements(NameContext *context, ASTNode **head) {
             case NODE_FUNCTION_CALL:
                 rewrite_slot(context, slot);
                 break;
+            case NODE_ASM: {
+                AsmNode *asm_node = (AsmNode *)statement;
+                for (AsmOperandNode *operand = asm_node->operands; operand;
+                     operand = operand->next) {
+                    if (operand->expression) {
+                        rewrite_slot(context, &operand->expression);
+                    }
+                }
+                break;
+            }
             default:
                 break;
         }

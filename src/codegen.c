@@ -136,6 +136,41 @@ static unsigned declaration_alignment(CodeGenContext *context,
     return alignment ? alignment : 1;
 }
 
+// alignof(T) 的公开入口：按 tap 的有效对齐计算（含 #[align] 结构体与嵌套字段）。
+unsigned tap_type_alignment(CodeGenContext *context, const VarTypeNode *type) {
+    if (!context || !type) return 1;
+    return type_effective_alignment(context, type, 0);
+}
+
+// offsetof(T, field) 的共用实现：校验类型、查字段、按实际 LLVM 布局取偏移。
+// 结构体的 #[align] 填充已经作为显式字段写进 LLVM 类型，LLVMOffsetOfElement 给出的
+// 偏移就是最终偏移；packed 结构体同理。
+int tap_struct_field_offset(CodeGenContext *context, VarTypeNode *type,
+                            const char *field_name, const ASTNode *blame,
+                            uint64_t *offset_out) {
+    validate_var_type(context, type);
+    int is_struct = type && type->struct_name && !type->is_pointer &&
+                    !type->is_reference && !type->is_array &&
+                    !type->is_function_pointer;
+    StructNode *structure = is_struct
+        ? tap_find_struct(context->program, type->struct_name) : NULL;
+    if (!structure) {
+        report_error(blame, "offsetof requires a struct type");
+    }
+    StructFieldNode *field =
+        tap_find_struct_field(structure, field_name, NULL);
+    if (!field) {
+        report_error(blame, "struct '%s' has no field '%s'",
+                     tap_strip_module_prefix(structure->name), field_name);
+    }
+    LLVMTypeRef struct_type =
+        get_llvm_struct_type_by_name(context, type->struct_name);
+    *offset_out = LLVMOffsetOfElement(
+        LLVMGetModuleDataLayout(context->module), struct_type,
+        field->llvm_index);
+    return 1;
+}
+
 // 类型在我们生成的 LLVM 结构体布局里的字节数。命名结构体自己算，避免在
 // declare_struct_types 里对尚未填充 body 的前向引用结构体调用 LLVMStoreSizeOfType。
 static uint64_t type_storage_size(CodeGenContext *context,
@@ -668,6 +703,7 @@ LLVMValueRef generate_expression_for_type(
 void emit_integer_guard(
     CodeGenContext *context, LLVMValueRef condition, const char *format,
     LLVMValueRef argument, unsigned argument_count) {
+    if (context->no_runtime_checks) return;
     LLVMValueRef function =
         LLVMGetBasicBlockParent(LLVMGetInsertBlock(context->builder));
     LLVMBasicBlockRef pass_block = LLVMAppendBasicBlockInContext(
@@ -704,6 +740,7 @@ void emit_integer_guard(
 // 知道「崩了」，不知道该改哪一行。节点没有位置信息时退回只打一句话。
 void emit_null_guard(CodeGenContext *context, LLVMValueRef pointer,
                             const ASTNode *node) {
+    if (context->no_runtime_checks) return;
     LLVMValueRef non_null =
         LLVMBuildICmp(context->builder, LLVMIntNE, pointer,
                       LLVMConstNull(LLVMTypeOf(pointer)), "pointer_non_null");
@@ -1316,6 +1353,418 @@ static void generate_match_statement(
 }
 
 // 逐条生成语句列表，遇到已终结的基本块时停止。
+// ============================ 内联汇编操作数 ============================
+//
+// asm!("模板", in(reg) x, out(reg) y, inout(reg) z, const 5, clobber("memory"));
+//
+// 模板里 `{}` 按操作数书写顺序依次取 0,1,2...，`{N}` 取第 N 个；字面 `$` 自动转义为
+// `$$`（保持旧的无操作数 asm 写法不变）。LLVM 要求输出约束排在输入前面，且 inout
+// 需要 `=r` 输出加 `"0"` 绑定输入；这里把 tap 的操作数顺序映射成 LLVM 的顺序。
+
+typedef struct {
+    char *data;
+    size_t length;
+    size_t capacity;
+} AsmBuffer;
+
+static void asm_buffer_append(AsmBuffer *buffer, const char *text,
+                              size_t length) {
+    if (buffer->length + length + 1 > buffer->capacity) {
+        size_t capacity = buffer->capacity ? buffer->capacity : 64;
+        while (capacity < buffer->length + length + 1) capacity *= 2;
+        char *grown = realloc(buffer->data, capacity);
+        if (!grown) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+        buffer->data = grown;
+        buffer->capacity = capacity;
+    }
+    memcpy(buffer->data + buffer->length, text, length);
+    buffer->length += length;
+    buffer->data[buffer->length] = '\0';
+}
+
+static void asm_buffer_append_cstr(AsmBuffer *buffer, const char *text) {
+    asm_buffer_append(buffer, text, strlen(text));
+}
+
+static void asm_buffer_append_char(AsmBuffer *buffer, char c) {
+    asm_buffer_append(buffer, &c, 1);
+}
+
+static void asm_buffer_append_uint(AsmBuffer *buffer, unsigned value) {
+    char digits[16];
+    snprintf(digits, sizeof(digits), "%u", value);
+    asm_buffer_append_cstr(buffer, digits);
+}
+
+typedef struct {
+    AsmOperandNode *operand;
+    int template_index; // 模板占位符编号（按书写顺序）
+    int llvm_number;    // LLVM 模板里的 $N
+    int output_slot;    // out/inout 的输出序号；其余 -1
+    int input_slot;     // in/const 的普通输入序号；其余 -1
+} AsmOperandInfo;
+
+static int asm_target_is_x86(CodeGenContext *context) {
+    const char *triple = context->target_triple;
+    if (!triple) return 0;
+    return strncmp(triple, "x86_64", 6) == 0 ||
+           strncmp(triple, "i386", 4) == 0 ||
+           strncmp(triple, "i486", 4) == 0 ||
+           strncmp(triple, "i586", 4) == 0 ||
+           strncmp(triple, "i686", 4) == 0;
+}
+
+// 把 GCC 风格的 x86 约束字母翻成 LLVM 的约束写法：LLVM 里固定寄存器要写成
+// `{ax}` / `{bx}` 等，而不是 GCC 的单字母 `a` / `b`；`g` 展开成 `imr`。
+// 多字母约束（如 `Nd`）逐字符转换，`Nd` -> `N{dx}`。
+static char *normalize_asm_constraint(CodeGenContext *context,
+                                      const char *constraint, int is_output) {
+    (void)is_output;
+    if (!constraint) return strdup("");
+    if (!asm_target_is_x86(context)) return strdup(constraint);
+    AsmBuffer buffer = {0};
+    for (size_t i = 0; constraint[i]; i++) {
+        switch (constraint[i]) {
+            case 'a': asm_buffer_append_cstr(&buffer, "{ax}"); break;
+            case 'b': asm_buffer_append_cstr(&buffer, "{bx}"); break;
+            case 'c': asm_buffer_append_cstr(&buffer, "{cx}"); break;
+            case 'd': asm_buffer_append_cstr(&buffer, "{dx}"); break;
+            case 'S': asm_buffer_append_cstr(&buffer, "{si}"); break;
+            case 'D': asm_buffer_append_cstr(&buffer, "{di}"); break;
+            case 'g': asm_buffer_append_cstr(&buffer, "imr"); break;
+            default: asm_buffer_append_char(&buffer, constraint[i]); break;
+        }
+    }
+    return buffer.data ? buffer.data : strdup("");
+}
+
+// 把 tap 模板翻译成 LLVM 模板：`$` -> `$$`，`{N}` / `{}` -> `$llvm_number`。
+static char *translate_asm_template(AsmNode *asm_node,
+                                    const AsmOperandInfo *infos,
+                                    int operand_count) {
+    AsmBuffer buffer = {0};
+    const char *source = asm_node->template ? asm_node->template : "";
+    int implicit_next = 0;
+    size_t i = 0;
+    while (source[i]) {
+        char c = source[i];
+        if (c == '$') {
+            asm_buffer_append_cstr(&buffer, "$$");
+            i++;
+            continue;
+        }
+        if (c == '{' && operand_count > 0) {
+            if (source[i + 1] == '{') {
+                asm_buffer_append_char(&buffer, '{');
+                i += 2;
+                continue;
+            }
+            const char *close = strchr(source + i + 1, '}');
+            if (!close) {
+                report_error((const ASTNode *)asm_node,
+                             "unterminated '{' in asm template");
+            }
+            size_t content_length = (size_t)(close - (source + i + 1));
+            int index = 0;
+            if (content_length == 0) {
+                index = implicit_next++;
+            } else {
+                int valid = 1;
+                for (size_t k = 0; k < content_length; k++) {
+                    char digit = source[i + 1 + k];
+                    if (digit < '0' || digit > '9') {
+                        valid = 0;
+                        break;
+                    }
+                    index = index * 10 + (digit - '0');
+                }
+                if (!valid) {
+                    report_error((const ASTNode *)asm_node,
+                                 "invalid asm template placeholder"); // 中文：非法的汇编模板占位符
+                }
+            }
+            if (index < 0 || index >= operand_count) {
+                report_error((const ASTNode *)asm_node,
+                             "asm template references operand {%d}, but only %d operand(s) were given",
+                             index, operand_count);
+            }
+            int llvm_number = -1;
+            for (int k = 0; k < operand_count; k++) {
+                if (infos[k].template_index == index) {
+                    llvm_number = infos[k].llvm_number;
+                    break;
+                }
+            }
+            asm_buffer_append_char(&buffer, '$');
+            asm_buffer_append_uint(&buffer, (unsigned)llvm_number);
+            i = (size_t)(close - source) + 1;
+            continue;
+        }
+        if (c == '}' && source[i + 1] == '}') {
+            asm_buffer_append_char(&buffer, '}');
+            i += 2;
+            continue;
+        }
+        asm_buffer_append_char(&buffer, c);
+        i++;
+    }
+    return buffer.data ? buffer.data : strdup("");
+}
+
+static void generate_inline_asm(CodeGenContext *context, AsmNode *asm_node) {
+    int operand_count = 0;
+    int clobber_count = 0;
+    for (AsmOperandNode *operand = asm_node->operands; operand;
+         operand = operand->next) {
+        if (operand->kind == ASM_OPERAND_CLOBBER) clobber_count++;
+        else operand_count++;
+    }
+
+    AsmOperandInfo *infos = operand_count
+        ? calloc((size_t)operand_count, sizeof(AsmOperandInfo)) : NULL;
+    if (operand_count && !infos) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+
+    int out_count = 0;
+    int normal_in_count = 0;
+    int tied_in_count = 0;
+    int template_index = 0;
+    for (AsmOperandNode *operand = asm_node->operands; operand;
+         operand = operand->next) {
+        if (operand->kind == ASM_OPERAND_CLOBBER) continue;
+        AsmOperandInfo *info = &infos[template_index];
+        info->operand = operand;
+        info->template_index = template_index;
+        info->output_slot = -1;
+        info->input_slot = -1;
+        if (operand->kind == ASM_OPERAND_OUT ||
+            operand->kind == ASM_OPERAND_INOUT) {
+            info->output_slot = out_count++;
+        }
+        if (operand->kind == ASM_OPERAND_IN ||
+            operand->kind == ASM_OPERAND_CONST) {
+            info->input_slot = normal_in_count++;
+        }
+        if (operand->kind == ASM_OPERAND_INOUT) tied_in_count++;
+        template_index++;
+    }
+    for (int k = 0; k < operand_count; k++) {
+        if (infos[k].output_slot >= 0) {
+            infos[k].llvm_number = infos[k].output_slot;
+        } else {
+            infos[k].llvm_number = out_count + infos[k].input_slot;
+        }
+    }
+
+    char *template_text = translate_asm_template(asm_node, infos,
+                                                 operand_count);
+
+    // 约束串：输出 -> 普通输入 -> inout 的绑定输入 -> clobber。
+    AsmBuffer constraints = {0};
+    int constraint_items = 0;
+    for (int k = 0; k < operand_count; k++) {
+        if (infos[k].output_slot < 0) continue;
+        const char *base = infos[k].operand->constraint;
+        if (base[0] == '=' || base[0] == '+') base++;
+        char *normalized = normalize_asm_constraint(context, base, 1);
+        if (strchr(normalized, 'm')) {
+            report_error((const ASTNode *)asm_node,
+                         "asm output constraint must be a register"); // 中文：输出约束必须是寄存器
+        }
+        if (constraint_items++) asm_buffer_append_char(&constraints, ',');
+        asm_buffer_append_char(&constraints, '=');
+        asm_buffer_append_cstr(&constraints, normalized);
+        free(normalized);
+    }
+    for (int k = 0; k < operand_count; k++) {
+        if (infos[k].input_slot < 0) continue;
+        char *normalized = normalize_asm_constraint(
+            context, infos[k].operand->constraint, 0);
+        if (constraint_items++) asm_buffer_append_char(&constraints, ',');
+        asm_buffer_append_cstr(&constraints, normalized);
+        free(normalized);
+    }
+    for (int k = 0; k < operand_count; k++) {
+        if (infos[k].operand->kind != ASM_OPERAND_INOUT) continue;
+        if (constraint_items++) asm_buffer_append_char(&constraints, ',');
+        asm_buffer_append_uint(&constraints, (unsigned)infos[k].output_slot);
+    }
+    int has_x86_default_clobbers = 0;
+    int needs_x86_flags = asm_target_is_x86(context) &&
+        (operand_count > 0 || clobber_count > 0);
+    for (AsmOperandNode *operand = asm_node->operands; operand;
+         operand = operand->next) {
+        if (operand->kind != ASM_OPERAND_CLOBBER) continue;
+        const char *name = operand->constraint;
+        if (needs_x86_flags && strcmp(name, "cc") == 0) {
+            has_x86_default_clobbers = 1;
+            continue;
+        }
+        if (constraint_items++) asm_buffer_append_char(&constraints, ',');
+        asm_buffer_append_cstr(&constraints, "~{");
+        asm_buffer_append_cstr(&constraints, name);
+        asm_buffer_append_char(&constraints, '}');
+    }
+    if (needs_x86_flags && !has_x86_default_clobbers) {
+        // x86 内联汇编默认会改写标志寄存器，和 clang 一样显式声明。
+        if (constraint_items++) asm_buffer_append_char(&constraints, ',');
+        asm_buffer_append_cstr(&constraints, "~{dirflag},~{fpsr},~{flags}");
+    }
+
+    LLVMTypeRef *output_types = out_count
+        ? calloc((size_t)out_count, sizeof(LLVMTypeRef)) : NULL;
+    LLVMValueRef *output_addresses = out_count
+        ? calloc((size_t)out_count, sizeof(LLVMValueRef)) : NULL;
+    unsigned char *output_unaligned = out_count
+        ? calloc((size_t)out_count, 1) : NULL;
+    LLVMValueRef *normal_values = normal_in_count
+        ? calloc((size_t)normal_in_count, sizeof(LLVMValueRef)) : NULL;
+    LLVMValueRef *tied_values = tied_in_count
+        ? calloc((size_t)tied_in_count, sizeof(LLVMValueRef)) : NULL;
+    if ((out_count && (!output_types || !output_addresses || !output_unaligned)) ||
+        (normal_in_count && !normal_values) || (tied_in_count && !tied_values)) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+
+    int tied_cursor = 0;
+    for (int k = 0; k < operand_count; k++) {
+        AsmOperandNode *operand = infos[k].operand;
+        ASTNode *expression = operand->expression;
+        if (operand->kind == ASM_OPERAND_IN ||
+            operand->kind == ASM_OPERAND_CONST) {
+            LLVMValueRef value = generate_expression(context, expression);
+            LLVMTypeRef value_type = LLVMTypeOf(value);
+            if (operand->kind == ASM_OPERAND_CONST) {
+                if (LLVMGetTypeKind(value_type) != LLVMIntegerTypeKind) {
+                    report_error((const ASTNode *)asm_node,
+                                 "asm const operand must be an integer constant");
+                }
+                if (!LLVMIsConstant(value)) {
+                    report_error((const ASTNode *)asm_node,
+                                 "asm const operand must be a compile-time constant");
+                }
+            }
+            normal_values[infos[k].input_slot] = value;
+            continue;
+        }
+        if (operand->kind != ASM_OPERAND_OUT &&
+            operand->kind != ASM_OPERAND_INOUT) {
+            continue;
+        }
+        if (!expression ||
+            (expression->type != NODE_IDENTIFIER &&
+             expression->type != NODE_FIELD_ACCESS &&
+             expression->type != NODE_INDEX_EXPRESSION)) {
+            report_error((const ASTNode *)asm_node,
+                         "asm output operand must be an lvalue"); // 中文：汇编输出操作数必须是左值
+        }
+        if (expression->type == NODE_IDENTIFIER) {
+            const char *name = ((IdentifierNode *)expression)->name;
+            Symbol *symbol = find_symbol(context, name);
+            if (symbol && symbol->is_const) {
+                report_error((const ASTNode *)expression,
+                             "cannot assign to constant '%s'", name);
+            }
+            if (!symbol) {
+                VarDeclNode *global = find_global_constant(context, name);
+                if (global && global->is_const) {
+                    report_error((const ASTNode *)expression,
+                                 "cannot assign to constant '%s'", name);
+                }
+            }
+        }
+        VarTypeNode *target_type = expression_full_type(context, expression);
+        if (!target_type) {
+            report_error((const ASTNode *)asm_node,
+                         "asm output operand must be an addressable variable");
+        }
+        LLVMTypeRef llvm_type = get_llvm_var_type(context, target_type);
+        free_ast((ASTNode *)target_type);
+        LLVMValueRef address = expression_address(context, expression);
+        if (!address) {
+            report_error((const ASTNode *)asm_node,
+                         "asm output operand must be an addressable variable");
+        }
+        int unaligned = expression_address_may_be_unaligned(context, expression);
+        int slot = infos[k].output_slot;
+        output_types[slot] = llvm_type;
+        output_addresses[slot] = address;
+        output_unaligned[slot] = (unsigned char)unaligned;
+        if (operand->kind == ASM_OPERAND_INOUT) {
+            LLVMValueRef initial = LLVMBuildLoad2(
+                context->builder, llvm_type, address, "asm_inout_value");
+            if (unaligned) LLVMSetAlignment(initial, 1);
+            tied_values[tied_cursor++] = initial;
+        }
+    }
+
+    LLVMTypeRef return_type = LLVMVoidTypeInContext(context->context);
+    if (out_count == 1) {
+        return_type = output_types[0];
+    } else if (out_count > 1) {
+        return_type = LLVMStructTypeInContext(context->context, output_types,
+                                              (unsigned)out_count, 0);
+    }
+
+    int argument_count = normal_in_count + tied_in_count;
+    LLVMTypeRef *argument_types = argument_count
+        ? calloc((size_t)argument_count, sizeof(LLVMTypeRef)) : NULL;
+    LLVMValueRef *arguments = argument_count
+        ? calloc((size_t)argument_count, sizeof(LLVMValueRef)) : NULL;
+    if (argument_count && (!argument_types || !arguments)) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    int argument_cursor = 0;
+    for (int k = 0; k < normal_in_count; k++) {
+        arguments[argument_cursor] = normal_values[k];
+        argument_types[argument_cursor] = LLVMTypeOf(normal_values[k]);
+        argument_cursor++;
+    }
+    for (int k = 0; k < tied_in_count; k++) {
+        arguments[argument_cursor] = tied_values[k];
+        argument_types[argument_cursor] = LLVMTypeOf(tied_values[k]);
+        argument_cursor++;
+    }
+
+    LLVMTypeRef asm_type = LLVMFunctionType(
+        return_type, argument_types, (unsigned)argument_count, 0);
+    LLVMValueRef asm_function = LLVMGetInlineAsm(
+        asm_type, template_text, strlen(template_text),
+        constraints.data ? constraints.data : "",
+        constraints.length, 1, 0, LLVMInlineAsmDialectATT, 0);
+    LLVMValueRef call = LLVMBuildCall2(
+        context->builder, asm_type, asm_function, arguments,
+        (unsigned)argument_count, out_count ? "asm_result" : "");
+
+    for (int slot = 0; slot < out_count; slot++) {
+        LLVMValueRef value = out_count == 1
+            ? call
+            : LLVMBuildExtractValue(context->builder, call, (unsigned)slot,
+                                    "asm_output");
+        LLVMValueRef store =
+            LLVMBuildStore(context->builder, value, output_addresses[slot]);
+        if (output_unaligned[slot]) LLVMSetAlignment(store, 1);
+    }
+
+    free(arguments);
+    free(argument_types);
+    free(tied_values);
+    free(normal_values);
+    free(output_unaligned);
+    free(output_addresses);
+    free(output_types);
+    free(constraints.data);
+    free(template_text);
+    free(infos);
+}
+
 static void generate_statement_list(CodeGenContext *context, ASTNode *statement) {
     for (; statement; statement = statement->next) {
         LLVMBasicBlockRef block = LLVMGetInsertBlock(context->builder);
@@ -1536,41 +1985,9 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                 LLVMBuildRet(context->builder, value);
                 break;
             }
-            case NODE_ASM: {
-                // 内联汇编：无操作数、无返回值的 `call void asm sideeffect "..."()`。
-                // 必须带 sideeffect，否则优化器会认为没有输出/内存副作用的汇编可以被删掉。
-                // LLVM 内联汇编串里 `$` 是操作数占位符前缀，字面 `$` 要写成 `$$`；
-                // tap 的 asm! 不支持操作数，所以这里把模板里所有 `$` 转义成 `$$`，
-                // 让用户可以按 AT&T 习惯直接写 `mov $1, %eax`。
-                AsmNode *asm_node = (AsmNode *)statement;
-                const char *source = asm_node->template;
-                size_t source_length = strlen(source);
-                size_t escaped_length = 0;
-                for (size_t i = 0; i < source_length; i++) {
-                    escaped_length += source[i] == '$' ? 2 : 1;
-                }
-                char *escaped = malloc(escaped_length + 1);
-                if (!escaped) {
-                    fprintf(stderr, "Out of memory\n");
-                    exit(1);
-                }
-                size_t out = 0;
-                for (size_t i = 0; i < source_length; i++) {
-                    if (source[i] == '$') escaped[out++] = '$';
-                    escaped[out++] = source[i];
-                }
-                escaped[out] = '\0';
-                LLVMTypeRef asm_type = LLVMFunctionType(
-                    LLVMVoidTypeInContext(context->context), NULL, 0, 0);
-                LLVMValueRef asm_function = LLVMGetInlineAsm(
-                    asm_type, escaped, escaped_length,
-                    "", 0, 1, 0, LLVMInlineAsmDialectATT, 0);
-                free(escaped);
-                LLVMValueRef no_arguments[1];
-                LLVMBuildCall2(context->builder, asm_type, asm_function,
-                               no_arguments, 0, "");
+            case NODE_ASM:
+                generate_inline_asm(context, (AsmNode *)statement);
                 break;
-            }
             case NODE_FUNCTION_CALL: {
                 FunctionCallNode *call = (FunctionCallNode *)statement;
                 if (strcmp(call->name, "assert") == 0) {
@@ -1800,6 +2217,11 @@ void set_codegen_code_model(CodeGenContext *context, LLVMCodeModel code_model) {
 
 void set_codegen_no_red_zone(CodeGenContext *context, int enabled) {
     if (context) context->no_red_zone = enabled;
+}
+
+// 关闭运行时检查与 String 引用计数插桩（--no-runtime-checks）。
+void set_codegen_no_runtime_checks(CodeGenContext *context, int enabled) {
+    if (context) context->no_runtime_checks = enabled;
 }
 
 // 在程序中查找用户声明的 main 函数。
@@ -2591,6 +3013,49 @@ static ConstValue eval_const_scalar(CodeGenContext *context,
             }
             if (is_float_type(target)) {
                 double real = (double)size;
+                if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+                    real = (double)(float)real;
+                }
+                return const_value_float(real);
+            }
+            report_error((const ASTNode *)owner,
+                         "global '%s' initializer type mismatch",
+                         owner ? owner->name : "?");
+            break;
+        }
+        case NODE_ALIGNOF: {
+            AlignofNode *align_expression = (AlignofNode *)expression;
+            validate_var_type(context, align_expression->operand_type);
+            uint64_t alignment = tap_type_alignment(
+                context, align_expression->operand_type);
+            if (is_integer_type(target)) {
+                return const_value_int(const_int_from_u64(
+                    integer_type_bits(target), alignment));
+            }
+            if (is_float_type(target)) {
+                double real = (double)alignment;
+                if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+                    real = (double)(float)real;
+                }
+                return const_value_float(real);
+            }
+            report_error((const ASTNode *)owner,
+                         "global '%s' initializer type mismatch",
+                         owner ? owner->name : "?");
+            break;
+        }
+        case NODE_OFFSETOF: {
+            OffsetofNode *offset_expression = (OffsetofNode *)expression;
+            uint64_t offset = 0;
+            tap_struct_field_offset(context, offset_expression->operand_type,
+                                    offset_expression->field_name,
+                                    (const ASTNode *)owner, &offset);
+            if (is_integer_type(target)) {
+                return const_value_int(const_int_from_u64(
+                    integer_type_bits(target), offset));
+            }
+            if (is_float_type(target)) {
+                double real = (double)offset;
                 if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
                     real = (double)(float)real;
                 }

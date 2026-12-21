@@ -1,0 +1,15 @@
+struct Point {
+    x: i32,
+}
+
+fn main(): i32 {
+    let offset: uint = offsetof(Point, y);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: struct 'Point' has no field 'y'
+- .exit
+1
+-- */
