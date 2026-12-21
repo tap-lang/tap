@@ -10,6 +10,26 @@ static LLVMValueRef promote_variadic_argument(CodeGenContext *context,
                                               ASTNode *expression);
 static LLVMValueRef generate_auto_format_print(CodeGenContext *context,
                                                FunctionCallNode *call);
+// 指针算术 / 指针比较、结构体按字段比较：定义在 generate_expression 之后，
+// 但分发入口要调用，先在这里声明。
+static int is_raw_pointer_type(const VarTypeNode *type);
+static LLVMValueRef generate_pointer_binary(CodeGenContext *context,
+                                            BinaryOpNode *binary,
+                                            const VarTypeNode *left_type,
+                                            const VarTypeNode *right_type,
+                                            int left_is_pointer,
+                                            int right_is_pointer);
+static int value_type_comparable(CodeGenContext *context,
+                                 const VarTypeNode *type);
+static LLVMValueRef emit_typed_equal(CodeGenContext *context,
+                                     const VarTypeNode *type,
+                                     LLVMValueRef left_address,
+                                     LLVMValueRef right_address,
+                                     int is_not_equal);
+static LLVMValueRef generate_struct_equality(CodeGenContext *context,
+                                             BinaryOpNode *binary,
+                                             const VarTypeNode *left_type,
+                                             const VarTypeNode *right_type);
 
 // ============================ 表达式求值 ============================
 //
@@ -192,20 +212,39 @@ LLVMValueRef generate_expression(CodeGenContext *context, ASTNode *expression) {
             if (is_null_literal(binary->left) || is_null_literal(binary->right)) {
                 return generate_null_comparison(context, binary);
             }
-            // 结构体（含降级后的载荷枚举）不能直接参与二元运算。不拦的话会一路走到
-            // icmp/add 上，最后以「LLVM IR verification failed: Invalid operand types」
-            // 的形式漏出来，用户看不到任何有用的信息。String 不是具名结构体类型
+            // 结构体：支持 == / != 的逐字段比较；其他运算仍然拒绝，避免一路走到
+            // icmp/add 上以 LLVM IR 校验失败的形式漏出来。String 不是具名结构体类型
             // （LITERAL_STRING），不受这条影响，它的比较在下面单独处理。
+            // 指针：支持 `p + n`、`p - n`、`p - q` 与指针比较，也在下面单独生成。
             {
                 VarTypeNode *left_full =
                     expression_full_type(context, binary->left);
                 VarTypeNode *right_full =
                     expression_full_type(context, binary->right);
-                int left_aggregate = left_full && left_full->struct_name;
-                int right_aggregate = right_full && right_full->struct_name;
-                free_ast((ASTNode *)left_full);
-                free_ast((ASTNode *)right_full);
+                // `*Point` 也会把结构体名复制到指针节点上，因此必须排除指针/引用/数组，
+                // 否则指针比较会被当成结构体逐字段比较。
+                int left_aggregate = left_full && left_full->struct_name &&
+                                     !left_full->is_pointer &&
+                                     !left_full->is_reference &&
+                                     !left_full->is_array &&
+                                     !left_full->is_function_pointer;
+                int right_aggregate = right_full && right_full->struct_name &&
+                                      !right_full->is_pointer &&
+                                      !right_full->is_reference &&
+                                      !right_full->is_array &&
+                                      !right_full->is_function_pointer;
                 if (left_aggregate || right_aggregate) {
+                    if ((binary->op_type == OP_EQUAL ||
+                         binary->op_type == OP_NOT_EQUAL) &&
+                        left_aggregate && right_aggregate) {
+                        LLVMValueRef result = generate_struct_equality(
+                            context, binary, left_full, right_full);
+                        free_ast((ASTNode *)left_full);
+                        free_ast((ASTNode *)right_full);
+                        return result;
+                    }
+                    free_ast((ASTNode *)left_full);
+                    free_ast((ASTNode *)right_full);
                     if (binary->op_type == OP_EQUAL ||
                         binary->op_type == OP_NOT_EQUAL) {
                         report_error((const ASTNode *)binary,
@@ -214,6 +253,18 @@ LLVMValueRef generate_expression(CodeGenContext *context, ASTNode *expression) {
                     report_error((const ASTNode *)binary,
                         "struct values do not support arithmetic or bitwise operators"); // 中文：结构体不支持算术/位运算
                 }
+                int left_pointer = is_raw_pointer_type(left_full);
+                int right_pointer = is_raw_pointer_type(right_full);
+                if (left_pointer || right_pointer) {
+                    LLVMValueRef result = generate_pointer_binary(
+                        context, binary, left_full, right_full,
+                        left_pointer, right_pointer);
+                    free_ast((ASTNode *)left_full);
+                    free_ast((ASTNode *)right_full);
+                    return result;
+                }
+                free_ast((ASTNode *)left_full);
+                free_ast((ASTNode *)right_full);
             }
             enum LiteralType left_type = expression_type(context, binary->left);
             enum LiteralType right_type = expression_type(context, binary->right);
@@ -1092,10 +1143,23 @@ LLVMValueRef generate_expression_as(CodeGenContext *context, ASTNode *expression
         if (binary->op_type >= OP_ADD && binary->op_type <= OP_MODULO) {
             enum LiteralType left_operand = expression_type(context, binary->left);
             enum LiteralType right_operand = expression_type(context, binary->right);
+            // 指针 / 引用 / 函数指针 / 结构体 / 数组的操作数不能走整数快速路径：
+            // expression_type 对指针返回的是元素类型，直接进 generate_integer_binary
+            // 会把指针值当整数做 sext/zext。交给 generate_expression 的专门分支。
+            VarTypeNode *left_full = expression_full_type(context, binary->left);
+            VarTypeNode *right_full = expression_full_type(context, binary->right);
+            int non_scalar_operand =
+                (left_full && (left_full->is_pointer || left_full->is_function_pointer ||
+                               left_full->is_array || left_full->struct_name)) ||
+                (right_full && (right_full->is_pointer || right_full->is_function_pointer ||
+                                right_full->is_array || right_full->struct_name));
+            free_ast((ASTNode *)left_full);
+            free_ast((ASTNode *)right_full);
             // Do not send string (or other non-integer) arithmetic through the integer
             // fast path. Besides producing invalid pointer arithmetic for `string + int`,
             // that path would bypass the operator-specific diagnostic in generate_expression.
-            if (!is_integer_type(left_operand) || !is_integer_type(right_operand)) {
+            if (non_scalar_operand ||
+                !is_integer_type(left_operand) || !is_integer_type(right_operand)) {
                 enum LiteralType source = expression_type(context, expression);
                 return cast_value(context, generate_expression(context, expression), source, target);
             }
@@ -1699,6 +1763,315 @@ LLVMValueRef generate_integer_binary(CodeGenContext *context, BinaryOpNode *bina
             report_error((const ASTNode *)binary, "unsupported binary operator"); // 中文：不支持的二元操作符
     }
 }
+// 裸数据指针（*T）：排除引用和函数指针，只有它们参与指针算术。
+static int is_raw_pointer_type(const VarTypeNode *type) {
+    return type && type->is_pointer && !type->is_reference &&
+           !type->is_function_pointer && type->element_type;
+}
+
+// 生成 `p + n` / `p - n`：按元素类型缩放（和 C 的指针算术一致），GEP 完成。
+static LLVMValueRef emit_pointer_offset(CodeGenContext *context,
+                                        const VarTypeNode *pointer_type,
+                                        LLVMValueRef pointer, ASTNode *offset_expression,
+                                        int negate, const ASTNode *blame) {
+    enum LiteralType offset_type = expression_type(context, offset_expression);
+    if (!is_integer_type(offset_type)) {
+        report_error(blame, "pointer arithmetic requires an integer offset"); // 中文：指针算术需要整数偏移
+    }
+    LLVMValueRef raw_offset = generate_expression(context, offset_expression);
+    enum LiteralType wide_type =
+        is_unsigned_type(offset_type) ? LITERAL_U64 : LITERAL_I64;
+    LLVMValueRef index = cast_integer(context, raw_offset, offset_type, wide_type);
+    if (negate) {
+        index = LLVMBuildNeg(context->builder, index, "neg_pointer_offset");
+    }
+    LLVMTypeRef element_type =
+        get_llvm_var_type(context, pointer_type->element_type);
+    return LLVMBuildGEP2(context->builder, element_type, pointer, &index, 1,
+                         negate ? "pointer_sub" : "pointer_add");
+}
+
+// 指针参与的二元运算：`p + n`、`n + p`、`p - n`、`p - q`，以及两个指针的比较。
+// 指针算术按元素类型缩放（`*i32 + 1` 前进 4 字节），`p - q` 返回相差的元素个数（i64）。
+static LLVMValueRef generate_pointer_binary(CodeGenContext *context,
+                                            BinaryOpNode *binary,
+                                            const VarTypeNode *left_type,
+                                            const VarTypeNode *right_type,
+                                            int left_is_pointer,
+                                            int right_is_pointer) {
+    enum BinaryOpType op = binary->op_type;
+    if (op == OP_EQUAL || op == OP_NOT_EQUAL || op == OP_LESS_THAN ||
+        op == OP_GREATER_THAN || op == OP_LESS_THAN_OR_EQUAL ||
+        op == OP_GREATER_THAN_OR_EQUAL) {
+        if (!left_is_pointer || !right_is_pointer) {
+            report_error((const ASTNode *)binary,
+                         "cannot compare a pointer with a non-pointer value"); // 中文：指针只能和指针比较
+        }
+        if (!tap_type_equal(left_type, right_type)) {
+            report_error((const ASTNode *)binary,
+                         "cannot compare pointers of different types"); // 中文：不能比较不同类型的指针
+        }
+        LLVMValueRef left = generate_expression(context, binary->left);
+        LLVMValueRef right = generate_expression(context, binary->right);
+        LLVMIntPredicate predicate;
+        switch (op) {
+            case OP_EQUAL: predicate = LLVMIntEQ; break;
+            case OP_NOT_EQUAL: predicate = LLVMIntNE; break;
+            case OP_LESS_THAN: predicate = LLVMIntULT; break;
+            case OP_GREATER_THAN: predicate = LLVMIntUGT; break;
+            case OP_LESS_THAN_OR_EQUAL: predicate = LLVMIntULE; break;
+            default: predicate = LLVMIntUGE; break;
+        }
+        return LLVMBuildICmp(context->builder, predicate, left, right, "pointer_cmp");
+    }
+    if (op == OP_ADD) {
+        if (left_is_pointer && right_is_pointer) {
+            report_error((const ASTNode *)binary, "cannot add two pointers"); // 中文：不能把两个指针相加
+        }
+        const VarTypeNode *pointer_type = left_is_pointer ? left_type : right_type;
+        ASTNode *pointer_expression = left_is_pointer ? binary->left : binary->right;
+        ASTNode *offset_expression = left_is_pointer ? binary->right : binary->left;
+        LLVMValueRef pointer = generate_expression(context, pointer_expression);
+        return emit_pointer_offset(context, pointer_type, pointer,
+                                   offset_expression, 0, (const ASTNode *)binary);
+    }
+    if (op == OP_SUBTRACT) {
+        if (left_is_pointer && !right_is_pointer) {
+            LLVMValueRef pointer = generate_expression(context, binary->left);
+            return emit_pointer_offset(context, left_type, pointer,
+                                       binary->right, 1, (const ASTNode *)binary);
+        }
+        if (left_is_pointer && right_is_pointer) {
+            if (!tap_type_equal(left_type, right_type)) {
+                report_error((const ASTNode *)binary,
+                             "cannot subtract pointers of different types"); // 中文：不能相减不同类型的指针
+            }
+            LLVMValueRef left = generate_expression(context, binary->left);
+            LLVMValueRef right = generate_expression(context, binary->right);
+            LLVMTypeRef ptr_int_type = LLVMIntPtrTypeInContext(
+                context->context, LLVMGetModuleDataLayout(context->module));
+            LLVMValueRef left_int = LLVMBuildPtrToInt(context->builder, left,
+                                                      ptr_int_type, "left_pointer_int");
+            LLVMValueRef right_int = LLVMBuildPtrToInt(context->builder, right,
+                                                       ptr_int_type, "right_pointer_int");
+            LLVMValueRef byte_difference = LLVMBuildSub(
+                context->builder, left_int, right_int, "pointer_byte_difference");
+            LLVMTypeRef i64_type = get_llvm_type(context, LITERAL_I64);
+            unsigned pointer_bits = LLVMGetIntTypeWidth(ptr_int_type);
+            LLVMValueRef difference = byte_difference;
+            if (pointer_bits > 64) {
+                difference = LLVMBuildTrunc(context->builder, byte_difference,
+                                            i64_type, "pointer_difference");
+            } else if (pointer_bits < 64) {
+                difference = LLVMBuildSExt(context->builder, byte_difference,
+                                           i64_type, "pointer_difference");
+            }
+            LLVMTypeRef element_type =
+                get_llvm_var_type(context, left_type->element_type);
+            uint64_t element_size = LLVMStoreSizeOfType(
+                LLVMGetModuleDataLayout(context->module), element_type);
+            if (element_size == 0) {
+                report_error((const ASTNode *)binary,
+                             "cannot subtract pointers to zero-sized elements"); // 中文：不能相减零大小元素的指针
+            }
+            if (element_size == 1) return difference;
+            LLVMValueRef divisor = LLVMConstInt(i64_type, element_size, 0);
+            return LLVMBuildSDiv(context->builder, difference, divisor,
+                                 "pointer_difference_elements");
+        }
+        report_error((const ASTNode *)binary,
+                     "cannot subtract a pointer from an integer"); // 中文：不能用整数减指针
+    }
+    report_error((const ASTNode *)binary,
+                 "pointer values only support addition/subtraction with an integer and comparisons"); // 中文：指针只支持与整数的加减和比较
+}
+
+// 值类型能否逐字段/逐元素比较：String、owned 类型和载荷枚举的未激活载荷不能按位比较。
+static int value_type_comparable(CodeGenContext *context,
+                                 const VarTypeNode *type) {
+    if (!type) return 0;
+    if (type->is_array) return value_type_comparable(context, type->element_type);
+    if (type->is_pointer || type->is_function_pointer) return 1;
+    if (type->struct_name) {
+        StructNode *struct_node = tap_find_struct(context->program, type->struct_name);
+        if (!struct_node || struct_node->is_tagged_enum || struct_node->is_owned) {
+            return 0;
+        }
+        for (ASTNode *field = struct_node->fields; field; field = field->next) {
+            if (!value_type_comparable(context,
+                                       ((StructFieldNode *)field)->field_type)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    if (type->enum_name) return 1;
+    if (type->type == LITERAL_STRING || type->type == LITERAL_VOID ||
+        type->type == LITERAL_NULL) {
+        return 0;
+    }
+    return type->type == LITERAL_C_STRING || is_integer_type(type->type) ||
+           is_float_type(type->type);
+}
+
+// 比较两个同类型值（地址形式）：逐字段、逐数组元素递归，全部相等才相等。
+// `is_not_equal` 直接映射成对应字段的 != / fcmp ONE，保持与标量比较一致的 NaN 语义。
+static LLVMValueRef emit_typed_equal(CodeGenContext *context,
+                                     const VarTypeNode *type,
+                                     LLVMValueRef left_address,
+                                     LLVMValueRef right_address,
+                                     int is_not_equal) {
+    LLVMTypeRef bool_type = LLVMInt1TypeInContext(context->context);
+    if (type->is_array) {
+        LLVMTypeRef array_type = get_llvm_var_type(context, type);
+        LLVMTypeRef i64_type = get_llvm_type(context, LITERAL_I64);
+        LLVMValueRef accumulator =
+            create_entry_alloca(context, bool_type, "compare_array_accumulator");
+        LLVMBuildStore(context->builder,
+                       LLVMConstInt(bool_type, 1, 0), accumulator);
+        if (type->array_length == 0) {
+            return LLVMBuildLoad2(context->builder, bool_type, accumulator,
+                                  "compare_empty_array");
+        }
+        LLVMValueRef index_slot =
+            create_entry_alloca(context, i64_type, "compare_array_index");
+        LLVMBuildStore(context->builder, LLVMConstInt(i64_type, 0, 0), index_slot);
+        LLVMValueRef function = LLVMGetBasicBlockParent(
+            LLVMGetInsertBlock(context->builder));
+        LLVMBasicBlockRef condition_block = LLVMAppendBasicBlockInContext(
+            context->context, function, "compare_array_condition");
+        LLVMBasicBlockRef body_block = LLVMAppendBasicBlockInContext(
+            context->context, function, "compare_array_body");
+        LLVMBasicBlockRef end_block = LLVMAppendBasicBlockInContext(
+            context->context, function, "compare_array_end");
+        LLVMBuildBr(context->builder, condition_block);
+
+        LLVMPositionBuilderAtEnd(context->builder, condition_block);
+        LLVMValueRef index = LLVMBuildLoad2(
+            context->builder, i64_type, index_slot, "compare_index_value");
+        LLVMValueRef in_range = LLVMBuildICmp(
+            context->builder, LLVMIntULT, index,
+            LLVMConstInt(i64_type, type->array_length, 0),
+            "compare_index_in_range");
+        LLVMBuildCondBr(context->builder, in_range, body_block, end_block);
+
+        LLVMPositionBuilderAtEnd(context->builder, body_block);
+        LLVMValueRef zero = LLVMConstInt(i64_type, 0, 0);
+        LLVMValueRef indices[2] = {zero, index};
+        LLVMValueRef left_element = LLVMBuildGEP2(
+            context->builder, array_type, left_address, indices, 2,
+            "compare_left_element");
+        LLVMValueRef right_element = LLVMBuildGEP2(
+            context->builder, array_type, right_address, indices, 2,
+            "compare_right_element");
+        LLVMValueRef element_equal = emit_typed_equal(
+            context, type->element_type, left_element, right_element, is_not_equal);
+        LLVMValueRef accumulated = LLVMBuildLoad2(
+            context->builder, bool_type, accumulator, "compare_accumulated");
+        LLVMBuildStore(
+            context->builder,
+            LLVMBuildAnd(context->builder, accumulated, element_equal,
+                         "compare_accumulated_next"),
+            accumulator);
+        LLVMValueRef next_index = LLVMBuildAdd(
+            context->builder, index, LLVMConstInt(i64_type, 1, 0),
+            "compare_index_next");
+        LLVMBuildStore(context->builder, next_index, index_slot);
+        LLVMBuildBr(context->builder, condition_block);
+
+        LLVMPositionBuilderAtEnd(context->builder, end_block);
+        return LLVMBuildLoad2(context->builder, bool_type, accumulator,
+                              "compare_array_result");
+    }
+    // 指针/引用/函数指针先于 struct_name 判断：`*Point` 节点同样带 struct_name，
+    // 但它要按指针比较，不能递归比较指向的结构体字段。
+    if (type->is_pointer || type->is_function_pointer || type->is_reference ||
+        type->type == LITERAL_C_STRING) {
+        LLVMTypeRef pointer_llvm_type = get_llvm_var_type(context, type);
+        LLVMValueRef left = LLVMBuildLoad2(context->builder, pointer_llvm_type,
+                                           left_address, "compare_left_value");
+        LLVMValueRef right = LLVMBuildLoad2(context->builder, pointer_llvm_type,
+                                            right_address, "compare_right_value");
+        return LLVMBuildICmp(context->builder,
+                             is_not_equal ? LLVMIntNE : LLVMIntEQ,
+                             left, right, "compare_pointer_result");
+    }
+    if (type->struct_name) {
+        StructNode *struct_node = tap_find_struct(context->program, type->struct_name);
+        if (!struct_node) {
+            report_error((const ASTNode *)NULL,
+                         "undefined struct type '%s'", type->struct_name);
+        }
+        LLVMTypeRef struct_type =
+            get_llvm_struct_type_by_name(context, struct_node->name);
+        LLVMValueRef result = LLVMConstInt(bool_type, 1, 0);
+        unsigned index = 0;
+        for (ASTNode *field_node = struct_node->fields; field_node;
+             field_node = field_node->next, index++) {
+            StructFieldNode *field = (StructFieldNode *)field_node;
+            LLVMValueRef left_field = LLVMBuildStructGEP2(
+                context->builder, struct_type, left_address, index,
+                "compare_left_field");
+            LLVMValueRef right_field = LLVMBuildStructGEP2(
+                context->builder, struct_type, right_address, index,
+                "compare_right_field");
+            LLVMValueRef field_equal = emit_typed_equal(
+                context, field->field_type, left_field, right_field, is_not_equal);
+            result = LLVMBuildAnd(context->builder, result, field_equal,
+                                  "compare_field_result");
+        }
+        return result;
+    }
+    LLVMTypeRef llvm_type = get_llvm_var_type(context, type);
+    LLVMValueRef left = LLVMBuildLoad2(context->builder, llvm_type,
+                                       left_address, "compare_left_value");
+    LLVMValueRef right = LLVMBuildLoad2(context->builder, llvm_type,
+                                        right_address, "compare_right_value");
+    if (type->type == LITERAL_C_STRING || type->is_pointer ||
+        type->is_function_pointer || type->is_reference) {
+        return LLVMBuildICmp(context->builder,
+                             is_not_equal ? LLVMIntNE : LLVMIntEQ,
+                             left, right, "compare_pointer_result");
+    }
+    if (is_float_type(type->type)) {
+        return LLVMBuildFCmp(context->builder,
+                             is_not_equal ? LLVMRealONE : LLVMRealOEQ,
+                             left, right, "compare_float_result");
+    }
+    return LLVMBuildICmp(context->builder,
+                         is_not_equal ? LLVMIntNE : LLVMIntEQ,
+                         left, right, "compare_integer_result");
+}
+
+// 结构体 `==` / `!=`：两边先各自求值一次存进临时槽，再逐字段比较。
+static LLVMValueRef generate_struct_equality(CodeGenContext *context,
+                                             BinaryOpNode *binary,
+                                             const VarTypeNode *left_type,
+                                             const VarTypeNode *right_type) {
+    if (!tap_type_equal(left_type, right_type)) {
+        report_error((const ASTNode *)binary,
+                     "cannot compare values of different struct types"); // 中文：不能比较不同类型的结构体
+    }
+    if (!value_type_comparable(context, left_type)) {
+        report_error((const ASTNode *)binary,
+                     "struct values cannot be compared directly; compare their fields one by one"); // 中文：结构体不能直接比较，逐字段比较
+    }
+    int is_not_equal = binary->op_type == OP_NOT_EQUAL;
+    LLVMValueRef left_value =
+        generate_expression_for_type(context, binary->left, left_type);
+    LLVMValueRef right_value =
+        generate_expression_for_type(context, binary->right, left_type);
+    LLVMTypeRef llvm_type = get_llvm_var_type(context, left_type);
+    LLVMValueRef left_slot =
+        create_entry_alloca(context, llvm_type, "compare_left_slot");
+    LLVMValueRef right_slot =
+        create_entry_alloca(context, llvm_type, "compare_right_slot");
+    LLVMBuildStore(context->builder, left_value, left_slot);
+    LLVMBuildStore(context->builder, right_value, right_slot);
+    return emit_typed_equal(context, left_type, left_slot, right_slot,
+                            is_not_equal);
+}
+
 // 生成浮点二元运算与比较。比较使用 ordered 谓词，NaN 参与比较时结果为 false。
 LLVMValueRef generate_float_binary(CodeGenContext *context, BinaryOpNode *binary,
                                           enum LiteralType operand_type) {
@@ -1957,6 +2330,17 @@ LLVMValueRef generate_cast_expression(CodeGenContext *context, CastNode *cast) {
                 return LLVMConstIntToPtr(integer, pointer_type);
             }
             return integer;
+        }
+    }
+
+    // 字符串字面量直接转成指针：字面量本身就在只读数据里，直接给数据首地址。
+    // 之前这里落到通用路径，先生成 { data, length } 再被当成整数截断/扩展，
+    // 产出非法 IR（或引用未定义的 __tap_parse_u64）。目标为 c_string 或任意 *T 都成立。
+    if (cast->expression && cast->expression->type == NODE_LITERAL) {
+        LiteralNode *literal = (LiteralNode *)cast->expression;
+        if (literal->literal_type == LITERAL_STRING && target_is_pointer) {
+            return string_constant_data(context, literal->value.string_value,
+                                        literal->string_length, NULL);
         }
     }
 

@@ -94,6 +94,25 @@ const GREETING: String = "hello, tap";
 （`GREETING.len()`、`conf.GREETING.len()` 都行）。
 用例见 [`string_constants.tp`](../tests/run-pass/types/string_constants.tp)。
 
+顶层 `const` / 顶层 `let` 的初始化器都按**常量表达式**求值（编译期完成，不生成运行时代码）：
+
+- 整数/浮点算术、取模、位运算、移位、比较、`&&` / `||`、一元负号；
+- `sizeof(T)`、显式 `as` 转换（整数↔整数/浮点、整数→指针、`null` → 指针）；
+- 引用前面声明过的 `const`（含数组/结构体/字符串常量），循环引用、除零、移位越界都会在编译期报错；
+- 指针字面量（`0x1000 as *u8`、`"hi" as *u8`）、字符串、`c_string`、数组字面量（含 `[v; N]`）、
+  结构体字面量（字段递归常量）。
+
+```text
+const PAGE: u64 = 4096;
+const STACK: u64 = PAGE * 4;
+const MASK: u32 = (1 << 8) | 3;
+const SIZE: u64 = sizeof(u64) * 2;
+const IS_BIG: bool = STACK > PAGE;
+const RAW: *u8 = "hi" as *u8;
+```
+
+用例见 [`const_expressions.tp`](../tests/run-pass/types/const_expressions.tp)。
+
 ### 顶层可变全局变量
 
 顶层 `let` 声明可变全局变量，必须显式写类型；`pub` 控制跨模块可见：
@@ -105,8 +124,9 @@ let POINT: Point = Point { x: 1, y: 2 };
 let CURSOR: *u8 = null;
 ```
 
-- 初始化器必须是编译期常量：标量/枚举字面量、`null` 或整数常量 cast 出来的指针、
-  数组字面量、结构体字面量（字段递归常量）。
+- 初始化器必须是编译期常量表达式（规则同上一节 `const`）：字面量、算术/位运算/移位/比较、
+  `sizeof`、`as` 转换、引用其他 `const`、`null` 或常量 cast 出来的指针、数组字面量、结构体字面量。
+  可变全局不能在常量表达式里被引用（`cannot use mutable global 'X' in a constant expression`）。
 - 全局变量可读写、可取地址（`&TABLE[1]`、`&POINT.x`）、可传 `&mut` 借用；
   整个数组不能整体赋值（`TABLE = [...]` 报错），要逐元素改。
 - 可变全局不能包含 `String`（报 `mutable global 'X' cannot contain String values`）。
@@ -300,8 +320,12 @@ let number: Box<i32> = Box<i32> { value: 42 };
   **是固定长度数组**（含多维和结构体元素）：`struct Buf { data: [i32; 4] }` 可以用
   `Buf { data: [1, 2, 3, 4] }` 或 `Buf { data: arr }` 初始化，也能整体赋值 `b.data = arr`
   和逐元素写 `b.data[0] = 9`。
-- **结构体不能直接用 `==` / `!=` 比较**（`String` 除外，它按内容比较），要逐字段比。
-  载荷枚举同理，它降级后就是结构体。
+- **结构体支持 `==` / `!=`**：逐字段、逐数组元素递归比较（嵌套结构体、数组字段、浮点、指针字段
+  都支持；浮点按 ordered 比较，NaN 时 `==` 为 false、`!=` 为 true）。
+  含 `String` 字段、`owned` 类型字段或载荷枚举字段的结构体仍然不能直接比较，会报
+  `struct values cannot be compared directly; compare their fields one by one`；
+  比较两个不同的结构体类型报 `cannot compare values of different struct types`。
+  用例见 [`struct_equality.tp`](../tests/run-pass/types/struct_equality.tp)。
 - **布局遵循 C ABI**：字段按声明顺序排列、按自然对齐插入填充、末尾补齐到最大字段对齐；
   布局按目标 DataLayout 计算，所以 `--target x86_64-unknown-none` 与宿主上一致（x86_64 SysV）。
   `sizeof(T)` 给出完整大小；字段偏移可以用 `((&s.field) as u64) - ((&s) as u64)` 验证。
@@ -608,6 +632,25 @@ print("{}\n", *p);      // 5
 `0x3F8 as *u8` 可以直接访问物理地址。指针之间 `p as *u8` 是恒等转换（LLVM 不透明指针）。
 `null as *T` 得到空指针。注意 `&` 优先级低于 `as`，函数地址转整数要写 `(&handler) as u64`。
 浮点不能转指针。详见 [tap-syntax.md](tap-syntax.md) 3.3 节。
+
+**指针算术与比较**：裸数据指针 `*T`（不含 `&T` 借用和函数指针）支持
+
+- `p + n`、`n + p`、`p - n`：按元素大小缩放（`*i32 + 1` 前进 4 字节，`*u64 + 1` 前进 8 字节），
+  `n` 必须是有符号/无符号整数；结果仍是 `*T`；
+- `p - q`：同类型指针之差，返回 `i64` 的元素个数（`*T` 为 0 大小时报错）；
+- `== != < > <= >=`：同类型指针按地址做无符号比较；指针和非指针比较、不同类型指针比较、
+  `p + p`、整数减指针都会报错。
+
+```text
+let arr: [i32; 4] = [10, 20, 30, 40];
+let p: *i32 = &arr[0];
+let q: *i32 = p + 2;       // q[0] == 30
+let d: i64 = q - p;        // 2
+```
+
+字符串字面量可以直接 `as` 成指针 / `c_string`：`let bytes: *u8 = "hi" as *u8;`
+指向只读数据首地址（和 `"hi" as c_string` 一样，不复制）。用例见
+[`pointer_arithmetic.tp`](../tests/run-pass/types/pointer_arithmetic.tp)。
 
 **`volatile` 读写**（MMIO、寄存器、DMA 缓冲区）用指针内建方法：
 

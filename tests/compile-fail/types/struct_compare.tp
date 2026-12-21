@@ -1,12 +1,12 @@
-// 结构体不能直接比较。以前这种写法会一路走到 LLVM 的 icmp 上，以
-// 「LLVM IR verification failed: Invalid operand types for ICmp instruction」加一段
-// IR 的形式漏出来；现在在前端拦掉，并指出要逐字段比较。
+// 结构体字段里有 String（引用计数类型）时仍不能直接比较：
+// 逐字段比较无法安全处理 String 的所有权语义，仍然要求用户自己写比较逻辑。
+// 纯标量 / 数组 / 嵌套结构体的逐字段比较见 run-pass/types/struct_equality.tp。
 
-struct Point { x: i32, y: i32 }
+struct Person { name: String, age: i32 }
 
 fn main(): i32 {
-    let a: Point = Point { x: 1, y: 2 };
-    let b: Point = Point { x: 1, y: 2 };
+    let a: Person = Person { name: "ann", age: 1 };
+    let b: Person = Person { name: "ann", age: 1 };
     if (a == b) {
         print("eq\n");
     }

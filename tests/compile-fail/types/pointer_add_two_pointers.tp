@@ -1,0 +1,14 @@
+// 两个指针不能相加。
+fn main(): i32 {
+    let value: i32 = 1;
+    let p: *i32 = &value;
+    let bad: *i32 = p + p;
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: cannot add two pointers
+- .exit
+1
+-- */

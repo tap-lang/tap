@@ -1,0 +1,14 @@
+// 常量表达式里的除零在编译期报错，不能生成会崩溃的常量。
+const BAD: i32 = 10 / 0;
+
+fn main(): i32 {
+    print("{}", BAD);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: division by zero in constant expression
+- .exit
+1
+-- */

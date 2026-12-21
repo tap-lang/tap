@@ -127,6 +127,12 @@ static int reference_assignable_to(
     return 0;
 }
 
+// 裸数据指针（*T）：指针算术只对它们生效，引用和函数指针不参与。
+static int infer_is_raw_pointer(const VarTypeNode *type) {
+    return type && type->is_pointer && !type->is_reference &&
+           !type->is_function_pointer && type->element_type;
+}
+
 // 源类型能否写进指针 / 借用目标。
 //
 // 除了完全相等，还允许 `&mut T` → `&T` 的能力收窄。规则只写一份
@@ -235,6 +241,13 @@ int expression_assignable_to(CodeGenContext *context, ASTNode *expression,
             const VarTypeNode *element_type =
                 indexed_value_type(context, expression);
             return element_type && pointer_assignable(element_type, target_type);
+        }
+        if (expression && expression->type == NODE_BINARY_OP) {
+            // 指针算术（`p + n`、`p - n`）的结果类型由二元表达式推断给出。
+            VarTypeNode *source_type = expression_full_type(context, expression);
+            int result = source_type && pointer_assignable(source_type, target_type);
+            free_ast((ASTNode *)source_type);
+            return result;
         }
         return 0;
     }
@@ -601,8 +614,60 @@ static VarTypeNode *compute_expression_full_type(
         }
         case NODE_SIZEOF:
             return create_var_type(LITERAL_UINT);
-        case NODE_BINARY_OP:
+        case NODE_BINARY_OP: {
+            BinaryOpNode *binary = (BinaryOpNode *)expression;
+            if (binary->op_type >= OP_EQUAL &&
+                binary->op_type <= OP_GREATER_THAN_OR_EQUAL) {
+                return create_var_type(LITERAL_BOOL);
+            }
+            if (binary->op_type == OP_ADD || binary->op_type == OP_SUBTRACT) {
+                VarTypeNode *left = expression_full_type(context, binary->left);
+                VarTypeNode *right = expression_full_type(context, binary->right);
+                int left_pointer = infer_is_raw_pointer(left);
+                int right_pointer = infer_is_raw_pointer(right);
+                if (binary->op_type == OP_ADD) {
+                    if (left_pointer && right && !right_pointer &&
+                        is_integer_type(right->type)) {
+                        VarTypeNode *result = tap_type_clone(left);
+                        free_ast((ASTNode *)left);
+                        free_ast((ASTNode *)right);
+                        return result;
+                    }
+                    if (right_pointer && left && !left_pointer &&
+                        is_integer_type(left->type)) {
+                        VarTypeNode *result = tap_type_clone(right);
+                        free_ast((ASTNode *)left);
+                        free_ast((ASTNode *)right);
+                        return result;
+                    }
+                } else {
+                    if (left_pointer && right && !right_pointer &&
+                        is_integer_type(right->type)) {
+                        VarTypeNode *result = tap_type_clone(left);
+                        free_ast((ASTNode *)left);
+                        free_ast((ASTNode *)right);
+                        return result;
+                    }
+                    if (left_pointer && right_pointer) {
+                        free_ast((ASTNode *)left);
+                        free_ast((ASTNode *)right);
+                        return create_var_type(LITERAL_I64);
+                    }
+                }
+                // 非法组合（`p + p`、`1 - p`、指针减非整数）仍按指针结果类型推断，
+                // 让 codegen 的 generate_pointer_binary 给出具体诊断，而不是提前退化成
+                // 一句含糊的「pointer expression type mismatch」。
+                if (left_pointer || right_pointer) {
+                    VarTypeNode *result = tap_type_clone(left_pointer ? left : right);
+                    free_ast((ASTNode *)left);
+                    free_ast((ASTNode *)right);
+                    return result;
+                }
+                free_ast((ASTNode *)left);
+                free_ast((ASTNode *)right);
+            }
             return create_var_type(expression_type(context, expression));
+        }
         case NODE_REFERENCE: {
             VarTypeNode *target = infer_reference_type(
                 context, (const ReferenceNode *)expression);
@@ -842,6 +907,41 @@ enum LiteralType expression_type(CodeGenContext *context, ASTNode *expression) {
             }
             if (binary->op_type == OP_AND || binary->op_type == OP_OR) {
                 return LITERAL_BOOL;
+            }
+            if (binary->op_type == OP_ADD || binary->op_type == OP_SUBTRACT) {
+                VarTypeNode *left_full =
+                    expression_full_type(context, binary->left);
+                VarTypeNode *right_full =
+                    expression_full_type(context, binary->right);
+                int left_pointer = infer_is_raw_pointer(left_full);
+                int right_pointer = infer_is_raw_pointer(right_full);
+                if (binary->op_type == OP_ADD &&
+                    ((left_pointer && right_full && !right_pointer &&
+                      is_integer_type(right_full->type)) ||
+                     (right_pointer && left_full && !left_pointer &&
+                      is_integer_type(left_full->type)))) {
+                    enum LiteralType result =
+                        left_pointer ? left_full->type : right_full->type;
+                    free_ast((ASTNode *)left_full);
+                    free_ast((ASTNode *)right_full);
+                    return result;
+                }
+                if (binary->op_type == OP_SUBTRACT && left_pointer &&
+                    right_full && !right_pointer &&
+                    is_integer_type(right_full->type)) {
+                    enum LiteralType result = left_full->type;
+                    free_ast((ASTNode *)left_full);
+                    free_ast((ASTNode *)right_full);
+                    return result;
+                }
+                if (binary->op_type == OP_SUBTRACT && left_pointer &&
+                    right_pointer) {
+                    free_ast((ASTNode *)left_full);
+                    free_ast((ASTNode *)right_full);
+                    return LITERAL_I64;
+                }
+                free_ast((ASTNode *)left_full);
+                free_ast((ASTNode *)right_full);
             }
             enum LiteralType left_type = expression_type(context, binary->left);
             enum LiteralType right_type = expression_type(context, binary->right);

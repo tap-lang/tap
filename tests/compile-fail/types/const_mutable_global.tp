@@ -1,0 +1,15 @@
+// 常量表达式不能引用顶层可变全局。
+let BASE: i32 = 5;
+const BAD: i32 = BASE + 1;
+
+fn main(): i32 {
+    print("{}", BAD);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: cannot use mutable global 'BASE' in a constant expression
+- .exit
+1
+-- */

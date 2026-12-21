@@ -1,0 +1,62 @@
+// 裸指针算术与比较：p + n / n + p / p - n / p - q、指针比较、
+// 字符串字面量直接转指针、指针到结构体比较与步进。
+import std.io.printf;
+
+struct Point { x: i32, y: i32 }
+
+fn main(): i32 {
+    let arr: [i32; 4] = [10, 20, 30, 40];
+    let p: *i32 = &arr[0];
+    let q: *i32 = p + 2;
+    printf("%d %d\n", q[0], q[-1]);
+
+    let d: i64 = q - p;
+    printf("%lld\n", d);
+
+    let r: *i32 = 3 + p;
+    printf("%d\n", r[0]);
+
+    let back: *i32 = q - 1;
+    printf("%d\n", back[0]);
+
+    printf("%d %d %d %d %d %d\n",
+           p == q, p != q, p < q, q > p, p <= p, q >= p);
+
+    // 按元素大小缩放：*u64 每步 8 字节
+    let words: [u64; 3] = [100, 200, 300];
+    let wp: *u64 = &words[0];
+    let wq: *u64 = wp + 2;
+    printf("%llu %lld\n", wq[0], wq - wp);
+
+    // 字符串字面量直接转指针 / c_string
+    let bytes: *u8 = "hi" as *u8;
+    printf("%d %d\n", bytes[0], bytes[1]);
+    let cs: c_string = "tap" as c_string;
+    printf("%s\n", cs);
+
+    // 指向结构体的指针：比较的是地址，不是结构体内容
+    let a: Point = Point { x: 1, y: 2 };
+    let b: Point = Point { x: 1, y: 2 };
+    let pa: *Point = &a;
+    let pb: *Point = &b;
+    printf("%d %d\n", pa == pb, pa != pb);
+    let next: *Point = pa + 1;
+    printf("%lld\n", next - pa);
+    return 0;
+}
+
+/** -- test
+- .stdout
+30 20
+2
+40
+20
+0 1 1 1 1 1
+300 2
+104 105
+tap
+0 1
+1
+- .exit
+0
+-- */

@@ -1,0 +1,16 @@
+// 指针只能和指针比较。
+fn main(): i32 {
+    let value: i32 = 1;
+    let p: *i32 = &value;
+    if (p == 1) {
+        print("eq\n");
+    }
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: cannot compare a pointer with a non-pointer value
+- .exit
+1
+-- */

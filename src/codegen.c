@@ -1638,94 +1638,1060 @@ static int global_pointer_type(const VarTypeNode *type) {
            (type->is_pointer || type->is_function_pointer);
 }
 
-static LLVMValueRef global_initializer_value(
-    CodeGenContext *context, VarDeclNode *variable, ASTNode *expression,
-    const VarTypeNode *type) {
+// ============================ 编译期常量求值 ============================
+//
+// 顶层 const / let 的初始化器必须是编译期常量。以前只接受字面量（外加一种
+// `整数 as *T` 的特例），`const STACK: u64 = PAGE * 4;` 或 `-100` 都会被拒。
+// 这里实现一个小型常量求值器：整数运算（最高 128 位，自己算，不依赖 LLVM
+// 的常量折叠 C API）、浮点运算、cast、引用其他 const、sizeof，以及数组/结构体
+// 字面量的递归求值。
+//
+// ConstInt 用 5 个 32 位小端 limb 保存（多出的一位留给长除法的移位进位），
+// bits 记录有效位宽并负责截断/符号扩展。
+
+typedef struct {
+    unsigned bits;      // 1..128
+    uint32_t word[5];   // 小端，32 位一组；word[4] 仅内部临时使用
+} ConstInt;
+
+static void const_int_normalize(ConstInt *value) {
+    unsigned used = (value->bits + 31) / 32;
+    for (unsigned i = used; i < 5; i++) value->word[i] = 0;
+    if (used > 0 && value->bits % 32 != 0) {
+        uint32_t mask = (uint32_t)((1ULL << (value->bits % 32)) - 1);
+        value->word[used - 1] &= mask;
+    }
+}
+
+static ConstInt const_int_from_u64(unsigned bits, uint64_t value) {
+    ConstInt result;
+    memset(&result, 0, sizeof(result));
+    result.bits = bits;
+    result.word[0] = (uint32_t)value;
+    result.word[1] = (uint32_t)(value >> 32);
+    const_int_normalize(&result);
+    return result;
+}
+
+// 十进制文本 → ConstInt；允许前导负号。超出位宽的部分按模 2^bits 截断。
+static ConstInt const_int_from_text(unsigned bits, const char *text) {
+    ConstInt result;
+    memset(&result, 0, sizeof(result));
+    result.bits = bits;
+    if (!text) return result;
+    const char *cursor = text;
+    int negative = 0;
+    if (*cursor == '-') {
+        negative = 1;
+        cursor++;
+    }
+    for (; *cursor; cursor++) {
+        if (*cursor < '0' || *cursor > '9') continue;
+        uint64_t carry = (uint64_t)(*cursor - '0');
+        for (int i = 0; i < 5; i++) {
+            uint64_t current = (uint64_t)result.word[i] * 10 + carry;
+            result.word[i] = (uint32_t)current;
+            carry = current >> 32;
+        }
+    }
+    const_int_normalize(&result);
+    if (negative) {
+        uint64_t carry = 1;
+        for (int i = 0; i < 5; i++) {
+            uint64_t current = (uint64_t)(uint32_t)(~result.word[i]) + carry;
+            result.word[i] = (uint32_t)current;
+            carry = current >> 32;
+        }
+        const_int_normalize(&result);
+    }
+    return result;
+}
+
+static int const_int_get_bit(const ConstInt *value, unsigned index) {
+    if (index >= value->bits) return 0;
+    return (value->word[index / 32] >> (index % 32)) & 1u;
+}
+
+static void const_int_set_bit(ConstInt *value, unsigned index) {
+    if (index >= value->bits) return;
+    value->word[index / 32] |= 1u << (index % 32);
+}
+
+static int const_int_is_zero(const ConstInt *value) {
+    for (int i = 0; i < 5; i++) {
+        if (value->word[i] != 0) return 0;
+    }
+    return 1;
+}
+
+static int const_int_is_negative(const ConstInt *value) {
+    return value->bits > 0 && const_int_get_bit(value, value->bits - 1);
+}
+
+static ConstInt const_int_add(ConstInt left, ConstInt right) {
+    ConstInt result = left;
+    uint64_t carry = 0;
+    for (int i = 0; i < 5; i++) {
+        uint64_t sum = (uint64_t)left.word[i] + right.word[i] + carry;
+        result.word[i] = (uint32_t)sum;
+        carry = sum >> 32;
+    }
+    const_int_normalize(&result);
+    return result;
+}
+
+static ConstInt const_int_sub(ConstInt left, ConstInt right) {
+    ConstInt result = left;
+    int64_t borrow = 0;
+    for (int i = 0; i < 5; i++) {
+        int64_t difference = (int64_t)left.word[i] - (int64_t)right.word[i] - borrow;
+        result.word[i] = (uint32_t)difference;
+        borrow = difference < 0 ? 1 : 0;
+    }
+    const_int_normalize(&result);
+    return result;
+}
+
+static ConstInt const_int_neg(ConstInt value) {
+    ConstInt zero = const_int_from_u64(value.bits, 0);
+    return const_int_sub(zero, value);
+}
+
+static ConstInt const_int_and(ConstInt left, ConstInt right) {
+    ConstInt result = left;
+    for (int i = 0; i < 5; i++) result.word[i] = left.word[i] & right.word[i];
+    const_int_normalize(&result);
+    return result;
+}
+
+static ConstInt const_int_or(ConstInt left, ConstInt right) {
+    ConstInt result = left;
+    for (int i = 0; i < 5; i++) result.word[i] = left.word[i] | right.word[i];
+    const_int_normalize(&result);
+    return result;
+}
+
+static ConstInt const_int_xor(ConstInt left, ConstInt right) {
+    ConstInt result = left;
+    for (int i = 0; i < 5; i++) result.word[i] = left.word[i] ^ right.word[i];
+    const_int_normalize(&result);
+    return result;
+}
+
+static ConstInt const_int_mul(ConstInt left, ConstInt right) {
+    uint32_t words[5] = {0, 0, 0, 0, 0};
+    for (int i = 0; i < 5; i++) {
+        uint64_t carry = 0;
+        for (int j = 0; i + j < 5; j++) {
+            uint64_t current = (uint64_t)words[i + j] +
+                               (uint64_t)left.word[i] * right.word[j] + carry;
+            words[i + j] = (uint32_t)current;
+            carry = current >> 32;
+        }
+    }
+    ConstInt result;
+    memset(&result, 0, sizeof(result));
+    result.bits = left.bits;
+    for (int i = 0; i < 5; i++) result.word[i] = words[i];
+    const_int_normalize(&result);
+    return result;
+}
+
+static ConstInt const_int_shl(ConstInt value, unsigned amount) {
+    ConstInt result;
+    memset(&result, 0, sizeof(result));
+    result.bits = value.bits;
+    unsigned word_shift = amount / 32;
+    unsigned bit_shift = amount % 32;
+    for (int i = 4; i >= 0; i--) {
+        int source = i - (int)word_shift;
+        if (source < 0) continue;
+        uint32_t shifted = value.word[source] << bit_shift;
+        if (bit_shift != 0 && source - 1 >= 0) {
+            shifted |= value.word[source - 1] >> (32 - bit_shift);
+        }
+        result.word[i] = shifted;
+    }
+    const_int_normalize(&result);
+    return result;
+}
+
+static ConstInt const_int_lshr(ConstInt value, unsigned amount) {
+    ConstInt result;
+    memset(&result, 0, sizeof(result));
+    result.bits = value.bits;
+    unsigned word_shift = amount / 32;
+    unsigned bit_shift = amount % 32;
+    for (int i = 0; i < 5; i++) {
+        unsigned source = (unsigned)i + word_shift;
+        if (source >= 5) continue;
+        uint32_t shifted = value.word[source] >> bit_shift;
+        if (bit_shift != 0 && source + 1 < 5) {
+            shifted |= value.word[source + 1] << (32 - bit_shift);
+        }
+        result.word[i] = shifted;
+    }
+    const_int_normalize(&result);
+    return result;
+}
+
+static ConstInt const_int_ashr(ConstInt value, unsigned amount) {
+    if (!const_int_is_negative(&value) || amount == 0) {
+        return const_int_lshr(value, amount);
+    }
+    ConstInt result = const_int_lshr(value, amount);
+    for (unsigned i = value.bits - amount; i < value.bits; i++) {
+        const_int_set_bit(&result, i);
+    }
+    const_int_normalize(&result);
+    return result;
+}
+
+static int const_int_cmp_unsigned(ConstInt left, ConstInt right) {
+    for (int i = 4; i >= 0; i--) {
+        if (left.word[i] != right.word[i]) {
+            return left.word[i] < right.word[i] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+static int const_int_cmp(ConstInt left, ConstInt right, int is_signed) {
+    if (is_signed) {
+        int left_negative = const_int_is_negative(&left);
+        int right_negative = const_int_is_negative(&right);
+        if (left_negative != right_negative) return left_negative ? -1 : 1;
+    }
+    return const_int_cmp_unsigned(left, right);
+}
+
+static void const_int_udivrem(ConstInt dividend, ConstInt divisor,
+                              ConstInt *quotient, ConstInt *remainder) {
+    unsigned bits = dividend.bits;
+    unsigned work_bits = bits + 1; // 多一位给移位进位；bits<=128 时最多 129 位
+    ConstInt quotient_value = const_int_from_u64(bits, 0);
+    ConstInt remainder_value = const_int_from_u64(work_bits, 0);
+    ConstInt wide_divisor = divisor;
+    wide_divisor.bits = work_bits;
+    for (int i = (int)bits - 1; i >= 0; i--) {
+        remainder_value = const_int_shl(remainder_value, 1);
+        if (const_int_get_bit(&dividend, (unsigned)i)) {
+            remainder_value.word[0] |= 1u;
+        }
+        if (const_int_cmp_unsigned(remainder_value, wide_divisor) >= 0) {
+            remainder_value = const_int_sub(remainder_value, wide_divisor);
+            remainder_value.bits = work_bits;
+            const_int_set_bit(&quotient_value, (unsigned)i);
+        }
+    }
+    remainder_value.bits = bits;
+    const_int_normalize(&remainder_value);
+    *quotient = quotient_value;
+    *remainder = remainder_value;
+}
+
+static void const_int_divrem(ConstInt dividend, ConstInt divisor, int is_signed,
+                             ConstInt *quotient, ConstInt *remainder) {
+    if (!is_signed) {
+        const_int_udivrem(dividend, divisor, quotient, remainder);
+        return;
+    }
+    int dividend_negative = const_int_is_negative(&dividend);
+    int divisor_negative = const_int_is_negative(&divisor);
+    ConstInt left = dividend_negative ? const_int_neg(dividend) : dividend;
+    ConstInt right = divisor_negative ? const_int_neg(divisor) : divisor;
+    ConstInt unsigned_quotient, unsigned_remainder;
+    const_int_udivrem(left, right, &unsigned_quotient, &unsigned_remainder);
+    if (dividend_negative != divisor_negative) {
+        unsigned_quotient = const_int_neg(unsigned_quotient);
+    }
+    if (dividend_negative) {
+        unsigned_remainder = const_int_neg(unsigned_remainder);
+    }
+    *quotient = unsigned_quotient;
+    *remainder = unsigned_remainder;
+}
+
+// 改变位宽：截断或按源类型有符号/无符号扩展。
+static ConstInt const_int_resize(ConstInt value, unsigned from_bits,
+                                 unsigned to_bits, int sign_extend) {
+    value.bits = from_bits;
+    const_int_normalize(&value);
+    if (to_bits > from_bits && sign_extend && const_int_is_negative(&value)) {
+        for (unsigned i = from_bits; i < to_bits; i++) {
+            const_int_set_bit(&value, i);
+        }
+    }
+    value.bits = to_bits;
+    const_int_normalize(&value);
+    return value;
+}
+
+static LLVMValueRef const_int_to_llvm(CodeGenContext *context, ConstInt value,
+                                      LLVMTypeRef llvm_type) {
+    (void)context;
+    uint64_t words[2];
+    words[0] = (uint64_t)value.word[0] | ((uint64_t)value.word[1] << 32);
+    words[1] = (uint64_t)value.word[2] | ((uint64_t)value.word[3] << 32);
+    unsigned count = value.bits <= 64 ? 1 : 2;
+    return LLVMConstIntOfArbitraryPrecision(llvm_type, count, words);
+}
+
+static double const_int_to_double(ConstInt value, int is_signed) {
+    if (is_signed && const_int_is_negative(&value)) {
+        ConstInt magnitude = const_int_neg(value);
+        double result = 0.0;
+        for (int i = 4; i >= 0; i--) {
+            result = result * 4294967296.0 + (double)magnitude.word[i];
+        }
+        return -result;
+    }
+    double result = 0.0;
+    for (int i = 4; i >= 0; i--) {
+        result = result * 4294967296.0 + (double)value.word[i];
+    }
+    return result;
+}
+
+typedef enum {
+    CONST_VALUE_INTEGER,
+    CONST_VALUE_FLOAT
+} ConstValueKind;
+
+typedef struct {
+    ConstValueKind kind;
+    ConstInt integer;
+    double real;
+} ConstValue;
+
+static ConstValue const_value_int(ConstInt integer) {
+    ConstValue value;
+    value.kind = CONST_VALUE_INTEGER;
+    value.integer = integer;
+    value.real = 0.0;
+    return value;
+}
+
+static ConstValue const_value_float(double real) {
+    ConstValue value;
+    value.kind = CONST_VALUE_FLOAT;
+    value.integer = const_int_from_u64(1, 0);
+    value.real = real;
+    return value;
+}
+
+static LLVMValueRef const_value_to_llvm(CodeGenContext *context,
+                                        ConstValue value,
+                                        enum LiteralType target) {
+    if (is_float_type(target)) {
+        double real = value.real;
+        if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+            real = (double)(float)real;
+        }
+        return LLVMConstReal(get_llvm_type(context, target), real);
+    }
+    ConstInt integer = value.integer;
+    unsigned target_bits = integer_type_bits(target);
+    if (integer.bits != target_bits) {
+        integer = const_int_resize(integer, integer.bits, target_bits, 0);
+    }
+    return const_int_to_llvm(context, integer, get_llvm_type(context, target));
+}
+
+#define CONST_EVAL_MAX_DEPTH 32
+static VarDeclNode *const_eval_stack[CONST_EVAL_MAX_DEPTH];
+static int const_eval_depth = 0;
+
+static void const_eval_push(VarDeclNode *constant, const ASTNode *blame) {
+    for (int i = 0; i < const_eval_depth; i++) {
+        if (const_eval_stack[i] == constant) {
+            report_error(blame, "constant '%s' has a cyclic initializer",
+                         constant->name); // 中文：常量初始化存在循环依赖
+        }
+    }
+    if (const_eval_depth >= CONST_EVAL_MAX_DEPTH) {
+        report_error(blame, "constant initializer nesting too deep"); // 中文：常量初始化嵌套过深
+    }
+    const_eval_stack[const_eval_depth++] = constant;
+}
+
+static void const_eval_pop(void) {
+    if (const_eval_depth > 0) const_eval_depth--;
+}
+
+static LLVMValueRef eval_const_expression(CodeGenContext *context,
+                                          ASTNode *expression,
+                                          const VarTypeNode *type,
+                                          VarDeclNode *owner);
+static ConstValue eval_const_scalar(CodeGenContext *context,
+                                    ASTNode *expression,
+                                    enum LiteralType target,
+                                    VarDeclNode *owner);
+
+static LLVMValueRef eval_const_reference(CodeGenContext *context,
+                                         VarDeclNode *constant,
+                                         const VarTypeNode *target_type,
+                                         ASTNode *blame) {
+    if (!constant->is_const) {
+        report_error(blame,
+                     "cannot use mutable global '%s' in a constant expression",
+                     constant->name); // 中文：常量表达式不能引用可变全局
+    }
+    if (!constant->type) {
+        report_error(blame, "constant '%s' has no type", constant->name);
+    }
+    if (!tap_type_equal(constant->type, target_type)) {
+        report_error(blame, "constant '%s' type mismatch", constant->name); // 中文：常量类型不匹配
+    }
+    const_eval_push(constant, blame);
+    LLVMValueRef value = eval_const_expression(context, constant->expression,
+                                               constant->type, constant);
+    const_eval_pop();
+    return value;
+}
+
+static ConstValue eval_const_scalar_reference(CodeGenContext *context,
+                                              VarDeclNode *constant,
+                                              enum LiteralType target,
+                                              ASTNode *blame) {
+    if (!constant->is_const) {
+        report_error(blame,
+                     "cannot use mutable global '%s' in a constant expression",
+                     constant->name); // 中文：常量表达式不能引用可变全局
+    }
+    if (!constant->type) {
+        report_error(blame, "constant '%s' has no type", constant->name);
+    }
+    int source_is_integer = is_integer_type(constant->type->type);
+    int source_is_float = is_float_type(constant->type->type);
+    if (constant->type->is_pointer || constant->type->is_array ||
+        constant->type->struct_name || constant->type->type == LITERAL_STRING ||
+        constant->type->type == LITERAL_C_STRING ||
+        (!source_is_integer && !source_is_float)) {
+        report_error(blame, "constant '%s' cannot be used as a number",
+                     constant->name); // 中文：常量不是数值类型
+    }
+    if (is_integer_type(target) && !source_is_integer) {
+        report_error(blame, "global '%s' initializer type mismatch",
+                     constant->name); // 中文：全局变量初始化类型不匹配
+    }
+    if (is_float_type(target) && !source_is_integer && !source_is_float) {
+        report_error(blame, "global '%s' initializer type mismatch",
+                     constant->name);
+    }
+    const_eval_push(constant, blame);
+    ConstValue value = eval_const_scalar(context, constant->expression,
+                                         constant->type->type, constant);
+    const_eval_pop();
+    if (is_integer_type(target)) {
+        if (value.kind != CONST_VALUE_INTEGER) {
+            report_error(blame, "global '%s' initializer type mismatch",
+                         constant->name);
+        }
+        ConstInt resized = const_int_resize(
+            value.integer, value.integer.bits, integer_type_bits(target),
+            !is_unsigned_type(constant->type->type));
+        return const_value_int(resized);
+    }
+    double real = value.kind == CONST_VALUE_FLOAT
+        ? value.real
+        : const_int_to_double(value.integer,
+                              !is_unsigned_type(constant->type->type));
+    if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+        real = (double)(float)real;
+    }
+    return const_value_float(real);
+}
+
+static LLVMValueRef eval_const_string_cast(CodeGenContext *context,
+                                           CastNode *cast,
+                                           const VarTypeNode *target_type,
+                                           VarDeclNode *owner);
+
+// 整数/浮点标量转换（`as` 的目标是标量）。
+static ConstValue eval_const_scalar_cast(CodeGenContext *context,
+                                         CastNode *cast,
+                                         enum LiteralType target,
+                                         VarDeclNode *owner) {
+    ASTNode *inner = cast->expression;
+    // 整数字面量直接按目标宽度解析原文：字面量默认 i32，先求值会截掉高位。
+    if (inner && inner->type == NODE_LITERAL) {
+        LiteralNode *literal = (LiteralNode *)inner;
+        if (is_integer_type(literal->literal_type)) {
+            if (is_integer_type(target)) {
+                unsigned bits = integer_type_bits(target);
+                ConstInt value = literal->integer_text
+                    ? const_int_from_text(bits, literal->integer_text)
+                    : const_int_from_u64(bits, literal_integer_value(literal));
+                if (target == LITERAL_BOOL) {
+                    return const_value_int(const_int_from_u64(1, !const_int_is_zero(&value)));
+                }
+                return const_value_int(value);
+            }
+            if (is_float_type(target)) {
+                ConstInt raw = literal->integer_text
+                    ? const_int_from_text(128, literal->integer_text)
+                    : const_int_from_u64(64, literal_integer_value(literal));
+                double real = const_int_to_double(raw, 0);
+                if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+                    real = (double)(float)real;
+                }
+                return const_value_float(real);
+            }
+        }
+    }
+    VarTypeNode *source_type = expression_full_type(context, inner);
+    if (!source_type) {
+        report_error((const ASTNode *)cast,
+                     "invalid cast in constant expression"); // 中文：常量表达式中的转换无效
+    }
+    int source_is_pointer =
+        source_type->is_pointer || source_type->is_function_pointer ||
+        source_type->is_reference || source_type->type == LITERAL_C_STRING;
+    if (source_is_pointer) {
+        if (!is_integer_type(target)) {
+            free_ast((ASTNode *)source_type);
+            report_error((const ASTNode *)cast,
+                         "cannot cast pointer to non-integer in a constant expression");
+        }
+        LLVMValueRef pointer = eval_const_expression(context, inner,
+                                                     source_type, owner);
+        LLVMTypeRef pointer_int_type = LLVMIntPtrTypeInContext(
+            context->context, LLVMGetModuleDataLayout(context->module));
+        LLVMValueRef integer = LLVMConstPtrToInt(pointer, pointer_int_type);
+        uint64_t raw = LLVMConstIntGetZExtValue(integer);
+        unsigned pointer_bits = LLVMGetIntTypeWidth(pointer_int_type);
+        ConstInt value = const_int_from_u64(pointer_bits, raw);
+        value = const_int_resize(value, pointer_bits,
+                                 integer_type_bits(target), 0);
+        free_ast((ASTNode *)source_type);
+        return const_value_int(value);
+    }
+    if (source_type->type == LITERAL_STRING) {
+        free_ast((ASTNode *)source_type);
+        report_error((const ASTNode *)cast,
+                     "cannot use String in a constant numeric cast"); // 中文：String 不能参与常量数值转换
+    }
+    enum LiteralType source = source_type->type;
+    free_ast((ASTNode *)source_type);
+    if (is_integer_type(target) && is_integer_type(source)) {
+        ConstValue value = eval_const_scalar(context, inner, source, owner);
+        if (value.kind != CONST_VALUE_INTEGER) {
+            report_error((const ASTNode *)cast, "invalid integer constant cast");
+        }
+        if (target == LITERAL_BOOL) {
+            return const_value_int(const_int_from_u64(
+                1, !const_int_is_zero(&value.integer)));
+        }
+        ConstInt resized = const_int_resize(
+            value.integer, value.integer.bits, integer_type_bits(target),
+            !is_unsigned_type(source));
+        return const_value_int(resized);
+    }
+    if (is_float_type(target) && is_integer_type(source)) {
+        ConstValue value = eval_const_scalar(context, inner, source, owner);
+        double real = const_int_to_double(value.integer, !is_unsigned_type(source));
+        if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+            real = (double)(float)real;
+        }
+        return const_value_float(real);
+    }
+    if (is_integer_type(target) && is_float_type(source)) {
+        ConstValue value = eval_const_scalar(context, inner, source, owner);
+        double real = value.real;
+        if (is_unsigned_type(target)) {
+            uint64_t raw = (uint64_t)real;
+            return const_value_int(const_int_from_u64(integer_type_bits(target), raw));
+        }
+        int64_t raw = (int64_t)real;
+        return const_value_int(const_int_from_u64(integer_type_bits(target),
+                                                  (uint64_t)raw));
+    }
+    if (is_float_type(target) && is_float_type(source)) {
+        ConstValue value = eval_const_scalar(context, inner, source, owner);
+        double real = value.real;
+        if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+            real = (double)(float)real;
+        }
+        return const_value_float(real);
+    }
+    report_error((const ASTNode *)cast,
+                 "cannot cast between these types in a constant expression");
+}
+
+// 指针 / c_string 目标的常量转换。
+static LLVMValueRef eval_const_pointer_cast(CodeGenContext *context,
+                                            CastNode *cast,
+                                            const VarTypeNode *target_type,
+                                            VarDeclNode *owner) {
+    LLVMTypeRef pointer_type = target_type->type == LITERAL_C_STRING
+        ? get_llvm_type(context, LITERAL_C_STRING)
+        : get_llvm_var_type(context, target_type);
+    ASTNode *inner = cast->expression;
+    if (is_null_literal(inner)) return LLVMConstNull(pointer_type);
+    if (inner && inner->type == NODE_LITERAL) {
+        LiteralNode *literal = (LiteralNode *)inner;
+        if (literal->literal_type == LITERAL_STRING) {
+            return string_constant_data(context, literal->value.string_value,
+                                        literal->string_length, NULL);
+        }
+        if (is_integer_type(literal->literal_type)) {
+            LLVMTypeRef pointer_int_type = LLVMIntPtrTypeInContext(
+                context->context, LLVMGetModuleDataLayout(context->module));
+            unsigned pointer_bits = LLVMGetIntTypeWidth(pointer_int_type);
+            ConstInt integer = literal->integer_text
+                ? const_int_from_text(pointer_bits, literal->integer_text)
+                : const_int_from_u64(pointer_bits, literal_integer_value(literal));
+            LLVMValueRef integer_value = const_int_to_llvm(
+                context, integer, pointer_int_type);
+            return LLVMConstIntToPtr(integer_value, pointer_type);
+        }
+    }
+    VarTypeNode *source_type = expression_full_type(context, inner);
+    if (!source_type) {
+        report_error((const ASTNode *)cast,
+                     "invalid cast in constant expression");
+    }
+    if (source_type->type == LITERAL_STRING) {
+        if (target_type->type != LITERAL_C_STRING) {
+            free_ast((ASTNode *)source_type);
+            report_error((const ASTNode *)cast,
+                         "cannot cast String to pointer in a constant expression");
+        }
+        LLVMValueRef string_value_ref = eval_const_expression(context, inner,
+                                                              source_type, owner);
+        free_ast((ASTNode *)source_type);
+        return LLVMGetAggregateElement(string_value_ref, 0);
+    }
+    int source_is_pointer =
+        source_type->is_pointer || source_type->is_function_pointer ||
+        source_type->is_reference || source_type->type == LITERAL_C_STRING;
+    if (source_is_pointer) {
+        LLVMValueRef pointer = eval_const_expression(context, inner,
+                                                     source_type, owner);
+        free_ast((ASTNode *)source_type);
+        return pointer;
+    }
+    if (is_integer_type(source_type->type)) {
+        enum LiteralType source_scalar = source_type->type;
+        ConstValue value = eval_const_scalar(context, inner, source_scalar, owner);
+        free_ast((ASTNode *)source_type);
+        LLVMTypeRef pointer_int_type = LLVMIntPtrTypeInContext(
+            context->context, LLVMGetModuleDataLayout(context->module));
+        unsigned pointer_bits = LLVMGetIntTypeWidth(pointer_int_type);
+        ConstInt resized = const_int_resize(
+            value.integer, value.integer.bits, pointer_bits,
+            !is_unsigned_type(source_scalar));
+        LLVMValueRef integer_value = const_int_to_llvm(
+            context, resized, pointer_int_type);
+        return LLVMConstIntToPtr(integer_value, pointer_type);
+    }
+    free_ast((ASTNode *)source_type);
+    report_error((const ASTNode *)cast,
+                 "cannot cast to pointer in a constant expression"); // 中文：常量表达式不能转换为指针
+}
+
+static ConstValue eval_const_scalar(CodeGenContext *context,
+                                    ASTNode *expression,
+                                    enum LiteralType target,
+                                    VarDeclNode *owner) {
+    if (!expression) {
+        report_error((const ASTNode *)owner,
+                     "global '%s' initializer is missing",
+                     owner ? owner->name : "?"); // 中文：缺少全局变量初始化器
+    }
+    switch (expression->type) {
+        case NODE_LITERAL: {
+            LiteralNode *literal = (LiteralNode *)expression;
+            if (is_integer_type(target)) {
+                if (!is_integer_type(literal->literal_type)) {
+                    report_error((const ASTNode *)owner,
+                                 "global '%s' initializer type mismatch",
+                                 owner ? owner->name : "?"); // 中文：全局变量初始化类型不匹配
+                }
+                unsigned bits = integer_type_bits(target);
+                if (literal->literal_type == LITERAL_BOOL) {
+                    return const_value_int(const_int_from_u64(
+                        bits, literal_integer_value(literal) != 0 ? 1 : 0));
+                }
+                if (literal->literal_type == LITERAL_CHAR) {
+                    return const_value_int(const_int_from_u64(
+                        bits, literal->value.char_value));
+                }
+                ConstInt value = literal->integer_text
+                    ? const_int_from_text(128, literal->integer_text)
+                    : const_int_from_u64(64, literal_integer_value(literal));
+                return const_value_int(const_int_resize(value, 128, bits, 0));
+            }
+            if (is_float_type(target)) {
+                if (!is_float_type(literal->literal_type) &&
+                    !is_integer_type(literal->literal_type)) {
+                    report_error((const ASTNode *)owner,
+                                 "global '%s' initializer type mismatch",
+                                 owner ? owner->name : "?");
+                }
+                double real;
+                if (is_float_type(literal->literal_type)) {
+                    real = literal->value.float_value;
+                } else {
+                    ConstInt value = literal->integer_text
+                        ? const_int_from_text(128, literal->integer_text)
+                        : const_int_from_u64(64, literal_integer_value(literal));
+                    real = const_int_to_double(value, 0);
+                }
+                if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+                    real = (double)(float)real;
+                }
+                return const_value_float(real);
+            }
+            report_error((const ASTNode *)owner,
+                         "global '%s' initializer type mismatch",
+                         owner ? owner->name : "?");
+            break;
+        }
+        case NODE_IDENTIFIER: {
+            const char *name = ((IdentifierNode *)expression)->name;
+            uint64_t enum_value = 0;
+            if (enum_variant_value(context, name, &enum_value)) {
+                if (!is_integer_type(target)) {
+                    report_error((const ASTNode *)owner,
+                                 "global '%s' initializer type mismatch",
+                                 owner ? owner->name : "?");
+                }
+                return const_value_int(const_int_from_u64(
+                    integer_type_bits(target), enum_value));
+            }
+            VarDeclNode *constant = find_global_constant(context, name);
+            if (!constant) {
+                report_undefined_name(context, name, expression);
+            }
+            return eval_const_scalar_reference(context, constant, target, expression);
+        }
+        case NODE_CAST: {
+            return eval_const_scalar_cast(context, (CastNode *)expression,
+                                          target, owner);
+        }
+        case NODE_SIZEOF: {
+            SizeofNode *size_expression = (SizeofNode *)expression;
+            validate_var_type(context, size_expression->operand_type);
+            LLVMTypeRef llvm_type =
+                get_llvm_var_type(context, size_expression->operand_type);
+            uint64_t size = LLVMStoreSizeOfType(
+                LLVMGetModuleDataLayout(context->module), llvm_type);
+            if (is_integer_type(target)) {
+                return const_value_int(const_int_from_u64(
+                    integer_type_bits(target), size));
+            }
+            if (is_float_type(target)) {
+                double real = (double)size;
+                if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+                    real = (double)(float)real;
+                }
+                return const_value_float(real);
+            }
+            report_error((const ASTNode *)owner,
+                         "global '%s' initializer type mismatch",
+                         owner ? owner->name : "?");
+            break;
+        }
+        case NODE_BINARY_OP: {
+            BinaryOpNode *binary = (BinaryOpNode *)expression;
+            int is_comparison =
+                binary->op_type >= OP_EQUAL &&
+                binary->op_type <= OP_GREATER_THAN_OR_EQUAL;
+            int is_logical =
+                binary->op_type == OP_AND || binary->op_type == OP_OR;
+            if (is_comparison || is_logical) {
+                if (target != LITERAL_BOOL) {
+                    report_error((const ASTNode *)owner,
+                                 "global '%s' initializer type mismatch",
+                                 owner ? owner->name : "?"); // 中文：全局变量初始化类型不匹配
+                }
+                if (is_logical) {
+                    ConstValue left = eval_const_scalar(context, binary->left,
+                                                        LITERAL_BOOL, owner);
+                    ConstValue right = eval_const_scalar(context, binary->right,
+                                                         LITERAL_BOOL, owner);
+                    if (left.kind != CONST_VALUE_INTEGER ||
+                        right.kind != CONST_VALUE_INTEGER) {
+                        report_error((const ASTNode *)binary,
+                                     "logical operators require bool constants");
+                    }
+                    int left_bool = !const_int_is_zero(&left.integer);
+                    int right_bool = !const_int_is_zero(&right.integer);
+                    int result = binary->op_type == OP_AND
+                        ? (left_bool && right_bool)
+                        : (left_bool || right_bool);
+                    return const_value_int(const_int_from_u64(1, (uint64_t)result));
+                }
+                VarTypeNode *left_full =
+                    expression_full_type(context, binary->left);
+                VarTypeNode *right_full =
+                    expression_full_type(context, binary->right);
+                int pointer_operand =
+                    (left_full && (left_full->is_pointer ||
+                                   left_full->is_function_pointer ||
+                                   left_full->is_reference)) ||
+                    (right_full && (right_full->is_pointer ||
+                                    right_full->is_function_pointer ||
+                                    right_full->is_reference));
+                free_ast((ASTNode *)left_full);
+                free_ast((ASTNode *)right_full);
+                if (pointer_operand) {
+                    report_error((const ASTNode *)binary,
+                                 "pointer comparison is not supported in a constant expression");
+                }
+                enum LiteralType left_type =
+                    expression_type(context, binary->left);
+                enum LiteralType right_type =
+                    expression_type(context, binary->right);
+                if (left_type == LITERAL_STRING || right_type == LITERAL_STRING) {
+                    report_error((const ASTNode *)binary,
+                                 "String comparison is not supported in a constant expression");
+                }
+                int use_float = is_float_type(left_type) || is_float_type(right_type);
+                enum LiteralType operand_type = use_float
+                    ? common_float_type(left_type, right_type)
+                    : common_integer_type(left_type, right_type);
+                ConstValue left = eval_const_scalar(context, binary->left,
+                                                    operand_type, owner);
+                ConstValue right = eval_const_scalar(context, binary->right,
+                                                     operand_type, owner);
+                int comparison = 0;
+                if (use_float) {
+                    double l = left.real;
+                    double r = right.real;
+                    switch (binary->op_type) {
+                        case OP_EQUAL: comparison = l == r; break;
+                        case OP_NOT_EQUAL: comparison = l != r; break;
+                        case OP_LESS_THAN: comparison = l < r; break;
+                        case OP_GREATER_THAN: comparison = l > r; break;
+                        case OP_LESS_THAN_OR_EQUAL: comparison = l <= r; break;
+                        default: comparison = l >= r; break;
+                    }
+                } else {
+                    int order = const_int_cmp(left.integer, right.integer,
+                                              !is_unsigned_type(operand_type));
+                    switch (binary->op_type) {
+                        case OP_EQUAL: comparison = order == 0; break;
+                        case OP_NOT_EQUAL: comparison = order != 0; break;
+                        case OP_LESS_THAN: comparison = order < 0; break;
+                        case OP_GREATER_THAN: comparison = order > 0; break;
+                        case OP_LESS_THAN_OR_EQUAL: comparison = order <= 0; break;
+                        default: comparison = order >= 0; break;
+                    }
+                }
+                return const_value_int(const_int_from_u64(1, (uint64_t)comparison));
+            }
+            if (target == LITERAL_BOOL) {
+                report_error((const ASTNode *)owner,
+                             "global '%s' initializer type mismatch",
+                             owner ? owner->name : "?");
+            }
+            if (is_float_type(target)) {
+                ConstValue left = eval_const_scalar(context, binary->left,
+                                                    target, owner);
+                ConstValue right = eval_const_scalar(context, binary->right,
+                                                     target, owner);
+                double l = left.real;
+                double r = right.real;
+                double result;
+                switch (binary->op_type) {
+                    case OP_ADD: result = l + r; break;
+                    case OP_SUBTRACT: result = l - r; break;
+                    case OP_MULTIPLY: result = l * r; break;
+                    case OP_DIVIDE: result = l / r; break;
+                    case OP_MODULO: result = (double)((int64_t)l % (int64_t)r); break;
+                    default:
+                        report_error((const ASTNode *)binary,
+                                     "unsupported operator in constant expression");
+                }
+                if (target == LITERAL_F32 || target == LITERAL_FLOAT) {
+                    result = (double)(float)result;
+                }
+                return const_value_float(result);
+            }
+            if (is_integer_type(target)) {
+                ConstValue left = eval_const_scalar(context, binary->left,
+                                                    target, owner);
+                ConstValue right = eval_const_scalar(context, binary->right,
+                                                     target, owner);
+                if (left.kind != CONST_VALUE_INTEGER ||
+                    right.kind != CONST_VALUE_INTEGER) {
+                    report_error((const ASTNode *)binary,
+                                 "integer constant expression has non-integer operand");
+                }
+                unsigned bits = integer_type_bits(target);
+                int is_signed = !is_unsigned_type(target);
+                ConstInt l = left.integer;
+                ConstInt r = right.integer;
+                ConstInt result;
+                switch (binary->op_type) {
+                    case OP_ADD: result = const_int_add(l, r); break;
+                    case OP_SUBTRACT: result = const_int_sub(l, r); break;
+                    case OP_MULTIPLY: result = const_int_mul(l, r); break;
+                    case OP_DIVIDE:
+                    case OP_MODULO: {
+                        if (const_int_is_zero(&r)) {
+                            report_error((const ASTNode *)binary,
+                                         "division by zero in constant expression"); // 中文：常量表达式除以零
+                        }
+                        ConstInt quotient, remainder;
+                        const_int_divrem(l, r, is_signed, &quotient, &remainder);
+                        result = binary->op_type == OP_DIVIDE ? quotient : remainder;
+                        break;
+                    }
+                    case OP_BITWISE_AND: result = const_int_and(l, r); break;
+                    case OP_BITWISE_OR: result = const_int_or(l, r); break;
+                    case OP_BITWISE_XOR: result = const_int_xor(l, r); break;
+                    case OP_SHIFT_LEFT:
+                    case OP_SHIFT_RIGHT: {
+                        if (!const_int_is_zero(&r) &&
+                            const_int_cmp_unsigned(r, const_int_from_u64(bits, bits)) >= 0) {
+                            report_error((const ASTNode *)binary,
+                                         "shift amount out of range in constant expression"); // 中文：常量表达式移位量越界
+                        }
+                        unsigned amount = (unsigned)r.word[0];
+                        if (binary->op_type == OP_SHIFT_LEFT) {
+                            result = const_int_shl(l, amount);
+                        } else if (is_signed) {
+                            result = const_int_ashr(l, amount);
+                        } else {
+                            result = const_int_lshr(l, amount);
+                        }
+                        break;
+                    }
+                    default:
+                        report_error((const ASTNode *)binary,
+                                     "unsupported operator in constant expression");
+                }
+                result.bits = bits;
+                const_int_normalize(&result);
+                return const_value_int(result);
+            }
+            report_error((const ASTNode *)owner,
+                         "global '%s' initializer type mismatch",
+                         owner ? owner->name : "?");
+            break;
+        }
+        default:
+            break;
+    }
+    report_error((const ASTNode *)expression,
+                 "initializer for '%s' is not a constant expression",
+                 owner ? owner->name : "?"); // 中文：初始化器不是常量表达式
+}
+
+static LLVMValueRef eval_const_expression(CodeGenContext *context,
+                                          ASTNode *expression,
+                                          const VarTypeNode *type,
+                                          VarDeclNode *owner) {
     if (!type) {
-        report_error((const ASTNode *)variable,
+        report_error((const ASTNode *)owner,
                      "global variable '%s' requires an explicit type",
-                     variable->name); // 中文：全局变量需要显式类型
+                     owner ? owner->name : "?"); // 中文：全局变量需要显式类型
     }
     if (type->is_reference) {
-        report_error((const ASTNode *)variable,
+        report_error((const ASTNode *)owner,
                      "global variable '%s' cannot have a reference type",
-                     variable->name); // 中文：全局变量不能是借用类型
+                     owner ? owner->name : "?"); // 中文：全局变量不能是借用类型
     }
-    if (global_pointer_type(type)) {
-        LLVMTypeRef pointer_type = get_llvm_var_type(context, type);
-        if (is_null_literal(expression)) {
-            return LLVMConstNull(pointer_type);
+    if (global_pointer_type(type) || type->type == LITERAL_C_STRING) {
+        LLVMTypeRef pointer_type = type->type == LITERAL_C_STRING
+            ? get_llvm_type(context, LITERAL_C_STRING)
+            : get_llvm_var_type(context, type);
+        if (is_null_literal(expression)) return LLVMConstNull(pointer_type);
+        if (expression && expression->type == NODE_CAST) {
+            return eval_const_pointer_cast(context, (CastNode *)expression,
+                                           type, owner);
         }
-        // 常量指针：`0x3F8 as *u8` 这类字面量到指针的转换。
+        if (type->type == LITERAL_C_STRING && expression &&
+            expression->type == NODE_LITERAL) {
+            LiteralNode *literal = (LiteralNode *)expression;
+            if (literal->literal_type == LITERAL_STRING) {
+                return string_constant_data(context, literal->value.string_value,
+                                            literal->string_length, NULL);
+            }
+            report_error((const ASTNode *)owner,
+                         "global '%s' initializer type mismatch",
+                         owner ? owner->name : "?");
+        }
+        if (expression && expression->type == NODE_IDENTIFIER) {
+            const char *name = ((IdentifierNode *)expression)->name;
+            VarDeclNode *constant = find_global_constant(context, name);
+            if (constant) {
+                return eval_const_reference(context, constant, type,
+                                            (ASTNode *)owner);
+            }
+            report_undefined_name(context, name, expression);
+        }
+        report_error((const ASTNode *)owner,
+                     "global variable '%s' initializer must be a constant pointer expression",
+                     owner ? owner->name : "?"); // 中文：全局指针变量初始化必须是常量指针表达式
+    }
+    if (type->type == LITERAL_STRING) {
+        if (expression && expression->type == NODE_LITERAL) {
+            LiteralNode *literal = (LiteralNode *)expression;
+            if (literal->literal_type == LITERAL_STRING) {
+                return string_constant_initializer(
+                    context, literal->value.string_value, literal->string_length);
+            }
+        }
         if (expression && expression->type == NODE_CAST) {
             CastNode *cast = (CastNode *)expression;
-            if (cast->expression && cast->expression->type == NODE_LITERAL) {
-                LiteralNode *literal = (LiteralNode *)cast->expression;
-                if (is_integer_type(literal->literal_type)) {
-                    LLVMTypeRef ptr_int_type = LLVMIntPtrTypeInContext(
-                        context->context, LLVMGetModuleDataLayout(context->module));
-                    LLVMValueRef integer = literal->integer_text
-                        ? LLVMConstIntOfStringAndSize(
-                              ptr_int_type, literal->integer_text,
-                              (unsigned)strlen(literal->integer_text), 10)
-                        : LLVMConstInt(ptr_int_type, literal_integer_value(literal), 0);
-                    return LLVMConstIntToPtr(integer, pointer_type);
-                }
+            VarTypeNode *inner_type = expression_full_type(context, cast->expression);
+            if (inner_type && inner_type->type == LITERAL_STRING) {
+                free_ast((ASTNode *)inner_type);
+                return eval_const_string_cast(context, cast, type, owner);
             }
+            free_ast((ASTNode *)inner_type);
         }
-        report_error((const ASTNode *)variable,
-                     "global variable '%s' initializer must be null or a constant integer cast",
-                     variable->name); // 中文：全局指针变量初始化必须是 null 或常量整数转换
+        if (expression && expression->type == NODE_IDENTIFIER) {
+            const char *name = ((IdentifierNode *)expression)->name;
+            VarDeclNode *constant = find_global_constant(context, name);
+            if (constant) {
+                return eval_const_reference(context, constant, type,
+                                            (ASTNode *)owner);
+            }
+            report_undefined_name(context, name, expression);
+        }
+        report_error((const ASTNode *)owner,
+                     "global '%s' initializer type mismatch",
+                     owner ? owner->name : "?"); // 中文：全局变量初始化类型不匹配
     }
     if (is_scalar_var_type(type) || (type->enum_name && !type->struct_name)) {
-        if (type->type == LITERAL_C_STRING && is_null_literal(expression)) {
-            return LLVMConstNull(get_llvm_type(context, LITERAL_C_STRING));
+        // 顶层初始化沿用隐式转换规则（bool 不参与数值转换、float 不能隐式变整数），
+        // 内部操作数求值放宽到按目标宽度构造，由这里统一把关。
+        enum LiteralType source_type = expression_type(context, expression);
+        if (!scalar_types_compatible(type->type, source_type)) {
+            report_error((const ASTNode *)owner,
+                         "global '%s' initializer type mismatch",
+                         owner ? owner->name : "?"); // 中文：全局变量初始化类型不匹配
         }
-        if (!expression || expression->type != NODE_LITERAL) {
-            report_error((const ASTNode *)variable,
-                         "global '%s' must be initialized with a literal",
-                         variable->name); // 中文：全局变量必须使用字面量初始化
-        }
-        LiteralNode *literal = (LiteralNode *)expression;
-        LLVMTypeRef target_type = get_llvm_type(context, type->type);
-        if (is_integer_type(type->type) && is_integer_type(literal->literal_type)) {
-            if (literal->integer_text) {
-                return LLVMConstIntOfStringAndSize(
-                    target_type, literal->integer_text,
-                    (unsigned)strlen(literal->integer_text), 10);
-            }
-            return LLVMConstInt(target_type, literal_integer_value(literal), 0);
-        }
-        if (is_float_type(type->type) && is_float_type(literal->literal_type)) {
-            return LLVMConstReal(target_type, literal->value.float_value);
-        }
-        if (type->type == LITERAL_STRING &&
-            literal->literal_type == LITERAL_STRING) {
-            return string_constant_initializer(
-                context, literal->value.string_value, literal->string_length);
-        }
-        if (type->type == LITERAL_C_STRING &&
-            literal->literal_type == LITERAL_STRING) {
-            // c_string 常量保持 C ABI，只用零结尾数组的首地址，不生成 `{data, length}`。
-            return string_constant_data(
-                context, literal->value.string_value, literal->string_length, NULL);
-        }
-        report_error((const ASTNode *)variable,
-                     "global '%s' initializer type mismatch",
-                     variable->name); // 中文：全局变量初始化类型不匹配
+        ConstValue value = eval_const_scalar(context, expression, type->type, owner);
+        return const_value_to_llvm(context, value, type->type);
     }
     if (type->is_array) {
+        if (expression && expression->type == NODE_IDENTIFIER) {
+            const char *name = ((IdentifierNode *)expression)->name;
+            VarDeclNode *constant = find_global_constant(context, name);
+            if (constant) {
+                return eval_const_reference(context, constant, type,
+                                            (ASTNode *)owner);
+            }
+            report_undefined_name(context, name, expression);
+        }
         if (!expression || expression->type != NODE_ARRAY_LITERAL) {
-            report_error((const ASTNode *)variable,
+            report_error((const ASTNode *)owner,
                          "global array '%s' must be initialized with an array literal",
-                         variable->name); // 中文：全局数组必须用数组字面量初始化
+                         owner ? owner->name : "?"); // 中文：全局数组必须用数组字面量初始化
         }
         ArrayLiteralNode *array = (ArrayLiteralNode *)expression;
         uint64_t count = array->is_repeat ? array->repeat_count : array->count;
         if (count != type->array_length) {
-            report_error((const ASTNode *)variable,
+            report_error((const ASTNode *)owner,
                          "global array '%s' initializer length mismatch",
-                         variable->name); // 中文：全局数组初始化长度不匹配
+                         owner ? owner->name : "?"); // 中文：全局数组初始化长度不匹配
         }
         LLVMValueRef *values =
             count ? malloc(sizeof(LLVMValueRef) * (size_t)count) : NULL;
@@ -1734,15 +2700,15 @@ static LLVMValueRef global_initializer_value(
             exit(1);
         }
         if (array->is_repeat) {
-            LLVMValueRef element = global_initializer_value(
-                context, variable, array->elements, type->element_type);
+            LLVMValueRef element = eval_const_expression(
+                context, array->elements, type->element_type, owner);
             for (uint64_t i = 0; i < count; i++) values[i] = element;
         } else {
             uint64_t index = 0;
             for (ASTNode *element = array->elements;
                  element && index < count; element = element->next, index++) {
-                values[index] = global_initializer_value(
-                    context, variable, element, type->element_type);
+                values[index] = eval_const_expression(
+                    context, element, type->element_type, owner);
             }
         }
         LLVMTypeRef element_type = get_llvm_var_type(context, type->element_type);
@@ -1751,20 +2717,29 @@ static LLVMValueRef global_initializer_value(
         return result;
     }
     if (type->struct_name) {
+        if (expression && expression->type == NODE_IDENTIFIER) {
+            const char *name = ((IdentifierNode *)expression)->name;
+            VarDeclNode *constant = find_global_constant(context, name);
+            if (constant) {
+                return eval_const_reference(context, constant, type,
+                                            (ASTNode *)owner);
+            }
+            report_undefined_name(context, name, expression);
+        }
         if (!expression || expression->type != NODE_STRUCT_LITERAL) {
-            report_error((const ASTNode *)variable,
+            report_error((const ASTNode *)owner,
                          "global struct '%s' must be initialized with a struct literal",
-                         variable->name); // 中文：全局结构体必须用结构体字面量初始化
+                         owner ? owner->name : "?"); // 中文：全局结构体必须用结构体字面量初始化
         }
         StructLiteralNode *literal = (StructLiteralNode *)expression;
         if (strcmp(literal->struct_name, type->struct_name) != 0) {
-            report_error((const ASTNode *)variable,
+            report_error((const ASTNode *)owner,
                          "global '%s' initializer type mismatch",
-                         variable->name); // 中文：全局变量初始化类型不匹配
+                         owner ? owner->name : "?"); // 中文：全局变量初始化类型不匹配
         }
         StructNode *struct_node = tap_find_struct(context->program, type->struct_name);
         if (!struct_node) {
-            report_error((const ASTNode *)variable,
+            report_error((const ASTNode *)owner,
                          "undefined struct type '%s'", type->struct_name); // 中文：未定义的结构体类型
         }
         validate_struct_literal_fields(context, struct_node, literal);
@@ -1784,8 +2759,8 @@ static LLVMValueRef global_initializer_value(
             StructFieldNode *field = (StructFieldNode *)field_node;
             StructInitFieldNode *init =
                 find_struct_init_field(literal, field->name);
-            values[index] = global_initializer_value(
-                context, variable, init->expression, field->field_type);
+            values[index] = eval_const_expression(
+                context, init->expression, field->field_type, owner);
         }
         // 结构体是具名类型（%Point），必须用 NamedStruct 构造；ConstStruct 产出的是
         // 匿名字面量结构体 { i32, i32 }，和具名类型不兼容。
@@ -1794,9 +2769,38 @@ static LLVMValueRef global_initializer_value(
         free(values);
         return result;
     }
-    report_error((const ASTNode *)variable,
-                 "unsupported type for global variable '%s'", variable->name); // 中文：全局变量类型不支持
-    return NULL;
+    report_error((const ASTNode *)owner,
+                 "unsupported type for global variable '%s'",
+                 owner ? owner->name : "?"); // 中文：全局变量类型不支持
+}
+
+// String 目标的常量转换（目前只允许 String → String 原样传递）。
+static LLVMValueRef eval_const_string_cast(CodeGenContext *context,
+                                           CastNode *cast,
+                                           const VarTypeNode *target_type,
+                                           VarDeclNode *owner) {
+    (void)target_type;
+    VarTypeNode *inner_type = expression_full_type(context, cast->expression);
+    LLVMValueRef value = eval_const_expression(context, cast->expression,
+                                               inner_type, owner);
+    free_ast((ASTNode *)inner_type);
+    return value;
+}
+
+static LLVMValueRef global_initializer_value(
+    CodeGenContext *context, VarDeclNode *variable, ASTNode *expression,
+    const VarTypeNode *type) {
+    if (!type) {
+        report_error((const ASTNode *)variable,
+                     "global variable '%s' requires an explicit type",
+                     variable->name); // 中文：全局变量需要显式类型
+    }
+    if (type->is_reference) {
+        report_error((const ASTNode *)variable,
+                     "global variable '%s' cannot have a reference type",
+                     variable->name); // 中文：全局变量不能是借用类型
+    }
+    return eval_const_expression(context, expression, type, variable);
 }
 
 // 为所有顶层变量生成 LLVM 全局：`const` 是只读常量，顶层 `let` 是可变全局。

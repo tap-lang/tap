@@ -9,6 +9,9 @@
 #include "string_methods.h"
 #include "types.h"
 
+// 定义在 codegen_expr.c；单态化阶段判断指针算术的操作数是否为整数。
+int is_integer_type(enum LiteralType type);
+
 typedef struct TypeBinding {
     char *name;
     VarTypeNode *type;
@@ -2334,12 +2337,42 @@ static VarTypeNode *process_expression(GenericContext *context,
             BinaryOpNode *binary = (BinaryOpNode *)expression;
             VarTypeNode *left = process_expression(context, binary->left, NULL);
             VarTypeNode *right = process_expression(context, binary->right, NULL);
-            free_ast((ASTNode *)right);
             if (binary->op_type >= OP_EQUAL &&
                 binary->op_type <= OP_GREATER_THAN_OR_EQUAL) {
+                free_ast((ASTNode *)right);
                 free_ast((ASTNode *)left);
                 return create_var_type(LITERAL_BOOL);
             }
+            int left_pointer = left && left->is_pointer && !left->is_reference &&
+                               !left->is_function_pointer && left->element_type;
+            int right_pointer = right && right->is_pointer && !right->is_reference &&
+                                !right->is_function_pointer && right->element_type;
+            if (binary->op_type == OP_ADD || binary->op_type == OP_SUBTRACT) {
+                if (binary->op_type == OP_ADD) {
+                    if (left_pointer && right && !right_pointer &&
+                        is_integer_type(right->type)) {
+                        free_ast((ASTNode *)right);
+                        return left;
+                    }
+                    if (right_pointer && left && !left_pointer &&
+                        is_integer_type(left->type)) {
+                        free_ast((ASTNode *)left);
+                        return right;
+                    }
+                } else {
+                    if (left_pointer && right && !right_pointer &&
+                        is_integer_type(right->type)) {
+                        free_ast((ASTNode *)right);
+                        return left;
+                    }
+                    if (left_pointer && right_pointer) {
+                        free_ast((ASTNode *)left);
+                        free_ast((ASTNode *)right);
+                        return create_var_type(LITERAL_I64);
+                    }
+                }
+            }
+            free_ast((ASTNode *)right);
             return left;
         }
         case NODE_ARRAY_LITERAL: {

@@ -1,0 +1,58 @@
+// 结构体 `==` / `!=`：逐字段（嵌套结构体、数组、浮点、指针字段）比较。
+import std.io.printf;
+
+struct Inner { v: i32, flag: bool }
+struct Outer {
+    inner: Inner,
+    nums: [i32; 3],
+    ratio: f64,
+    tag: i64,
+}
+struct Empty { pad: u8 }
+struct Holder { p: *i32 }
+
+fn make(v: i32): Outer {
+    return Outer {
+        inner: Inner { v: v, flag: true },
+        nums: [1, 2, 3],
+        ratio: 1.5,
+        tag: 99,
+    };
+}
+
+fn main(): i32 {
+    let a: Outer = make(5);
+    let b: Outer = make(5);
+    let c: Outer = make(6);
+    printf("%d %d %d\n", a == b, a != b, a == c);
+
+    c.inner.v = 5;
+    printf("%d %d\n", a == c, a != c);
+
+    // 函数调用结果直接参与比较
+    printf("%d %d\n", make(7) == make(7), make(7) != make(7));
+
+    let empty_a: Empty = Empty { pad: 0 };
+    let empty_b: Empty = Empty { pad: 0 };
+    printf("%d\n", empty_a == empty_b);
+
+    // 指针字段按地址比较
+    let x: i32 = 7;
+    let y: i32 = 7;
+    let h1: Holder = Holder { p: &x };
+    let h2: Holder = Holder { p: &x };
+    let h3: Holder = Holder { p: &y };
+    printf("%d %d %d\n", h1 == h2, h1 != h2, h1 == h3);
+    return 0;
+}
+
+/** -- test
+- .stdout
+1 0 0
+1 0
+1 0
+1
+1 0 0
+- .exit
+0
+-- */

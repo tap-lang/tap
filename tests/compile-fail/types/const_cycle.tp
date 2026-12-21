@@ -1,0 +1,15 @@
+// 常量初始化器不允许循环依赖。
+const A: i32 = B + 1;
+const B: i32 = A + 1;
+
+fn main(): i32 {
+    print("{}", A);
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: constant 'B' has a cyclic initializer
+- .exit
+1
+-- */

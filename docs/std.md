@@ -823,7 +823,8 @@ Windows 走 winsock（要先 `WSAStartup`、句柄是 64 位 `SOCKET`、关闭�
 `receive` 收到的是裸字节，直接写进调用方给的缓冲区，不经过 Runtime 的「字节转字符串」，
 所以内容里含 NUL 也不会终止程序；配 `send_bytes` 就能把收到的内容原样回显或转发。要发
 字符串用 `send_text`。两者都不保证把数据一次发完，返回值小于请求长度时调用方要自己接着发
-剩下的部分（tap 还没有指针算术，切不出「后半段缓冲区」，所以没有提供自动重发的 `send_all`）。
+剩下的部分（`send_bytes` 目前没有提供自动重发的 `send_all`，调用方可以用指针算术
+`buf + sent` 切出后半段继续发）。
 
 `std.process` 示例（不带 shell 起子进程，分别捕获 stdout / stderr）：
 

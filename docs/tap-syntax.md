@@ -130,6 +130,7 @@ Name<T1, T2>        泛型实例（`Vec<i32>`、`Result<i64, String>`）
 | 指针 → 整数 | `ptr as u64`（`ptrtoint` 后按目标位宽截断/零扩展） |
 | 指针 ↔ 指针 | `ptr as *u8`（不透明指针，恒等） |
 | `null` → 指针 | `null as *u8` |
+| 字符串字面量 → 指针 / `c_string` | `"hi" as *u8`、`"hi" as c_string`（直接取只读数据首地址） |
 | String → 整数 / bool | `"42" as i32`、`"true" as bool`（运行时解析，要错误处理用 `std.parse`） |
 | String ↔ c_string | `s as c_string`（零拷贝取内部指针）、`c as String`（扫到第一个 NUL） |
 
@@ -293,7 +294,7 @@ pub let CURRENT: *u8 = null;              // 跨模块可见的全局指针
 let TICKS: u64 = 0;
 ```
 
-- 初始化器必须是编译期常量：标量/枚举字面量、`null` 或整数常量 cast 出来的指针、数组字面量（含 `[v; N]`）、结构体字面量（字段递归常量）。
+- 初始化器必须是编译期常量表达式：字面量、算术/位运算/移位/比较/逻辑、`sizeof`、`as` 转换、引用其他 `const`、`null` 或常量 cast 出来的指针、字符串/指针/数组/结构体字面量（字段递归常量）。
 - 全局变量可以读写、取地址（`&GDT[1]`、`&TICKS`）、作为 `&mut` 借用传给函数；`const` 仍然禁止赋值和取可变地址。
 - 可变全局不能包含 `String`（`mutable global 'X' cannot contain String values`）。
 - 与顶层 `const` 共享同一套模块导出与可见性规则（`模块.名字`）。
@@ -694,8 +695,8 @@ fn main(): i32 {
 6. **没有隐式 float→int**：`let i: i32 = 1.5;` 是错误，必须 `1.5 as i32`。
 7. **`match` 分支需要目标类型**（表达式形式），变量声明处写类型标注即可。
 8. **字符串不可变**：没有 `push_str`、索引赋值；拼接用 `+`，构造用 `StringBuilder`/`Vec`。
-9. **没有**：运算符重载、函数重载、默认参数、闭包/lambda、指针算术、`goto`、多返回值、
-   异常、`try/catch`、`async`。
+9. **没有**：运算符重载、函数重载、默认参数、闭包/lambda、`goto`、多返回值、
+   异常、`try/catch`、`async`。（裸指针 `*T` 支持 `p ± n`、`p - q` 和比较，见 `data-types.md`。）
 10. **编译错误是报位置的**：`error: ...` + `--> 文件:行:列`，按提示改即可。
 
 ## 9. 标准库速查

@@ -1,0 +1,19 @@
+// 不同结构体类型之间不能比较。
+struct A { x: i32 }
+struct B { x: i32 }
+
+fn main(): i32 {
+    let a: A = A { x: 1 };
+    let b: B = B { x: 1 };
+    if (a == b) {
+        print("eq\n");
+    }
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: cannot compare values of different struct types
+- .exit
+1
+-- */
