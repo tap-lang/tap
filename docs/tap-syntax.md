@@ -158,7 +158,7 @@ let x = null as i32;     // error: cannot cast null to i32
 
 ```text
 程序     := { 顶层项 }
-顶层项   := ['pub'] ( fn | extern_fn | struct | enum | const | let | trait | impl ) | import
+顶层项   := {属性} ['pub'] ( fn | extern_fn | struct | enum | const | let | trait | impl ) | import
 ```
 
 - 顶层只有这几种：`import`、`fn`、`extern fn`、`struct`、`enum`、`const`、`let`（可变全局）、`trait`、`impl`。
@@ -396,6 +396,63 @@ import std.vec.*;               // 通配，不绑定裸名
 
 - `import` 只能出现在顶层；写在函数体里是语法错误。
 - 路径里的点先整条当模块名找，找不到再把最后一段当成员名（所以 `std.vec.Vec` 成立）。
+
+### 4.7 声明属性 `#[...]`
+
+```text
+属性   := '#' '[' 属性名 [ '(' 参数 ')' ] ']'
+属性名 := 'used' | 'packed' | 'section' | 'align'
+```
+
+属性写在声明**前面**，可以连写多个；支持 4 个属性：
+
+| 属性 | 参数 | 可用位置 | 作用 |
+| --- | --- | --- | --- |
+| `#[used]` | 无 | 顶层/局部 `let`/`const`、顶层 `fn`、`impl` 方法 | 即使没人引用也保留（写入 LLVM `@llvm.used`） |
+| `#[section("段名")]` | 非空字符串字面量 | 顶层/局部 `let`/`const`、顶层 `fn`、`impl` 方法 | 指定生成的段（全局变量 / 函数） |
+| `#[align(N)]` | 2 的幂（`1..2^30`） | 顶层/局部 `let`/`const`、`struct` | 指定对齐字节数 |
+| `#[packed]` | 无 | `struct` | 结构体按 1 字节对齐紧密排列 |
+
+```tap
+#[used]
+#[section(".boot.data")]
+#[align(32)]
+const BOOT_MAGIC: u64 = 0x1234;
+
+#[section(".text.entry")]
+fn entry() { }
+
+#[packed]
+struct Packet {
+    tag: u8,
+    value: u32,
+}
+
+#[packed]
+#[align(8)]
+struct AlignedPacked {
+    a: u8,
+    b: u64,
+}
+```
+
+规则：
+
+- 属性写在 `pub` **前面**：`#[used] pub fn f()`；写 `pub #[used] fn f()` 报
+  `attributes must be placed before 'pub'`。
+- 同一个属性不能重复（`duplicate attribute 'used'`）；不认识的属性名报 `unknown attribute`。
+- 位置限制：`#[packed]` 只能用于 `struct`；`#[align]` 只能用于 `let` / `const` / `struct`；
+  `#[section]` / `#[used]` 只能用于 `let` / `const` / `fn`；`enum` / `trait` / `impl` /
+  `import` 不支持属性，字段上也不能写属性。
+- `#[used]` 和 `#[section]` 也可以写在函数内的局部 `let` / `const` 上：这种局部变量会被提升成
+  内部静态全局（类似 C 的 `static` 局部变量），初始化只做一次，跨调用保留状态。
+- 结构体的 `#[packed]` 与 `#[align(N)]` 可以同时使用：字段间不加自然填充，整体按 `N` 对齐。
+- 结构体布局：普通结构体仍是 C ABI 布局；`#[align]` 结构体在字段间/尾部显式填充到指定对齐，
+  嵌套时也会按有效对齐排布；`#[packed]` 结构体的字段读写使用非对齐访问（`align 1`）。
+- 属性会在泛型实例化时保留（泛型结构体 / 泛型函数 / 泛型里的局部变量）。
+- 错误消息：`#[section] requires a string literal`、`#[section] requires a non-empty string`、
+  `#[align] requires an integer literal`、`#[align] requires a power-of-two integer`、
+  `#[align] value is too large`、`#[used] takes no arguments` 等。
 
 ## 5. 语句
 

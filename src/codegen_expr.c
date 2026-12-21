@@ -25,7 +25,8 @@ static LLVMValueRef emit_typed_equal(CodeGenContext *context,
                                      const VarTypeNode *type,
                                      LLVMValueRef left_address,
                                      LLVMValueRef right_address,
-                                     int is_not_equal);
+                                     int is_not_equal,
+                                     int packed);
 static LLVMValueRef generate_struct_equality(CodeGenContext *context,
                                              BinaryOpNode *binary,
                                              const VarTypeNode *left_type,
@@ -135,8 +136,13 @@ LLVMValueRef generate_expression(CodeGenContext *context, ASTNode *expression) {
             if (element_type->is_array) {
                 report_error((const ASTNode *)expression, "multidimensional arrays must be indexed to a scalar element"); // 中文：多维数组必须索引到标量元素
             }
-            return LLVMBuildLoad2(context->builder, get_llvm_var_type(context, element_type),
+            LLVMValueRef value = LLVMBuildLoad2(context->builder, get_llvm_var_type(context, element_type),
                                   address, "array_element");
+            if (expression_address_may_be_unaligned(
+                    context, ((IndexExpressionNode *)expression)->array)) {
+                LLVMSetAlignment(value, 1);
+            }
+            return value;
         }
         case NODE_FIELD_ACCESS: {
             // `接收者.字段`：先取字段地址（接收者是右值时由 expression_address 开临时槽），
@@ -158,6 +164,9 @@ LLVMValueRef generate_expression(CodeGenContext *context, ASTNode *expression) {
             LLVMValueRef value = LLVMBuildLoad2(
                 context->builder, get_llvm_var_type(context, field_type),
                 address, "loaded_field_access");
+            if (field_access_is_packed(context, expression)) {
+                LLVMSetAlignment(value, 1);
+            }
             free_ast((ASTNode *)field_type);
             return value;
         }
@@ -1269,6 +1278,10 @@ LLVMValueRef generate_index_address(
             pointer_value = LLVMBuildLoad2(
                 context->builder, get_llvm_var_type(context, array_type),
                 array_address, "loaded_nested_pointer");
+            if (expression_address_may_be_unaligned(
+                    context, index_expression->array)) {
+                LLVMSetAlignment(pointer_value, 1);
+            }
             is_pointer_index = 1;
         } else if (!array_type->is_array) {
             if (array_type->type == LITERAL_STRING) {
@@ -1306,6 +1319,9 @@ LLVMValueRef generate_index_address(
                 pointer_value = LLVMBuildLoad2(
                     context->builder, get_llvm_var_type(context, array_type),
                     array_address, "loaded_field_pointer");
+                if (field_access_is_packed(context, base)) {
+                    LLVMSetAlignment(pointer_value, 1);
+                }
                 is_pointer_index = 1;
             }
         } else if (array_type && !array_type->is_array) {
@@ -1477,7 +1493,7 @@ LLVMValueRef expression_address(
             }
             free_ast((ASTNode *)object_type);
             return LLVMBuildStructGEP2(context->builder, struct_type,
-                                       base, index, "field_access_ptr");
+                                       base, field->llvm_index, "field_access_ptr");
         }
         case NODE_FUNCTION_CALL: {
             // 调用结果是右值：先存进临时槽，后续的字段访问才有地址可用。
@@ -1499,6 +1515,36 @@ LLVMValueRef expression_address(
             return NULL;
     }
 }
+// 字段访问（含嵌套链）是否位于 packed 结构体内。只要链上任意一层字段所在的结构体
+// 是 `#[packed]`，该字段地址就可能不满足标量自然对齐，load/store 必须 align 1。
+int field_access_is_packed(CodeGenContext *context, ASTNode *expression) {
+    if (!expression || expression->type != NODE_FIELD_ACCESS) return 0;
+    FieldAccessNode *access = (FieldAccessNode *)expression;
+    VarTypeNode *object_type = expression_full_type(context, access->object);
+    int packed = 0;
+    if (object_type && object_type->struct_name) {
+        StructNode *structure =
+            tap_find_struct(context->program, object_type->struct_name);
+        if (structure && tap_struct_is_packed(structure)) packed = 1;
+    }
+    free_ast((ASTNode *)object_type);
+    if (packed) return 1;
+    return field_access_is_packed(context, access->object);
+}
+
+int expression_address_may_be_unaligned(CodeGenContext *context,
+                                        ASTNode *expression) {
+    if (!expression) return 0;
+    if (expression->type == NODE_FIELD_ACCESS) {
+        return field_access_is_packed(context, expression);
+    }
+    if (expression->type == NODE_INDEX_EXPRESSION) {
+        return expression_address_may_be_unaligned(
+            context, ((IndexExpressionNode *)expression)->array);
+    }
+    return 0;
+}
+
 // 生成可寻址表达式的地址，并阻止通过引用修改常量。
 LLVMValueRef generate_reference(
     CodeGenContext *context, ReferenceNode *reference) {
@@ -1920,7 +1966,8 @@ static LLVMValueRef emit_typed_equal(CodeGenContext *context,
                                      const VarTypeNode *type,
                                      LLVMValueRef left_address,
                                      LLVMValueRef right_address,
-                                     int is_not_equal) {
+                                     int is_not_equal,
+                                     int packed) {
     LLVMTypeRef bool_type = LLVMInt1TypeInContext(context->context);
     if (type->is_array) {
         LLVMTypeRef array_type = get_llvm_var_type(context, type);
@@ -1965,7 +2012,8 @@ static LLVMValueRef emit_typed_equal(CodeGenContext *context,
             context->builder, array_type, right_address, indices, 2,
             "compare_right_element");
         LLVMValueRef element_equal = emit_typed_equal(
-            context, type->element_type, left_element, right_element, is_not_equal);
+            context, type->element_type, left_element, right_element, is_not_equal,
+            packed);
         LLVMValueRef accumulated = LLVMBuildLoad2(
             context->builder, bool_type, accumulator, "compare_accumulated");
         LLVMBuildStore(
@@ -1992,6 +2040,10 @@ static LLVMValueRef emit_typed_equal(CodeGenContext *context,
                                            left_address, "compare_left_value");
         LLVMValueRef right = LLVMBuildLoad2(context->builder, pointer_llvm_type,
                                             right_address, "compare_right_value");
+        if (packed) {
+            LLVMSetAlignment(left, 1);
+            LLVMSetAlignment(right, 1);
+        }
         return LLVMBuildICmp(context->builder,
                              is_not_equal ? LLVMIntNE : LLVMIntEQ,
                              left, right, "compare_pointer_result");
@@ -2005,18 +2057,19 @@ static LLVMValueRef emit_typed_equal(CodeGenContext *context,
         LLVMTypeRef struct_type =
             get_llvm_struct_type_by_name(context, struct_node->name);
         LLVMValueRef result = LLVMConstInt(bool_type, 1, 0);
-        unsigned index = 0;
+        int field_packed = packed || tap_struct_is_packed(struct_node);
         for (ASTNode *field_node = struct_node->fields; field_node;
-             field_node = field_node->next, index++) {
+             field_node = field_node->next) {
             StructFieldNode *field = (StructFieldNode *)field_node;
             LLVMValueRef left_field = LLVMBuildStructGEP2(
-                context->builder, struct_type, left_address, index,
+                context->builder, struct_type, left_address, field->llvm_index,
                 "compare_left_field");
             LLVMValueRef right_field = LLVMBuildStructGEP2(
-                context->builder, struct_type, right_address, index,
+                context->builder, struct_type, right_address, field->llvm_index,
                 "compare_right_field");
             LLVMValueRef field_equal = emit_typed_equal(
-                context, field->field_type, left_field, right_field, is_not_equal);
+                context, field->field_type, left_field, right_field, is_not_equal,
+                field_packed);
             result = LLVMBuildAnd(context->builder, result, field_equal,
                                   "compare_field_result");
         }
@@ -2027,6 +2080,10 @@ static LLVMValueRef emit_typed_equal(CodeGenContext *context,
                                        left_address, "compare_left_value");
     LLVMValueRef right = LLVMBuildLoad2(context->builder, llvm_type,
                                         right_address, "compare_right_value");
+    if (packed) {
+        LLVMSetAlignment(left, 1);
+        LLVMSetAlignment(right, 1);
+    }
     if (type->type == LITERAL_C_STRING || type->is_pointer ||
         type->is_function_pointer || type->is_reference) {
         return LLVMBuildICmp(context->builder,
@@ -2069,7 +2126,7 @@ static LLVMValueRef generate_struct_equality(CodeGenContext *context,
     LLVMBuildStore(context->builder, left_value, left_slot);
     LLVMBuildStore(context->builder, right_value, right_slot);
     return emit_typed_equal(context, left_type, left_slot, right_slot,
-                            is_not_equal);
+                            is_not_equal, 0);
 }
 
 // 生成浮点二元运算与比较。比较使用 ordered 谓词，NaN 参与比较时结果为 false。
@@ -2968,7 +3025,7 @@ LLVMValueRef generate_variant_value(
             }
         }
         value = LLVMBuildInsertValue(context->builder, value, field_value,
-                                     variant->field_index + index, "variant_payload");
+                                     field->llvm_index, "variant_payload");
     }
     return value;
 }
@@ -4358,7 +4415,7 @@ LLVMValueRef generate_match_expression(
                 StructFieldNode *field = struct_field_at(struct_node, field_index);
                 LLVMTypeRef field_type = get_llvm_var_type(context, field->field_type);
                 LLVMValueRef pointer = LLVMBuildStructGEP2(context->builder,
-                    struct_type, storage, field_index, "payload_pointer");
+                    struct_type, storage, field->llvm_index, "payload_pointer");
                 const char *name = ((IdentifierNode *)binding)->name;
                 LLVMValueRef slot = create_entry_alloca(context, field_type, name);
                 LLVMBuildStore(context->builder,
@@ -4490,7 +4547,7 @@ LLVMValueRef generate_try_expression(
         LLVMTypeRef source_type = get_llvm_var_type(context, source_field->field_type);
         LLVMValueRef payload = LLVMBuildLoad2(context->builder, source_type,
             LLVMBuildStructGEP2(context->builder, inner_struct, slot,
-                err_variant->field_index, "try_err_ptr"),
+                source_field->llvm_index, "try_err_ptr"),
             "try_err_value");
 
         StructNode *return_struct_node = tap_find_struct(context->program, return_type->struct_name);
@@ -4507,7 +4564,7 @@ LLVMValueRef generate_try_expression(
         result = LLVMBuildInsertValue(context->builder, result,
             try_payload_value(context, payload, source_field->field_type,
                 target_field->field_type),
-            return_err->field_index, "try_return");
+            target_field->llvm_index, "try_return");
         // 返回值必须自己持有一份引用。两份来源要分开算：
         //   * owns_inner：那份原本就锁在 Result 里，retain 之后再把整个 Result 释放，
         //     净变化为零，引用跟着载荷进了返回值；
@@ -4533,7 +4590,7 @@ LLVMValueRef generate_try_expression(
     LLVMTypeRef ok_type = get_llvm_var_type(context, ok_field->field_type);
     LLVMValueRef ok_value = LLVMBuildLoad2(context->builder, ok_type,
         LLVMBuildStructGEP2(context->builder, inner_struct, slot,
-            ok_variant->field_index, "try_ok_ptr"),
+            ok_field->llvm_index, "try_ok_ptr"),
         "try_ok_value");
     LLVMValueRef payload_value =
         try_payload_value(context, ok_value, ok_field->field_type, target_type);

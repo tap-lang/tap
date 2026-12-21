@@ -298,6 +298,13 @@ void reject_string_index_target(CodeGenContext *context, const ASTNode *blame,
 // 字段访问失败（字段不存在 / 接收者不是结构体）的统一诊断。
 void report_field_access_error(CodeGenContext *context, const ASTNode *node);
 
+// 这个字段访问（含嵌套链）是否落在 `#[packed]` 结构体里：是的话字段 load/store
+// 必须显式写 align 1，避免 LLVM 按标量自然对齐生成可能错位的指令。
+int field_access_is_packed(CodeGenContext *context, ASTNode *expression);
+
+// 表达式的地址是否可能来自 packed 结构体内部（字段或字段数组的元素）。
+int expression_address_may_be_unaligned(CodeGenContext *context, ASTNode *expression);
+
 // 对 String 做下标 / 字段访问时的致命诊断，直接终止编译。
 TAP_NORETURN void report_string_indexing(const ASTNode *node, const char *name);
 

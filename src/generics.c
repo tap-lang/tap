@@ -484,11 +484,13 @@ static ASTNode *clone_statement(ASTNode *source, FunctionNode *template,
     switch (source->type) {
         case NODE_VAR_DECL: {
             VarDeclNode *declaration = (VarDeclNode *)source;
-            return (ASTNode *)create_var_decl(
+            VarDeclNode *copy = create_var_decl(
                 declaration->name,
                 substitute_type(template, declaration->type, bindings),
                 clone_expression(declaration->expression, template, bindings),
                 declaration->is_const);
+            copy->attributes = clone_attributes(declaration->attributes);
+            return (ASTNode *)copy;
         }
         case NODE_ASSIGNMENT: {
             AssignmentNode *assignment = (AssignmentNode *)source;
@@ -685,6 +687,7 @@ static char *instantiate_struct(
     copy->is_tagged_enum = template->is_tagged_enum;
     copy->is_pub = template->is_pub;
     copy->is_owned = template->is_owned;
+    copy->attributes = clone_attributes(template->attributes);
     if (template->tagged_enum_name) {
         copy->tagged_enum_name = strdup(template->tagged_enum_name);
         if (!copy->tagged_enum_name) {
@@ -1021,6 +1024,7 @@ static FunctionNode *instantiate_function(FunctionNode *template,
     copy->is_extern = template->is_extern;
     copy->is_variadic = template->is_variadic;
     copy->is_pub = template->is_pub;
+    copy->attributes = clone_attributes(template->attributes);
     // 单态化后的名字带 `$...` 后缀且可能含模块前缀；诊断优先用模板的原名。
     copy->original_name = template->original_name
         ? strdup(template->original_name)

@@ -171,6 +171,38 @@ let nested = Box { value: Box { value: 9 } };   // Box<Box<i32>>
   `let x = Option<i32>.Some(42);` 会报 `generic enum construction needs a type annotation`
 - **空数组**：`let values = [];` 没有元素可以反推元素类型，仍然要写 `[T; N]`。
 
+### 声明属性
+
+声明前可以写 `#[...]` 属性，支持 4 个：
+
+```text
+#[used]                      // 保留，不被优化删除（全局/局部 let、const、fn）
+#[section(".my_section")]    // 指定段名（全局/局部 let、const、fn）
+#[align(32)]                 // 指定对齐（let、const、struct）
+#[packed]                    // 结构体紧密排列，字段按 1 字节对齐（struct）
+```
+
+```text
+#[used]
+#[section(".boot.data")]
+#[align(32)]
+const BOOT_MAGIC: u64 = 0x1234;
+
+#[packed]
+struct Packet {
+    tag: u8,
+    value: u32,
+}
+```
+
+- 属性写在声明前、`pub` 前；可连写多个；同名属性不能重复；属性不支持写在字段上，
+  也不支持 `enum` / `trait` / `impl` / `import`。
+- 局部 `let` / `const` 上的 `#[section]` / `#[used]` 会把变量提升为内部静态全局
+  （类似 C 的 `static` 局部变量），跨调用保留状态。
+- `#[packed]` 与 `#[align(N)]` 可以同时用于结构体。`#[packed]` 结构体的字段访问使用
+  非对齐访问；`#[align(N)]` 结构体按 N 字节对齐并插入必要填充。
+- 完整规则与错误消息见 [`tap-syntax.md` §4.7](tap-syntax.md#47-声明属性-)。
+
 ### 浮点数类型
 | 类型 | 描述 |
 | --- | --- |
@@ -330,6 +362,8 @@ let number: Box<i32> = Box<i32> { value: 42 };
   布局按目标 DataLayout 计算，所以 `--target x86_64-unknown-none` 与宿主上一致（x86_64 SysV）。
   `sizeof(T)` 给出完整大小；字段偏移可以用 `((&s.field) as u64) - ((&s) as u64)` 验证。
   用例见 [`struct_layout.tp`](../tests/run-pass/types/struct_layout.tp)。
+  `#[packed]` 关闭自然填充（字段按 1 字节对齐），`#[align(N)]` 强制结构体按 N 字节对齐；
+  详见上面的[声明属性](#声明属性)。
 - **按值递归不成立**：字段不能直接或间接（含经由数组）包含自身，否则类型大小无限，
   编译期报 `recursive type 'Node' has infinite size; field 'next' must be a pointer ('*Node')`。
   用 `*Node` 或 `&Node` 打断这条环就可以，这也是链表 / 树的常规写法。

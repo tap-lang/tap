@@ -78,12 +78,11 @@ void emit_retain_value(CodeGenContext *context, LLVMValueRef value,
     if (type->struct_name) {
         StructNode *structure = tap_find_struct(context->program, type->struct_name);
         if (!structure) return;
-        unsigned index = 0;
-        for (ASTNode *node = structure->fields; node; node = node->next, index++) {
+        for (ASTNode *node = structure->fields; node; node = node->next) {
             StructFieldNode *field = (StructFieldNode *)node;
             if (!type_contains_string(context, field->field_type)) continue;
             LLVMValueRef field_value = LLVMBuildExtractValue(
-                context->builder, value, index, "retain_field");
+                context->builder, value, field->llvm_index, "retain_field");
             emit_retain_value(context, field_value, field->field_type);
         }
         return;
@@ -115,12 +114,11 @@ void emit_release_value(CodeGenContext *context, LLVMValueRef value,
     if (type->struct_name) {
         StructNode *structure = tap_find_struct(context->program, type->struct_name);
         if (!structure) return;
-        unsigned index = 0;
-        for (ASTNode *node = structure->fields; node; node = node->next, index++) {
+        for (ASTNode *node = structure->fields; node; node = node->next) {
             StructFieldNode *field = (StructFieldNode *)node;
             if (!type_contains_string(context, field->field_type)) continue;
             LLVMValueRef field_value = LLVMBuildExtractValue(
-                context->builder, value, index, "release_field");
+                context->builder, value, field->llvm_index, "release_field");
             emit_release_value(context, field_value, field->field_type);
         }
         return;
@@ -286,7 +284,7 @@ void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
         // 也不再调它自己的析构 —— 那边的绑定会完整释放一次。
         if (moved_fields && moved_fields[index]) continue;
         LLVMValueRef field_address = LLVMBuildStructGEP2(
-            context->builder, struct_type, address, index, "drop_field");
+            context->builder, struct_type, address, field->llvm_index, "drop_field");
         emit_drop_slot_ex(context, field_address, field->field_type, skip_owned, NULL);
     }
 }
@@ -367,7 +365,7 @@ static void emit_drop_enum_payloads(CodeGenContext *context, LLVMValueRef addres
             if (!field || !type_is_droppable(context, field->field_type)) continue;
             if (moved_fields && moved_fields[field_index]) continue;
             LLVMValueRef field_address = LLVMBuildStructGEP2(
-                context->builder, struct_type, address, field_index, "drop_payload");
+                context->builder, struct_type, address, field->llvm_index, "drop_payload");
             emit_drop_slot_ex(context, field_address, field->field_type, skip_owned,
                               NULL);
         }

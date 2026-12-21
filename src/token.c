@@ -88,6 +88,7 @@ const char *TokenNames[] = {
     [TOKEN_RBRACKET] = "]",
     [TOKEN_QUESTION] = "?",
     [TOKEN_NULL] = "null",
+    [TOKEN_HASH] = "#",
 
     [TOKEN_EOF] = "EOF"
 };

@@ -52,6 +52,206 @@ enum LiteralType common_float_type(enum LiteralType left, enum LiteralType right
 // 定义在文件后部：drop glue 要用它取已注册函数的 LLVM 类型。
 static LLVMTypeRef create_function_type(CodeGenContext *context, FunctionNode *function);
 
+// ---------------------------------------------------------------------------
+// 声明属性：对齐计算、局部静态存储、@llvm.used 收集
+// ---------------------------------------------------------------------------
+
+// 把一个 LLVM 全局 / 函数登记进 @llvm.used，避免 GlobalDCE 和链接器 --gc-sections
+// 把它删掉。真正的 @llvm.used 数组在 generate_code 末尾统一生成。
+static void mark_value_used(CodeGenContext *context, LLVMValueRef value) {
+    if (!value) return;
+    if (context->used_value_count == context->used_value_capacity) {
+        unsigned capacity = context->used_value_capacity
+            ? context->used_value_capacity * 2 : 8;
+        LLVMValueRef *grown = realloc(
+            context->used_values, sizeof(LLVMValueRef) * capacity);
+        if (!grown) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+        context->used_values = grown;
+        context->used_value_capacity = capacity;
+    }
+    context->used_values[context->used_value_count++] = value;
+}
+
+static uint64_t align_up_u64(uint64_t value, unsigned alignment) {
+    if (alignment <= 1) return value;
+    uint64_t mask = (uint64_t)alignment - 1;
+    return (value + mask) & ~mask;
+}
+
+// 类型的实际对齐：在 LLVM ABI 对齐基础上叠加 `#[align(N)]` 结构体（含嵌套字段 /
+// 数组元素）的要求。结构体对齐必须自己算 —— LLVM 具名结构体类型没有显式对齐
+// 属性，`#[align]` 是通过显式填充字段 + 全局/局部 alloca 的 align 实现的。
+static unsigned type_effective_alignment(CodeGenContext *context,
+                                         const VarTypeNode *type, int depth);
+static unsigned struct_effective_alignment(CodeGenContext *context,
+                                           const StructNode *structure,
+                                           int depth);
+
+static unsigned struct_effective_alignment(CodeGenContext *context,
+                                           const StructNode *structure,
+                                           int depth) {
+    if (!structure || depth > 64) return 1;
+    unsigned alignment = 1;
+    if (!tap_struct_is_packed(structure)) {
+        for (ASTNode *node = structure->fields; node; node = node->next) {
+            unsigned field_alignment = type_effective_alignment(
+                context, ((StructFieldNode *)node)->field_type, depth + 1);
+            if (field_alignment > alignment) alignment = field_alignment;
+        }
+    }
+    unsigned explicit_alignment = tap_align_attribute(structure->attributes);
+    if (explicit_alignment > alignment) alignment = explicit_alignment;
+    return alignment ? alignment : 1;
+}
+
+static unsigned type_effective_alignment(CodeGenContext *context,
+                                         const VarTypeNode *type, int depth) {
+    if (!type || depth > 64) return 1;
+    if (type->is_array) {
+        return type_effective_alignment(context, type->element_type, depth + 1);
+    }
+    if (type->struct_name && !type->is_pointer && !type->is_reference &&
+        !type->is_function_pointer) {
+        StructNode *structure =
+            tap_find_struct(context->program, type->struct_name);
+        if (structure) {
+            return struct_effective_alignment(context, structure, depth + 1);
+        }
+    }
+    LLVMTypeRef llvm_type = get_llvm_var_type(context, type);
+    unsigned alignment = LLVMABIAlignmentOfType(
+        LLVMGetModuleDataLayout(context->module), llvm_type);
+    return alignment ? alignment : 1;
+}
+
+static unsigned declaration_alignment(CodeGenContext *context,
+                                      const VarTypeNode *type,
+                                      const AttributeNode *attributes) {
+    unsigned alignment = type ? type_effective_alignment(context, type, 0) : 1;
+    unsigned explicit_alignment = tap_align_attribute(attributes);
+    if (explicit_alignment > alignment) alignment = explicit_alignment;
+    return alignment ? alignment : 1;
+}
+
+// 类型在我们生成的 LLVM 结构体布局里的字节数。命名结构体自己算，避免在
+// declare_struct_types 里对尚未填充 body 的前向引用结构体调用 LLVMStoreSizeOfType。
+static uint64_t type_storage_size(CodeGenContext *context,
+                                  const VarTypeNode *type, int depth);
+static unsigned type_natural_alignment(CodeGenContext *context,
+                                       const VarTypeNode *type, int depth);
+
+static uint64_t struct_desired_size(CodeGenContext *context,
+                                    const StructNode *structure, int depth) {
+    if (!structure || depth > 64) return 0;
+    int packed = tap_struct_is_packed(structure);
+    uint64_t offset = 0;
+    for (ASTNode *node = structure->fields; node; node = node->next) {
+        const VarTypeNode *field_type = ((StructFieldNode *)node)->field_type;
+        if (!packed) {
+            offset = align_up_u64(
+                offset, type_effective_alignment(context, field_type, depth + 1));
+        }
+        offset += type_storage_size(context, field_type, depth + 1);
+    }
+    return align_up_u64(
+        offset, struct_effective_alignment(context, structure, depth + 1));
+}
+
+static uint64_t type_storage_size(CodeGenContext *context,
+                                  const VarTypeNode *type, int depth) {
+    if (!type || depth > 64) return 0;
+    if (type->is_array) {
+        return type_storage_size(context, type->element_type, depth + 1) *
+               type->array_length;
+    }
+    if (type->struct_name && !type->is_pointer && !type->is_reference &&
+        !type->is_function_pointer) {
+        StructNode *structure =
+            tap_find_struct(context->program, type->struct_name);
+        if (structure) return struct_desired_size(context, structure, depth + 1);
+    }
+    return LLVMStoreSizeOfType(LLVMGetModuleDataLayout(context->module),
+                               get_llvm_var_type(context, type));
+}
+
+static unsigned struct_natural_alignment(CodeGenContext *context,
+                                         const StructNode *structure,
+                                         int depth) {
+    if (!structure || depth > 64) return 1;
+    if (tap_struct_is_packed(structure)) return 1;
+    unsigned alignment = 1;
+    for (ASTNode *node = structure->fields; node; node = node->next) {
+        unsigned field_alignment = type_natural_alignment(
+            context, ((StructFieldNode *)node)->field_type, depth + 1);
+        if (field_alignment > alignment) alignment = field_alignment;
+    }
+    return alignment ? alignment : 1;
+}
+
+static unsigned type_natural_alignment(CodeGenContext *context,
+                                       const VarTypeNode *type, int depth) {
+    if (!type || depth > 64) return 1;
+    if (type->is_array) {
+        return type_natural_alignment(context, type->element_type, depth + 1);
+    }
+    if (type->struct_name && !type->is_pointer && !type->is_reference &&
+        !type->is_function_pointer) {
+        StructNode *structure =
+            tap_find_struct(context->program, type->struct_name);
+        if (structure) {
+            return struct_natural_alignment(context, structure, depth + 1);
+        }
+    }
+    unsigned alignment = LLVMABIAlignmentOfType(
+        LLVMGetModuleDataLayout(context->module),
+        get_llvm_var_type(context, type));
+    return alignment ? alignment : 1;
+}
+
+// 为局部声明分配存储：普通局部走栈上 alloca；带 `#[section]` / `#[used]` 的局部
+// 提升成内部全局（类似 C 的 static 局部），这样段和保留语义才有地方落。
+static LLVMValueRef create_declaration_storage(CodeGenContext *context,
+                                               VarDeclNode *declaration,
+                                               LLVMTypeRef llvm_type) {
+    const char *section = tap_section_attribute(declaration->attributes);
+    int used = find_attribute(declaration->attributes, "used") != NULL;
+    unsigned alignment =
+        declaration_alignment(context, declaration->type, declaration->attributes);
+    LLVMValueRef storage;
+    if (section || used) {
+        char name[256];
+        snprintf(name, sizeof(name), "__tap_static_%u_%s",
+                 context->static_local_counter++, declaration->name);
+        storage = LLVMAddGlobal(context->module, llvm_type, name);
+        LLVMSetLinkage(storage, LLVMInternalLinkage);
+        LLVMSetInitializer(storage, LLVMConstNull(llvm_type));
+        if (section) LLVMSetSection(storage, section);
+        if (used) mark_value_used(context, storage);
+    } else {
+        storage = create_entry_alloca(context, llvm_type, declaration->name);
+    }
+    if (alignment > 1) LLVMSetAlignment(storage, alignment);
+    return storage;
+}
+
+// 生成 @llvm.used：把带 #[used] 的全局 / 函数指针放进 appending 元数据数组。
+static void finalize_used_values(CodeGenContext *context) {
+    if (context->used_value_count == 0) return;
+    LLVMTypeRef pointer_type =
+        LLVMPointerType(LLVMInt8TypeInContext(context->context), 0);
+    LLVMTypeRef array_type = LLVMArrayType2(
+        pointer_type, context->used_value_count);
+    LLVMValueRef initializer = LLVMConstArray2(
+        pointer_type, context->used_values, context->used_value_count);
+    LLVMValueRef used = LLVMAddGlobal(context->module, array_type, "llvm.used");
+    LLVMSetInitializer(used, initializer);
+    LLVMSetLinkage(used, LLVMAppendingLinkage);
+    LLVMSetSection(used, "llvm.metadata");
+}
+
 // 生成字符串常量的字节数组（显式长度 + 尾部 NUL）并返回首元素指针。
 // 定义在文件后半段，这里先声明 —— 字符串字面量表达式要用它。
 
@@ -300,9 +500,8 @@ static LLVMValueRef generate_struct_literal_value(
 
     LLVMTypeRef struct_type = get_llvm_struct_type_by_name(context, literal->struct_name);
     LLVMValueRef value = LLVMGetUndef(struct_type);
-    unsigned index = 0;
     for (ASTNode *field_node = struct_node->fields;
-         field_node; field_node = field_node->next, index++) {
+         field_node; field_node = field_node->next) {
         StructFieldNode *field = (StructFieldNode *)field_node;
         StructInitFieldNode *init = find_struct_init_field(literal, field->name);
         LLVMValueRef field_value =
@@ -310,7 +509,7 @@ static LLVMValueRef generate_struct_literal_value(
         // 字段初始化按值收：`Holder { inner: v }` 把 v 的值搬进了结构体。
         note_expression_moved(context, init->expression, field->field_type);
         value = LLVMBuildInsertValue(
-            context->builder, value, field_value, index, "struct_insert");
+            context->builder, value, field_value, field->llvm_index, "struct_insert");
     }
     return value;
 }
@@ -737,7 +936,10 @@ static void generate_field_assignment(CodeGenContext *context,
     }
     drop_replaced_field(context, assignment, address, field_type);
     free_ast((ASTNode *)field_type);
-    LLVMBuildStore(context->builder, value, address);
+    LLVMValueRef store = LLVMBuildStore(context->builder, value, address);
+    if (field_access_is_packed(context, (ASTNode *)assignment->target)) {
+        LLVMSetAlignment(store, 1);
+    }
 }
 
 // 生成数组元素赋值语句。
@@ -755,6 +957,8 @@ static void generate_index_assignment(
     const VarTypeNode *element_type = NULL;
     LLVMValueRef address = generate_index_address(
         context, assignment->target, &element_type);
+    int unaligned = expression_address_may_be_unaligned(
+        context, assignment->target->array);
     // 目标槽是不是「一定已经初始化过」：只有本地数组的元素算（数组字面量逐元素
     // 写入过）。指针上的下标 —— Vec 的 `data[len]`、`memory.malloc` 出来的缓冲区 ——
     // 可能是刚扩容的未初始化位置，覆写前析构它就是从垃圾指针上 free。
@@ -771,7 +975,8 @@ static void generate_index_assignment(
         if (replaced_slot_initialized) {
             emit_drop_slot(context, address, element_type);
         }
-        LLVMBuildStore(context->builder, value, address);
+        LLVMValueRef store = LLVMBuildStore(context->builder, value, address);
+        if (unaligned) LLVMSetAlignment(store, 1);
         return;
     }
     // 具名类型（结构体 / 枚举）必须按完整类型生成 —— 落到下面的标量路径会把结构体
@@ -794,7 +999,8 @@ static void generate_index_assignment(
         if (replaced_slot_initialized) {
             emit_drop_slot(context, address, element_type);
         }
-        LLVMBuildStore(context->builder, value, address);
+        LLVMValueRef store = LLVMBuildStore(context->builder, value, address);
+        if (unaligned) LLVMSetAlignment(store, 1);
         return;
     }
     enum LiteralType actual_type = expression_type(context, assignment->expression);
@@ -813,7 +1019,8 @@ static void generate_index_assignment(
     if (replaced_slot_initialized) {
         emit_drop_slot(context, address, element_type);
     }
-    LLVMBuildStore(context->builder, value, address);
+    LLVMValueRef store = LLVMBuildStore(context->builder, value, address);
+    if (unaligned) LLVMSetAlignment(store, 1);
 }
 
 // 生成 assert 语句的运行时检查和失败输出。
@@ -1076,7 +1283,7 @@ static void generate_match_statement(
                 StructFieldNode *field = struct_field_at(struct_node, field_index);
                 LLVMTypeRef field_type = get_llvm_var_type(context, field->field_type);
                 LLVMValueRef pointer = LLVMBuildStructGEP2(context->builder,
-                    struct_type, storage, field_index, "payload_pointer");
+                    struct_type, storage, field->llvm_index, "payload_pointer");
                 const char *name = ((IdentifierNode *)binding)->name;
                 LLVMValueRef slot = create_entry_alloca(context, field_type, name);
                 LLVMBuildStore(context->builder,
@@ -1159,8 +1366,8 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                     }
                     LLVMTypeRef array_type = get_llvm_var_type(
                         context, declaration->type);
-                    LLVMValueRef storage = create_entry_alloca(
-                        context, array_type, declaration->name);
+                    LLVMValueRef storage = create_declaration_storage(
+                        context, declaration, array_type);
                     insert_array_symbol(
                         context, declaration->name, storage, declaration->type,
                         declaration->is_const);
@@ -1192,8 +1399,8 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                     (declaration->type->struct_name || declaration->type->is_pointer ||
                      declaration->type->is_function_pointer)) {
                     LLVMTypeRef llvm_type = get_llvm_var_type(context, declaration->type);
-                    LLVMValueRef storage = create_entry_alloca(
-                        context, llvm_type, declaration->name);
+                    LLVMValueRef storage = create_declaration_storage(
+                        context, declaration, llvm_type);
                     insert_typed_symbol(context, declaration->name, storage,
                                         declaration->type, declaration->is_const);
                     // 同上：值落进槽位之前先不标「持有」，否则初始化表达式里的 `?`
@@ -1215,8 +1422,8 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                     ? declaration->type->type
                     : expression_type(context, declaration->expression);
                 LLVMTypeRef llvm_type = get_llvm_type(context, type);
-                LLVMValueRef storage = create_entry_alloca(
-                    context, llvm_type, declaration->name);
+                LLVMValueRef storage = create_declaration_storage(
+                    context, declaration, llvm_type);
                 if (declaration->type) {
                     insert_typed_symbol(context, declaration->name, storage,
                                         declaration->type, declaration->is_const);
@@ -2743,29 +2950,30 @@ static LLVMValueRef eval_const_expression(CodeGenContext *context,
                          "undefined struct type '%s'", type->struct_name); // 中文：未定义的结构体类型
         }
         validate_struct_literal_fields(context, struct_node, literal);
-        unsigned field_count = 0;
-        for (ASTNode *field = struct_node->fields; field; field = field->next) {
-            field_count++;
-        }
-        LLVMValueRef *values =
-            field_count ? malloc(sizeof(LLVMValueRef) * field_count) : NULL;
-        if (field_count && !values) {
+        LLVMTypeRef struct_type = get_llvm_var_type(context, type);
+        unsigned llvm_field_count = LLVMCountStructElementTypes(struct_type);
+        LLVMValueRef *values = llvm_field_count
+            ? malloc(sizeof(LLVMValueRef) * llvm_field_count) : NULL;
+        if (llvm_field_count && !values) {
             fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
             exit(1);
         }
-        unsigned index = 0;
+        // 填充字段用 undef 占位；真实字段按 llvm_index 落位（可能因显式填充偏移）。
+        for (unsigned i = 0; i < llvm_field_count; i++) {
+            values[i] = LLVMGetUndef(LLVMStructGetTypeAtIndex(struct_type, i));
+        }
         for (ASTNode *field_node = struct_node->fields;
-             field_node; field_node = field_node->next, index++) {
+             field_node; field_node = field_node->next) {
             StructFieldNode *field = (StructFieldNode *)field_node;
             StructInitFieldNode *init =
                 find_struct_init_field(literal, field->name);
-            values[index] = eval_const_expression(
+            values[field->llvm_index] = eval_const_expression(
                 context, init->expression, field->field_type, owner);
         }
         // 结构体是具名类型（%Point），必须用 NamedStruct 构造；ConstStruct 产出的是
         // 匿名字面量结构体 { i32, i32 }，和具名类型不兼容。
         LLVMValueRef result = LLVMConstNamedStruct(
-            get_llvm_var_type(context, type), values, field_count);
+            struct_type, values, llvm_field_count);
         free(values);
         return result;
     }
@@ -2820,10 +3028,23 @@ static void generate_global_constants(CodeGenContext *context, ProgramNode *prog
             context, variable, variable->expression, variable->type));
         if (variable->is_const) LLVMSetGlobalConstant(global, 1);
         LLVMSetLinkage(global, LLVMInternalLinkage);
+        unsigned alignment =
+            declaration_alignment(context, variable->type, variable->attributes);
+        if (alignment > 1) LLVMSetAlignment(global, alignment);
+        const char *section = tap_section_attribute(variable->attributes);
+        if (section) LLVMSetSection(global, section);
+        if (find_attribute(variable->attributes, "used")) {
+            mark_value_used(context, global);
+        }
     }
 }
 
 // 提前声明所有 LLVM 结构体类型，再填充字段类型，支持字段引用后声明的结构体。
+//
+// 普通结构体完全交给 LLVM 按 C ABI 排布；带 `#[packed]` / `#[align(N)]`（或字段
+// 类型本身带显式对齐）的结构体在这里显式计算偏移，必要时插入 `[pad x i8]` 填充
+// 字段。字段的真实 LLVM 下标记录在 StructFieldNode.llvm_index，GEP / InsertValue
+// 统一按它访问，不能再用源码顺序下标。
 static void declare_struct_types(CodeGenContext *context, ProgramNode *program) {
     for (ASTNode *node = program->structs; node; node = node->next) {
         StructNode *struct_node = (StructNode *)node;
@@ -2831,6 +3052,8 @@ static void declare_struct_types(CodeGenContext *context, ProgramNode *program) 
             LLVMStructCreateNamed(context->context, struct_node->name);
         }
     }
+
+    LLVMTypeRef int8_type = LLVMInt8TypeInContext(context->context);
 
     for (ASTNode *node = program->structs; node; node = node->next) {
         StructNode *struct_node = (StructNode *)node;
@@ -2843,12 +3066,112 @@ static void declare_struct_types(CodeGenContext *context, ProgramNode *program) 
         }
         unsigned index = 0;
         for (ASTNode *field = struct_node->fields; field; field = field->next, index++) {
-            field_types[index] = get_llvm_var_type(
-                context, ((StructFieldNode *)field)->field_type);
+            StructFieldNode *field_node = (StructFieldNode *)field;
+            field_types[index] = get_llvm_var_type(context, field_node->field_type);
+            field_node->llvm_index = index;
         }
-        LLVMStructSetBody(
-            get_llvm_struct_type_by_name(context, struct_node->name),
-            field_types, count, 0);
+
+        int packed = tap_struct_is_packed(struct_node);
+        unsigned effective_alignment =
+            struct_effective_alignment(context, struct_node, 0);
+
+        // 同时算两套偏移：一套按 tap 的有效对齐（含嵌套 #[align] 结构体），一套按
+        // LLVM 会自然采用的 ABI 对齐。两者一致且大小已满足有效对齐时，不插任何
+        // 填充字段，保持普通结构体的 IR 完全不变。
+        uint64_t offset = 0;
+        uint64_t natural_offset = 0;
+        unsigned natural_max_alignment = 1;
+        int need_padding = 0;
+        for (unsigned i = 0; i < count; i++) {
+            StructFieldNode *field = NULL;
+            unsigned cursor = 0;
+            for (ASTNode *node_field = struct_node->fields; node_field;
+                 node_field = node_field->next, cursor++) {
+                if (cursor == i) {
+                    field = (StructFieldNode *)node_field;
+                    break;
+                }
+            }
+            unsigned desired_alignment = packed
+                ? 1 : type_effective_alignment(context, field->field_type, 0);
+            if (desired_alignment < 1) desired_alignment = 1;
+            if (!packed) offset = align_up_u64(offset, desired_alignment);
+
+            unsigned natural_alignment = packed
+                ? 1 : type_natural_alignment(context, field->field_type, 0);
+            if (natural_alignment < 1) natural_alignment = 1;
+            if (!packed) {
+                natural_offset = align_up_u64(natural_offset, natural_alignment);
+                if (natural_alignment > natural_max_alignment) {
+                    natural_max_alignment = natural_alignment;
+                }
+            }
+            if (offset != natural_offset) need_padding = 1;
+
+            uint64_t field_size = type_storage_size(context, field->field_type, 0);
+            offset += field_size;
+            natural_offset += field_size;
+        }
+
+        uint64_t padded_size = align_up_u64(offset, effective_alignment);
+        uint64_t natural_size =
+            align_up_u64(natural_offset, natural_max_alignment);
+        LLVMTypeRef struct_type =
+            get_llvm_struct_type_by_name(context, struct_node->name);
+
+        if (need_padding) {
+            unsigned capacity = count * 2 + 1;
+            LLVMTypeRef *fields = capacity
+                ? malloc(sizeof(LLVMTypeRef) * capacity) : NULL;
+            if (capacity && !fields) {
+                fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+                exit(1);
+            }
+            unsigned field_count = 0;
+            uint64_t emitted = 0;
+            uint64_t cursor_offset = 0;
+            unsigned source_index = 0;
+            for (ASTNode *field_node = struct_node->fields; field_node;
+                 field_node = field_node->next, source_index++) {
+                StructFieldNode *field = (StructFieldNode *)field_node;
+                unsigned desired_alignment = packed
+                    ? 1 : type_effective_alignment(context, field->field_type, 0);
+                if (desired_alignment < 1) desired_alignment = 1;
+                if (!packed) {
+                    cursor_offset = align_up_u64(cursor_offset, desired_alignment);
+                }
+                if (cursor_offset > emitted) {
+                    fields[field_count++] = LLVMArrayType2(
+                        int8_type, cursor_offset - emitted);
+                    emitted = cursor_offset;
+                }
+                field->llvm_index = field_count;
+                fields[field_count++] = field_types[source_index];
+                uint64_t field_size =
+                    type_storage_size(context, field->field_type, 0);
+                emitted += field_size;
+                cursor_offset = emitted;
+            }
+            if (padded_size > emitted) {
+                fields[field_count++] = LLVMArrayType2(
+                    int8_type, padded_size - emitted);
+            }
+            LLVMStructSetBody(struct_type, fields, field_count, packed);
+            free(fields);
+        } else if (padded_size > natural_size) {
+            // 只在尾部补一个填充字段，真实字段下标不变。
+            LLVMTypeRef *fields = malloc(sizeof(LLVMTypeRef) * (count + 1));
+            if (!fields) {
+                fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+                exit(1);
+            }
+            for (unsigned i = 0; i < count; i++) fields[i] = field_types[i];
+            fields[count] = LLVMArrayType2(int8_type, padded_size - natural_size);
+            LLVMStructSetBody(struct_type, fields, count + 1, packed);
+            free(fields);
+        } else {
+            LLVMStructSetBody(struct_type, field_types, count, packed);
+        }
         free(field_types);
     }
 }
@@ -2992,6 +3315,13 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
         if (!function->is_extern && !context->freestanding) {
             LLVMSetLinkage(llvm_function, LLVMInternalLinkage);
         }
+        if (!function->is_extern) {
+            const char *section = tap_section_attribute(function->attributes);
+            if (section) LLVMSetSection(llvm_function, section);
+            if (find_attribute(function->attributes, "used")) {
+                mark_value_used(context, llvm_function);
+            }
+        }
     }
 
     // --freestanding 不生成包装 main：不要求用户定义 main，也不调用 __tap_init_args。
@@ -3087,8 +3417,9 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
         }
     }
 
-    // 所有函数体生成完之后再收尾：DIBuilder 要在这里把前向引用（子程序、文件表）
-    // 解析成最终形态，之后的 pass 才能正确搬运调试信息。
+    // 所有函数体生成完之后再收尾：先落 @llvm.used（此时局部静态和函数都已创建），
+    // 再让 DIBuilder 解析前向引用。
+    finalize_used_values(context);
     debug_info_finalize(context);
 
     char *error = NULL;
@@ -3142,6 +3473,7 @@ void free_codegen_context(CodeGenContext *context) {
     if (context->context) LLVMContextDispose(context->context);
     free(context->source_file);
     free(context->target_triple);
+    free(context->used_values);
     free(context);
 }
 

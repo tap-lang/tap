@@ -1,0 +1,14 @@
+// #[align(N)] 的 N 必须是 2 的幂。
+#[align(3)]
+let X: i32 = 1;
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: #[align] requires a power-of-two integer
+- .exit
+1
+-- */

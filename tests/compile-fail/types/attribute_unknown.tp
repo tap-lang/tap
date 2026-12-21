@@ -1,0 +1,14 @@
+// 未知属性名必须报错。
+#[foo]
+let X: i32 = 1;
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: unknown attribute 'foo'
+- .exit
+1
+-- */

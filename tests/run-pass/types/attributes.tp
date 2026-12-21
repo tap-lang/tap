@@ -1,0 +1,111 @@
+// 声明属性：#[packed] / #[align(N)] / #[section("...")] / #[used]
+// 覆盖结构体紧凑布局、显式对齐、全局/局部对齐、段与保留符号，以及局部静态存储。
+import std.io.printf;
+
+#[packed]
+struct Packed {
+    a: u8,
+    b: u32,
+    c: u16,
+}
+
+#[packed]
+#[align(8)]
+struct PackedAligned {
+    a: u8,
+    b: u64,
+}
+
+#[align(16)]
+struct Aligned {
+    a: u8,
+}
+
+struct Nested {
+    tag: u8,
+    aligned: Aligned,
+    tail: u8,
+}
+
+#[used]
+#[section(".tap_attr_data")]
+#[align(32)]
+let SECTIONED: u64 = 123;
+
+#[align(64)]
+let ALIGNED_GLOBAL: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+#[used]
+fn helper(): u64 {
+    return 456;
+}
+
+#[section(".tap_attr_text")]
+fn sectioned_fn(): u64 {
+    return 789;
+}
+
+fn bump(): i32 {
+    #[section(".tap_attr_local")]
+    let counter: i32 = 0;
+    counter = counter + 1;
+    return counter;
+}
+
+fn main(): i32 {
+    let p: Packed = Packed { a: 7, b: 0x11223344, c: 0x5566 };
+    printf("%d %u %u %llu\n", p.a, p.b, p.c, sizeof(Packed));
+    p.b = 0x01020304;
+    printf("%u %u\n", p.b, p.a);
+
+    let pa: PackedAligned = PackedAligned { a: 9, b: 0x1122334455667788 };
+    printf("%d %llu %llu\n", pa.a, pa.b, sizeof(PackedAligned));
+
+    printf("%llu %llu %llu\n", sizeof(Aligned), sizeof(Nested),
+           sizeof(Packed) + sizeof(Aligned));
+    let n: Nested = Nested { tag: 1, aligned: Aligned { a: 2 }, tail: 3 };
+    printf("%d %d %d\n", n.tag, n.aligned.a, n.tail);
+    let n_base: u64 = (&n) as u64;
+    printf("%llu %llu\n", ((&n.aligned) as u64) - n_base,
+           ((&n.tail) as u64) - n_base);
+
+    let a1: Aligned = Aligned { a: 1 };
+    let a2: Aligned = Aligned { a: 1 };
+    printf("%d %d\n", a1 == a2, a1 == n.aligned);
+
+    let pa2: PackedAligned = PackedAligned { a: 9, b: 0x1122334455667788 };
+    printf("%d %d\n", pa == pa2, pa == PackedAligned { a: 9, b: 0 });
+
+    let addr: u64 = (&ALIGNED_GLOBAL) as u64;
+    printf("%llu\n", addr % 64);
+    printf("%llu %llu %llu %llu\n", SECTIONED, ALIGNED_GLOBAL[7], helper(),
+           sectioned_fn());
+
+    #[align(128)]
+    let local_buf: [u8; 16] = [0; 16];
+    let local_addr: u64 = (&local_buf) as u64;
+    printf("%llu\n", local_addr % 128);
+
+    let b1: i32 = bump();
+    let b2: i32 = bump();
+    printf("%d %d\n", b1, b2);
+    return 0;
+}
+
+/** -- test
+- .stdout
+7 287454020 21862 7
+16909060 7
+9 1234605616436508552 16
+16 48 23
+1 2 3
+16 32
+1 0
+1 0
+0
+123 8 456 789
+0
+1 1
+- .exit
+0
+-- */

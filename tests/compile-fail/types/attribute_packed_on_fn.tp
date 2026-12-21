@@ -1,0 +1,12 @@
+// #[packed] 只能用于 struct。
+#[packed]
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: #[packed] can only be applied to a struct
+- .exit
+1
+-- */

@@ -1,0 +1,15 @@
+// 同一个属性重复出现必须报错。
+#[used]
+#[used]
+let X: u64 = 1;
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: duplicate attribute 'used'
+- .exit
+1
+-- */

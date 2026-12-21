@@ -1,0 +1,12 @@
+// #[align] 不能用于函数。
+#[align(8)]
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: #[align] can only be applied to a let, const or struct
+- .exit
+1
+-- */

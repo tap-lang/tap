@@ -58,26 +58,28 @@ static void advance_token(Parser *parser) {
 //
 // 同一行只报一条：语法错了之后，一行里往往还会连带出「expected `)`」之类，
 // 那些都是第一个错误的后果，报出来只会淹没真正的原因。
-void parser_error(Parser *parser, const char *message) {
-    int line = parser->current_token->line;
-
+// 在指定源码位置报语法错误。用于属性这类「位置和当前 token 不同」的诊断：
+// 报错点指属性本身（`#` 所在行列），而不是后面的声明关键字。
+static void parser_error_at(Parser *parser, const char *filename, int line,
+                            int column, const char *message) {
     if (parser->error_frame) {
         if (line != parser->last_error_line) {
             parser->last_error_line = line;
             parser->error_count++;
-            print_diagnostic(stderr, "error", parser->lexer->filename, line,
-                             parser->current_token->column, "%s", message);
+            print_diagnostic(stderr, "error", filename, line, column, "%s", message);
             if (parser->error_count >= TAP_MAX_ERRORS) report_error_limit();
         }
-        // 同一行上的后续错误不打印，直接跳回恢复点 —— 它们基本都是第一条的后果。
         longjmp(parser->error_frame->jump, 1);
     }
 
-    print_diagnostic(stderr, "error", parser->lexer->filename, line,
-                     parser->current_token->column, "%s", message);
-    //printf("Current token: %s\n", parser->current_token->lexeme);
-    // 不可恢复位置：dump 模式下会跳到恢复点，普通编译仍然直接退出。
+    print_diagnostic(stderr, "error", filename, line, column, "%s", message);
     tap_bail();
+}
+
+void parser_error(Parser *parser, const char *message) {
+    parser_error_at(parser, parser->lexer->filename,
+                    parser->current_token->line,
+                    parser->current_token->column, message);
 }
 
 
@@ -113,6 +115,7 @@ static int token_starts_declaration(enum TokenType type) {
         case TOKEN_IMPL:
         case TOKEN_IMPORT:
         case TOKEN_EXTERN:
+        case TOKEN_HASH:
             return 1;
         default:
             return 0;
@@ -172,6 +175,153 @@ static SourceLoc current_location(Parser *parser) {
 static void stamp_location(ASTNode *node, SourceLoc loc) {
     if (!node || node->loc.file) return;
     node->loc = loc;
+}
+
+// ---------------------------------------------------------------------------
+// 声明属性：#[used] / #[packed] / #[section("...")] / #[align(N)]
+// ---------------------------------------------------------------------------
+
+enum AttributeTarget {
+    ATTR_TARGET_NONE,    // 不支持属性的声明（enum / trait / impl / import）
+    ATTR_TARGET_VAR,     // let / const（顶层或局部）
+    ATTR_TARGET_FN,      // 函数
+    ATTR_TARGET_STRUCT   // 结构体
+};
+
+static void validate_attributes(Parser *parser, AttributeNode *attributes,
+                                enum AttributeTarget target) {
+    for (AttributeNode *attribute = attributes; attribute;
+         attribute = attribute->next) {
+        int allowed = 0;
+        if (strcmp(attribute->name, "packed") == 0) {
+            allowed = target == ATTR_TARGET_STRUCT;
+        } else if (strcmp(attribute->name, "align") == 0) {
+            allowed = target == ATTR_TARGET_VAR || target == ATTR_TARGET_STRUCT;
+        } else if (strcmp(attribute->name, "section") == 0) {
+            allowed = target == ATTR_TARGET_VAR || target == ATTR_TARGET_FN;
+        } else if (strcmp(attribute->name, "used") == 0) {
+            allowed = target == ATTR_TARGET_VAR || target == ATTR_TARGET_FN;
+        }
+        if (allowed) continue;
+
+        char message[128];
+        if (strcmp(attribute->name, "packed") == 0) {
+            snprintf(message, sizeof(message),
+                     "#[packed] can only be applied to a struct");
+        } else if (strcmp(attribute->name, "align") == 0) {
+            snprintf(message, sizeof(message),
+                     "#[align] can only be applied to a let, const or struct");
+        } else if (strcmp(attribute->name, "section") == 0) {
+            snprintf(message, sizeof(message),
+                     "#[section] can only be applied to a let, const or function");
+        } else {
+            snprintf(message, sizeof(message),
+                     "#[used] can only be applied to a let, const or function");
+        }
+        parser_error_at(parser, attribute->filename, attribute->line,
+                        attribute->column, message);
+    }
+}
+
+// 解析一个属性：`#` `[` 名字 [ `(` 参数 `)` ] `]`。
+static AttributeNode *parse_attribute(Parser *parser) {
+    Token *hash = parser->current_token;
+    int line = hash->line;
+    int column = hash->column;
+    const char *filename = intern_source_file(parser->lexer->filename);
+    consume(parser, TOKEN_HASH);
+    consume(parser, TOKEN_LBRACKET);
+    if (parser->current_token->type != TOKEN_IDENTIFIER) {
+        parser_error(parser, "expected attribute name after '#['");
+    }
+    char *name = strdup(parser->current_token->lexeme);
+    consume(parser, TOKEN_IDENTIFIER);
+
+    int known = strcmp(name, "used") == 0 || strcmp(name, "packed") == 0 ||
+                strcmp(name, "section") == 0 || strcmp(name, "align") == 0;
+    if (!known) {
+        char message[160];
+        snprintf(message, sizeof(message), "unknown attribute '%s'", name);
+        parser_error_at(parser, filename, line, column, message);
+    }
+
+    int no_args = strcmp(name, "used") == 0 || strcmp(name, "packed") == 0;
+    int has_paren = parser->current_token->type == TOKEN_LPAREN;
+    if (no_args && has_paren) {
+        char message[128];
+        snprintf(message, sizeof(message), "#[%s] takes no arguments", name);
+        parser_error_at(parser, filename, line, column, message);
+    }
+    if (!no_args && !has_paren) {
+        char message[160];
+        snprintf(message, sizeof(message), "#[%s] requires an argument", name);
+        parser_error_at(parser, filename, line, column, message);
+    }
+
+    AttributeNode *attribute = create_attribute(name, filename, line, column);
+    if (has_paren) {
+        consume(parser, TOKEN_LPAREN);
+        if (strcmp(name, "section") == 0) {
+            if (parser->current_token->type != TOKEN_STRING ||
+                !parser->current_token->value.string_value) {
+                parser_error_at(parser, filename, line, column,
+                                "#[section] requires a string literal");
+            }
+            if (parser->current_token->string_length == 0) {
+                parser_error_at(parser, filename, line, column,
+                                "#[section] requires a non-empty string");
+            }
+            attribute->string_value =
+                strdup(parser->current_token->value.string_value);
+            if (!attribute->string_value) {
+                fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+                tap_bail();
+            }
+            consume(parser, TOKEN_STRING);
+        } else if (strcmp(name, "align") == 0) {
+            if (parser->current_token->type != TOKEN_I32 ||
+                !isdigit((unsigned char)parser->current_token->lexeme[0])) {
+                parser_error_at(parser, filename, line, column,
+                                "#[align] requires an integer literal");
+            }
+            uint64_t value = parser->current_token->value.int_value;
+            if (value == 0 || (value & (value - 1)) != 0) {
+                parser_error_at(parser, filename, line, column,
+                                "#[align] requires a power-of-two integer");
+            }
+            if (value > (1ULL << 30)) {
+                parser_error_at(parser, filename, line, column,
+                                "#[align] value is too large");
+            }
+            attribute->int_value = value;
+            consume(parser, TOKEN_I32);
+        }
+        consume(parser, TOKEN_RPAREN);
+    }
+    consume(parser, TOKEN_RBRACKET);
+    free(name);
+    return attribute;
+}
+
+// 解析连续多个属性。重复属性在这里直接报错（位置指重复的那个属性）。
+static AttributeNode *parse_attributes(Parser *parser) {
+    AttributeNode *head = NULL;
+    AttributeNode **tail = &head;
+    while (parser->current_token->type == TOKEN_HASH) {
+        AttributeNode *attribute = parse_attribute(parser);
+        for (AttributeNode *existing = head; existing; existing = existing->next) {
+            if (strcmp(existing->name, attribute->name) == 0) {
+                char message[160];
+                snprintf(message, sizeof(message),
+                         "duplicate attribute '%s'", attribute->name);
+                parser_error_at(parser, attribute->filename, attribute->line,
+                                attribute->column, message);
+            }
+        }
+        *tail = attribute;
+        tail = &attribute->next;
+    }
+    return head;
 }
 
 // 建一个二元节点，位置取**左操作数**的起点。
@@ -906,7 +1056,18 @@ static ASTNode *parse_statement(Parser *parser) {
         return NULL;
     }
 
-    if (parser->current_token->type == TOKEN_LET ||
+    if (parser->current_token->type == TOKEN_HASH) {
+        AttributeNode *attributes = parse_attributes(parser);
+        if (parser->current_token->type != TOKEN_LET &&
+            parser->current_token->type != TOKEN_CONST) {
+            parser_error(parser,
+                "attributes can only be applied to let or const declarations here");
+        }
+        validate_attributes(parser, attributes, ATTR_TARGET_VAR);
+        VarDeclNode *declaration = parse_var_decl(parser, 1);
+        declaration->attributes = attributes;
+        node = (ASTNode *)declaration;
+    } else if (parser->current_token->type == TOKEN_LET ||
         parser->current_token->type == TOKEN_CONST) {
         node = (ASTNode *)parse_var_decl(parser, 1);
     } else if (parser->current_token->type == TOKEN_RETURN) {
@@ -2298,17 +2459,29 @@ static ImplNode *parse_impl(Parser *parser, ProgramNode *program) {
 
     consume(parser, TOKEN_LBRACE);
     while (parser->current_token->type != TOKEN_RBRACE) {
+        AttributeNode *attributes = NULL;
+        if (parser->current_token->type == TOKEN_HASH) {
+            attributes = parse_attributes(parser);
+        }
         // `pub` 只对**固有 impl** 有意义（`impl Type { pub fn m() }`）。trait impl 的
         // 方法是 trait 契约的一部分，可见性跟着 trait 走，所以那里写 pub 是冗余的。
         int is_pub = 0;
         if (parser->current_token->type == TOKEN_PUB) {
             is_pub = 1;
             consume(parser, TOKEN_PUB);
+            if (parser->current_token->type == TOKEN_HASH) {
+                SourceLoc attr_loc = current_location(parser);
+                parser_error_at(parser, attr_loc.file, attr_loc.line,
+                                attr_loc.column,
+                                "attributes must be placed before 'pub'");
+            }
         }
         if (parser->current_token->type != TOKEN_FN) {
             parser_error(parser, "expected method definition in impl"); // 中文：期望 impl 里的方法定义
         }
+        validate_attributes(parser, attributes, ATTR_TARGET_FN);
         FunctionNode *method = parse_function(parser, 0, self_type);
+        method->attributes = attributes;
         // 方法自己的 `<U>` 已经解析完，把 impl 的 `<T>` 插到前面：单态化按这个顺序
         // 追加 `$实参`，所有方法的后缀顺序才一致。
         for (ASTNode *node = impl_node->type_params; node; node = node->next) {
@@ -2355,18 +2528,30 @@ ProgramNode *parse_program(Parser *parser) {
         // 否则 duplicate struct / duplicate enum 这类诊断拿不到位置。
         SourceLoc start = current_location(parser);
 
+        AttributeNode *attributes = NULL;
+        if (parser->current_token->type == TOKEN_HASH) {
+            attributes = parse_attributes(parser);
+        }
+
         // `pub` 是顶层可见性修饰符：只有带 pub 的顶层声明才能被其他模块导入。
         // 不写 pub 的顶层符号会改名成模块私有符号，外部既看不到、也不占用全局名字。
         int is_pub = 0;
         if (parser->current_token->type == TOKEN_PUB) {
             is_pub = 1;
             consume(parser, TOKEN_PUB);
+            if (parser->current_token->type == TOKEN_HASH) {
+                SourceLoc attr_loc = current_location(parser);
+                parser_error_at(parser, attr_loc.file, attr_loc.line,
+                                attr_loc.column,
+                                "attributes must be placed before 'pub'");
+            }
             if (parser->current_token->type == TOKEN_IMPORT) {
                 parser_error(parser, "`pub` cannot be applied to an import"); // 中文：import 不能用 pub 修饰
             }
         }
 
         if (parser->current_token->type == TOKEN_IMPORT) {
+            validate_attributes(parser, attributes, ATTR_TARGET_NONE);
             // 分组导入会展开成多条节点，逐条挂到 program->imports。
             ImportNode *imports = parse_import(parser);
             while (imports) {
@@ -2376,21 +2561,27 @@ ProgramNode *parse_program(Parser *parser) {
                 imports = next;
             }
         } else if (parser->current_token->type == TOKEN_ENUM) {
+            validate_attributes(parser, attributes, ATTR_TARGET_NONE);
             EnumNode *enum_node = parse_enum(parser);
             enum_node->is_pub = is_pub;
             add_enum(program, enum_node);
             stamp_location((ASTNode *)enum_node, start);
         } else if (parser->current_token->type == TOKEN_STRUCT) {
+            validate_attributes(parser, attributes, ATTR_TARGET_STRUCT);
             StructNode *struct_node = parse_struct(parser);
             struct_node->is_pub = is_pub;
+            struct_node->attributes = attributes;
             add_struct(program, struct_node);
             stamp_location((ASTNode *)struct_node, start);
         } else if (parser->current_token->type == TOKEN_CONST) {
+            validate_attributes(parser, attributes, ATTR_TARGET_VAR);
             VarDeclNode *constant = parse_var_decl(parser, 1);
             constant->is_pub = is_pub;
+            constant->attributes = attributes;
             add_constant(program, constant);
             stamp_location((ASTNode *)constant, start);
         } else if (parser->current_token->type == TOKEN_LET) {
+            validate_attributes(parser, attributes, ATTR_TARGET_VAR);
             // 顶层 `let`：可变全局变量。和顶层常量放在同一条链表里（都是 NODE_VAR_DECL，
             // 靠 is_const 区分），模块导出、类型校验和名字改写因此自动覆盖全局变量。
             VarDeclNode *global = parse_var_decl(parser, 1);
@@ -2398,9 +2589,11 @@ ProgramNode *parse_program(Parser *parser) {
                 parser_error(parser, "global variable declarations require an explicit type"); // 中文：全局变量声明必须显式指定类型
             }
             global->is_pub = is_pub;
+            global->attributes = attributes;
             add_constant(program, global);
             stamp_location((ASTNode *)global, start);
         } else if (parser->current_token->type == TOKEN_EXTERN) {
+            validate_attributes(parser, attributes, ATTR_TARGET_FN);
             // Only functions are supported by the first external ABI version.
             consume(parser, TOKEN_EXTERN);
             if (parser->current_token->type != TOKEN_FN) {
@@ -2408,19 +2601,24 @@ ProgramNode *parse_program(Parser *parser) {
             }
             FunctionNode *function = parse_function(parser, 1, NULL);
             function->is_pub = is_pub;
+            function->attributes = attributes;
             add_function(program, function);
             stamp_location((ASTNode *)function, start);
         } else if (parser->current_token->type == TOKEN_FN) {
+            validate_attributes(parser, attributes, ATTR_TARGET_FN);
             FunctionNode *function = parse_function(parser, 0, NULL);
             function->is_pub = is_pub;
+            function->attributes = attributes;
             add_function(program, function);
             stamp_location((ASTNode *)function, start);
         } else if (parser->current_token->type == TOKEN_TRAIT) {
+            validate_attributes(parser, attributes, ATTR_TARGET_NONE);
             TraitNode *trait_node = parse_trait(parser);
             trait_node->is_pub = is_pub;
             add_trait(program, trait_node);
             stamp_location((ASTNode *)trait_node, start);
         } else if (parser->current_token->type == TOKEN_IMPL) {
+            validate_attributes(parser, attributes, ATTR_TARGET_NONE);
             if (is_pub) {
                 parser_error(parser, "`pub` cannot be applied to an impl block"); // 中文：impl 不能用 pub 修饰
             }

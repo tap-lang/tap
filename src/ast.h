@@ -115,6 +115,25 @@ typedef struct {
     uint32_t column;
 } SourceLoc;
 
+// 声明属性：`#[used]` / `#[section("...")]` / `#[align(N)]` / `#[packed]`。
+//
+// 只支持四个固定名字，参数在解析阶段就折叠成具体字段，所以后续阶段不用再解析
+// 参数表达式：
+//   - used：无参数；
+//   - packed：无参数；
+//   - section：string_value 是段名；
+//   - align：int_value 是 2 的幂对齐字节数。
+// 属性链表按源码顺序挂在 FunctionNode / StructNode / VarDeclNode 的 attributes 上。
+typedef struct AttributeNode {
+    char *name;
+    char *string_value;
+    uint64_t int_value;
+    const char *filename;  // 借用 intern_source_file 的指针，不释放
+    int line;
+    int column;
+    struct AttributeNode *next;
+} AttributeNode;
+
 // 前置声明：ASTNode 要挂一个指向类型节点的指针，而 VarTypeNode 定义在它后面。
 struct VarTypeNode;
 
@@ -221,6 +240,7 @@ typedef struct {
     int is_tagged_enum;    // 由载荷枚举降级生成，而非用户声明
     char *tagged_enum_name; // 降级生成时记录来源枚举名；实例化后名字带 $ 后缀，靠它映射回枚举
     int is_pub;            // pub 声明：可以被其他模块导入
+    AttributeNode *attributes; // #[packed] / #[align(N)]
     // 「这个类型拥有堆上的资源」（缓冲区、文件句柄……）。
     //
     // 唯一的来源是 `impl Drop for T`：解析到这里时还不会置位，由
@@ -242,6 +262,9 @@ typedef struct {
     ASTNode base;
     char *name;            // 字段名
     VarTypeNode *field_type; // 字段类型
+    // 在 LLVM 结构体里的实际元素下标。通常等于源码顺序下标；`#[align]` 结构体
+    // 可能插入显式填充字段，真实字段的下标会往后移，GEP/InsertValue 必须用它。
+    unsigned llvm_index;
 } StructFieldNode;
 
 // 结构体字面量节点
@@ -271,6 +294,7 @@ typedef struct {
     int is_extern;         // 外部函数只生成 LLVM 声明
     int is_variadic;       // 参数列表末尾带 `...`（变参 ABI，仅 extern 允许）
     int is_pub;            // pub 声明：可以被其他模块导入
+    AttributeNode *attributes; // #[section("...")] / #[used]
     ASTNode *type_params;  // 泛型类型参数列表（IdentifierNode）
     ASTNode *params;       // 参数列表
     ASTNode *param_types;  // 参数类型列表
@@ -366,6 +390,7 @@ typedef struct {
     ASTNode *expression;   // 初始化表达式
     int is_const;          // 是否为 const 常量声明
     int is_pub;            // pub 声明：可以被其他模块导入（仅顶层常量有意义）
+    AttributeNode *attributes; // #[section("...")] / #[used] / #[align(N)]
     // type 是不是 Sema 推断出来的（用户没写标注）。
     //
     // 需要区分，是因为下游有几处把「有 type」当成「用户显式写了类型」：
@@ -562,6 +587,15 @@ EnumNode *create_enum(char *name);
 EnumVariantNode *create_enum_variant(char *name);
 StructNode *create_struct(char *name);
 StructFieldNode *create_struct_field(char *name, VarTypeNode *field_type);
+// 属性节点：name 复制一份，filename 借用 intern 指针。
+AttributeNode *create_attribute(const char *name, const char *filename,
+                                int line, int column);
+AttributeNode *clone_attributes(const AttributeNode *attributes);
+void free_attributes(AttributeNode *attributes);
+AttributeNode *find_attribute(const AttributeNode *attributes, const char *name);
+int tap_struct_is_packed(const StructNode *structure);
+unsigned tap_align_attribute(const AttributeNode *attributes);
+const char *tap_section_attribute(const AttributeNode *attributes);
 StructLiteralNode *create_struct_literal(char *struct_name);
 StructInitFieldNode *create_struct_init_field(char *name, ASTNode *expression);
 IdentifierNode *create_identifier(char *name);

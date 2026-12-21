@@ -96,6 +96,7 @@ enum TokenType {
     TOKEN_RBRACKET,    // ]
     TOKEN_QUESTION,    // ?
     TOKEN_NULL,        // null 空指针字面量
+    TOKEN_HASH,        // # 属性前缀（#[...]）
 
     // 特殊标记
     TOKEN_EOF          // 文件结束

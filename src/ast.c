@@ -652,6 +652,7 @@ FunctionNode *create_function(char *name) {
     function->is_extern = 0;
     function->is_variadic = 0;
     function->is_pub = 0;
+    function->attributes = NULL;
     function->type_params = NULL;
     function->params = NULL;
     function->param_types = NULL;
@@ -724,6 +725,7 @@ StructNode *create_struct(char *name) {
     struct_node->is_tagged_enum = 0;
     struct_node->tagged_enum_name = NULL;
     struct_node->is_pub = 0;
+    struct_node->attributes = NULL;
     return struct_node;
 }
 
@@ -738,7 +740,79 @@ StructFieldNode *create_struct_field(char *name, VarTypeNode *field_type) {
     field->base.next = NULL;
     field->name = strdup(name);
     field->field_type = field_type;
+    field->llvm_index = 0;
     return field;
+}
+
+AttributeNode *create_attribute(const char *name, const char *filename,
+                                int line, int column) {
+    AttributeNode *attribute =
+        (AttributeNode *)calloc(1, sizeof(AttributeNode));
+    if (!attribute) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    attribute->name = strdup(name);
+    if (!attribute->name) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    attribute->filename = filename;
+    attribute->line = line;
+    attribute->column = column;
+    return attribute;
+}
+
+AttributeNode *clone_attributes(const AttributeNode *attributes) {
+    AttributeNode *head = NULL;
+    AttributeNode **tail = &head;
+    for (const AttributeNode *source = attributes; source; source = source->next) {
+        AttributeNode *copy = create_attribute(
+            source->name, source->filename, source->line, source->column);
+        copy->int_value = source->int_value;
+        if (source->string_value) {
+            copy->string_value = strdup(source->string_value);
+            if (!copy->string_value) {
+                fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+                exit(1);
+            }
+        }
+        *tail = copy;
+        tail = &copy->next;
+    }
+    return head;
+}
+
+void free_attributes(AttributeNode *attributes) {
+    while (attributes) {
+        AttributeNode *next = attributes->next;
+        free(attributes->name);
+        free(attributes->string_value);
+        free(attributes);
+        attributes = next;
+    }
+}
+
+AttributeNode *find_attribute(const AttributeNode *attributes, const char *name) {
+    for (const AttributeNode *attribute = attributes; attribute;
+         attribute = attribute->next) {
+        if (strcmp(attribute->name, name) == 0) return (AttributeNode *)attribute;
+    }
+    return NULL;
+}
+
+int tap_struct_is_packed(const StructNode *structure) {
+    return structure && find_attribute(structure->attributes, "packed") != NULL;
+}
+
+unsigned tap_align_attribute(const AttributeNode *attributes) {
+    AttributeNode *attribute = find_attribute(attributes, "align");
+    return attribute ? (unsigned)attribute->int_value : 0;
+}
+
+const char *tap_section_attribute(const AttributeNode *attributes) {
+    AttributeNode *attribute = find_attribute(attributes, "section");
+    return attribute ? attribute->string_value : NULL;
 }
 
 // 创建结构体字面量节点，字段稍后通过 add_struct_init_field 追加。
@@ -1224,6 +1298,7 @@ VarDeclNode *create_var_decl(
     var_decl->expression = expression;
     var_decl->is_const = is_const;
     var_decl->is_pub = 0;
+    var_decl->attributes = NULL;
     return var_decl;
 }
 
@@ -1826,6 +1901,7 @@ void free_ast(ASTNode *node) {
             FunctionNode *function = (FunctionNode *)node;
             free(function->name);
             free(function->filename);
+            free_attributes(function->attributes);
             free_ast(function->type_params);
             free_ast(function->params);
             free_ast(function->param_types);
@@ -1902,6 +1978,7 @@ void free_ast(ASTNode *node) {
         case NODE_STRUCT: {
             StructNode *struct_node = (StructNode *)node;
             free(struct_node->name);
+            free_attributes(struct_node->attributes);
             free_ast(struct_node->type_params);
             free_ast(struct_node->fields);
             free(struct_node->tagged_enum_name);
@@ -1985,6 +2062,7 @@ void free_ast(ASTNode *node) {
         case NODE_VAR_DECL: {
             VarDeclNode *var_decl = (VarDeclNode *)node;
             free(var_decl->name);
+            free_attributes(var_decl->attributes);
             free_ast((ASTNode *)var_decl->type);
             free_ast(var_decl->expression);
             break;

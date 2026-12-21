@@ -1,0 +1,14 @@
+// 属性必须写在 pub 前面。
+pub #[used]
+const X: u64 = 1;
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: attributes must be placed before 'pub'
+- .exit
+1
+-- */

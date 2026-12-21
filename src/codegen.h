@@ -138,6 +138,13 @@ typedef struct {
     LLVMMetadataRef di_subroutine_type; // 所有函数共用：不描述形参，只提供行号
     LLVMMetadataRef di_current_scope;   // 当前函数的 DISubprogram
     DebugFileEntry *di_files;           // 按路径缓存的 DIFile
+    // ---- 声明属性 ----
+    // `#[used]` 收集到的全局/函数，函数体生成完之后统一写进 @llvm.used。
+    LLVMValueRef *used_values;
+    unsigned used_value_count;
+    unsigned used_value_capacity;
+    // 带 `#[section]` / `#[used]` 的局部声明会提升成内部全局，用它生成唯一名字。
+    unsigned static_local_counter;
     // LLVMValueRef puts_func;         // puts函数引用
     // LLVMTypeRef puts_type;          // puts函数类型
 } CodeGenContext;
