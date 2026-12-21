@@ -1,0 +1,76 @@
+// 内联汇编（aarch64）：无操作数写法、in / out / inout / const / clobber 与占位符修饰符。
+// x86_64 版本见 inline_asm.tp / inline_asm_operands.tp。
+import std.io.printf;
+
+struct Pair {
+    a: i32,
+    b: i32,
+}
+
+fn add_two(a: i32, b: i32): i32 {
+    let result: i32 = 0;
+    asm!("add {0:w}, {1:w}, {2:w}", out(reg) result, in(reg) a, in(reg) b);
+    return result;
+}
+
+fn implicit_placeholders(value: i32): i32 {
+    let result: i32 = 0;
+    asm!("mov {0:w}, {1:w}", in(reg) value, out(reg) result);
+    return result;
+}
+
+fn increment(value: i32): i32 {
+    let result: i32 = value;
+    asm!("add {0:w}, {0:w}, {1}", inout(reg) result, const 5);
+    return result;
+}
+
+fn two_outputs(a: i32, b: i32): i32 {
+    let left: i32 = 0;
+    let right: i32 = 0;
+    asm!("mov {0:w}, {2:w}; mov {1:w}, {3:w}",
+         out(reg) left, out(reg) right, in(reg) a, in(reg) b);
+    return left * 10 + right;
+}
+
+fn main(): i32 {
+    printf("%d %d %d %d\n",
+           add_two(20, 22), implicit_placeholders(7),
+           increment(10), two_outputs(4, 2));
+
+    // 内存 clobber + 指针输入（i32 用 w 修饰符，避免把 8 字节写进 4 字节变量）。
+    let value: i32 = 0;
+    let pointer: *i32 = &value;
+    asm!("str {1:w}, [{0}]", in(reg) pointer, in(reg) 99, clobber("memory"));
+    printf("%d\n", value);
+
+    // 字段 / 数组元素作为输出目标，const 接受编译期整数表达式。
+    let pair: Pair = Pair { a: 1, b: 2 };
+    asm!("mov {0:w}, {1:w}", out(reg) pair.a, in(reg) 11);
+    let items: [i32; 2] = [0, 0];
+    asm!("mov {0:w}, {1:w}", out(reg) items[1], in(reg) 22);
+    let constant: i32 = 0;
+    asm!("mov {0:w}, {1:w}", out(reg) constant, const 2 + 3);
+    printf("%d %d %d\n", pair.a, items[1], constant);
+
+    // 无操作数 asm，以及 64 位 x 寄存器修饰符。
+    asm!("nop");
+    asm!("nop; nop");
+    let wide_input: u64 = 42;
+    let wide: u64 = 0;
+    asm!("mov {0:x}, {1:x}", out(reg) wide, in(reg) wide_input);
+    printf("%d\n", wide as i32);
+    return 0;
+}
+
+/** -- test
+- .arch
+aarch64
+- .stdout
+42 7 15 42
+99
+11 22 5
+42
+- .exit
+0
+-- */

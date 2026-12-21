@@ -1357,7 +1357,8 @@ static void generate_match_statement(
 //
 // asm!("模板", in(reg) x, out(reg) y, inout(reg) z, const 5, clobber("memory"));
 //
-// 模板里 `{}` 按操作数书写顺序依次取 0,1,2...，`{N}` 取第 N 个；字面 `$` 自动转义为
+// 模板里 `{}` 按操作数书写顺序依次取 0,1,2...，`{N}` 取第 N 个，`{N:修饰符}`
+// 透传 LLVM 操作数修饰符（如 AArch64 的 `w` / `x`）；字面 `$` 自动转义为
 // `$$`（保持旧的无操作数 asm 写法不变）。LLVM 要求输出约束排在输入前面，且 inout
 // 需要 `=r` 输出加 `"0"` 绑定输入；这里把 tap 的操作数顺序映射成 LLVM 的顺序。
 
@@ -1442,6 +1443,7 @@ static char *normalize_asm_constraint(CodeGenContext *context,
 }
 
 // 把 tap 模板翻译成 LLVM 模板：`$` -> `$$`，`{N}` / `{}` -> `$llvm_number`。
+// `{N:修饰符}` 会翻成 LLVM 的 `${N:修饰符}`（例如 AArch64 的 `w` / `x`）。
 static char *translate_asm_template(AsmNode *asm_node,
                                     const AsmOperandInfo *infos,
                                     int operand_count) {
@@ -1469,21 +1471,40 @@ static char *translate_asm_template(AsmNode *asm_node,
             }
             size_t content_length = (size_t)(close - (source + i + 1));
             int index = 0;
+            size_t cursor = 0;
             if (content_length == 0) {
                 index = implicit_next++;
             } else {
-                int valid = 1;
-                for (size_t k = 0; k < content_length; k++) {
-                    char digit = source[i + 1 + k];
-                    if (digit < '0' || digit > '9') {
-                        valid = 0;
-                        break;
-                    }
-                    index = index * 10 + (digit - '0');
+                while (cursor < content_length &&
+                       source[i + 1 + cursor] >= '0' &&
+                       source[i + 1 + cursor] <= '9') {
+                    index = index * 10 + (source[i + 1 + cursor] - '0');
+                    cursor++;
                 }
-                if (!valid) {
+                if (cursor == 0 ||
+                    (cursor < content_length &&
+                     source[i + 1 + cursor] != ':')) {
                     report_error((const ASTNode *)asm_node,
                                  "invalid asm template placeholder"); // 中文：非法的汇编模板占位符
+                }
+            }
+            const char *modifier = NULL;
+            size_t modifier_length = 0;
+            if (cursor < content_length) {
+                modifier = source + i + 1 + cursor + 1;
+                modifier_length = content_length - cursor - 1;
+                if (modifier_length == 0) {
+                    report_error((const ASTNode *)asm_node,
+                                 "invalid asm template placeholder");
+                }
+                for (size_t k = 0; k < modifier_length; k++) {
+                    char ch = modifier[k];
+                    if (!((ch >= 'a' && ch <= 'z') ||
+                          (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= '0' && ch <= '9'))) {
+                        report_error((const ASTNode *)asm_node,
+                                     "invalid asm template placeholder");
+                    }
                 }
             }
             if (index < 0 || index >= operand_count) {
@@ -1498,8 +1519,19 @@ static char *translate_asm_template(AsmNode *asm_node,
                     break;
                 }
             }
-            asm_buffer_append_char(&buffer, '$');
-            asm_buffer_append_uint(&buffer, (unsigned)llvm_number);
+            if (modifier) {
+                asm_buffer_append_char(&buffer, '$');
+                asm_buffer_append_char(&buffer, '{');
+                asm_buffer_append_uint(&buffer, (unsigned)llvm_number);
+                asm_buffer_append_char(&buffer, ':');
+                for (size_t k = 0; k < modifier_length; k++) {
+                    asm_buffer_append_char(&buffer, modifier[k]);
+                }
+                asm_buffer_append_char(&buffer, '}');
+            } else {
+                asm_buffer_append_char(&buffer, '$');
+                asm_buffer_append_uint(&buffer, (unsigned)llvm_number);
+            }
             i = (size_t)(close - source) + 1;
             continue;
         }

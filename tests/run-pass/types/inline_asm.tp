@@ -1,4 +1,4 @@
-// 内联汇编（P1）：无操作数 asm! 语句。
+// 内联汇编（P1）：无操作数 asm! 语句（x86_64 目标专用，其他架构见 inline_asm_aarch64.tp）。
 // 模板用目标汇编语法（x86_64 为 AT&T），可写多条指令。
 import std.io.printf;
 
@@ -17,6 +17,8 @@ fn main(): i32 {
 }
 
 /** -- test
+- .arch
+x86_64
 - .stdout
 7
 - .exit

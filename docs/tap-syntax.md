@@ -570,13 +570,22 @@ asm!("inb {1}, {0}", out("a") out_val, in("Nd") port);
 let slot: i32 = 0;
 let ptr: *i32 = &slot;
 asm!("movl {1}, ({0})", in(reg) ptr, in(reg) 99, clobber("memory"));
+
+// AArch64 模板：i32 操作数用 `w` 修饰符取 32 位寄存器，u64 用 `x`。
+let sum: i32 = 0;
+asm!("add {0:w}, {1:w}, {2:w}", out(reg) sum, in(reg) a, in(reg) b);
+let wide_in: u64 = 42;
+let wide: u64 = 0;
+asm!("mov {0:x}, {1:x}", out(reg) wide, in(reg) wide_in);
 ```
 
 - 语法：`asm!("模板" [, 操作数...]);`，**语句**形式，模板必须是字符串字面量。
-- 模板使用目标汇编语法（x86_64 为 AT&T），可写多条以 `;` 分隔的指令，字符串转义照常生效（`\n` 等）。
+- 模板使用**目标相关**的汇编语法（x86_64 为 AT&T，AArch64 为 ARM 语法），可写多条以 `;` 分隔的指令，字符串转义照常生效（`\n` 等）。跨架构用例用测试的 `.arch` 指令限定只在本架构运行。
 - 模板里的 `$` 会被编译器自动转义（LLVM 内联汇编中 `$` 是操作数占位符），所以 AT&T 立即数照常写：
   `asm!("mov $1, %eax")`。有操作数时用 `{}` / `{N}` 引用操作数（`{}` 按操作数书写顺序依次取
-  0、1、2…，`{N}` 取第 N 个），`{{` / `}}` 表示字面花括号。
+  0、1、2…，`{N}` 取第 N 个），`{N:修饰符}` 把 LLVM 的操作数修饰符原样透传（如 AArch64 的
+  `{0:w}` / `{0:x}`，x86 的 `{0:b}`），`{{` / `}}` 表示字面花括号。
+  注意 AArch64 上不带修饰符的 `r` 约束会打印 64 位 `x` 寄存器，i32 操作数应显式写 `{N:w}`。
 - 操作数类别：
   - `in(约束) 表达式`：输入值（只读）。
   - `out(约束) 左值`：输出写回变量 / 字段 / 数组元素（左值）。
@@ -586,11 +595,14 @@ asm!("movl {1}, ({0})", in(reg) ptr, in(reg) 99, clobber("memory"));
     在 x86 上编译器还会自动补上 `~{dirflag},~{fpsr},~{flags}`。
 - 约束写法：`reg`（= `"r"`）、`mem`（= `"m"`）、`imm`（= `"i"`），或字符串字面量直接写
   目标约束（如 `"a"`、`"b"`、`"Nd"`、`"rm"`）。x86 上单字母固定寄存器约束 `a/b/c/d/S/D`
-  会按 GCC 习惯映射到对应寄存器（`al/ax/eax/rax` 等），`g` 展开为 `imr`。输出约束必须是寄存器。
+  会按 GCC 习惯映射到对应寄存器（`al/ax/eax/rax` 等），`g` 展开为 `imr`；这些单字母映射
+  只在 x86 目标生效，其他架构（如 AArch64）请用 `reg` / `mem` / `imm` 或该架构自己的约束
+  字符串。输出约束必须是寄存器。
 - 多个输出会按顺序打包成一个结构体再拆回各自左值；输出/输入/绑定输入的约束顺序由编译器安排。
 - 生成带副作用的 `call ... asm sideeffect`：优化器不会删除或重排。
-- 用例见 [`inline_asm.tp`](../tests/run-pass/types/inline_asm.tp) 与
-  [`inline_asm_operands.tp`](../tests/run-pass/types/inline_asm_operands.tp)。
+- 用例见 [`inline_asm.tp`](../tests/run-pass/types/inline_asm.tp)、
+  [`inline_asm_operands.tp`](../tests/run-pass/types/inline_asm_operands.tp)（x86_64）与
+  [`inline_asm_aarch64.tp`](../tests/run-pass/types/inline_asm_aarch64.tp)（aarch64）。
 
 ### 5.7 原子操作与内存屏障
 

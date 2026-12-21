@@ -1,4 +1,4 @@
-// 内联汇编操作数与约束：in / out / inout / const / clobber、占位符与特定寄存器。
+// 内联汇编操作数与约束：in / out / inout / const / clobber、占位符与特定寄存器（x86_64 专用）。
 import std.io.printf;
 
 struct Pair {
@@ -64,6 +64,8 @@ fn main(): i32 {
 }
 
 /** -- test
+- .arch
+x86_64
 - .stdout
 42 7 15 33 42
 99

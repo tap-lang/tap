@@ -97,6 +97,14 @@ case $(uname -s) in
     *) TEST_PLATFORM=unknown ;;
 esac
 
+# 用例可以用 `.arch` 声明自己支持的架构（白名单）；当前架构不在列表里就跳过。
+# 架构名取 LLVM 的叫法：x86_64 / aarch64（macOS 的 arm64 归一成 aarch64）。
+case $(uname -m) in
+    x86_64|X86_64|amd64|AMD64) TEST_ARCH=x86_64 ;;
+    arm64|ARM64|aarch64|AArch64) TEST_ARCH=aarch64 ;;
+    *) TEST_ARCH=unknown ;;
+esac
+
 total=0
 passed=0
 failed=0
@@ -160,12 +168,14 @@ extract_expectations() {
         -v args_file="$embedded_base.args" \
         -v flags_file="$embedded_base.flags" \
         -v skip_file="$embedded_base.skip" \
+        -v arch_file="$embedded_base.arch" \
         -v stdout_found_file="$embedded_base.stdout.found" \
         -v stderr_found_file="$embedded_base.stderr.found" \
         -v exit_found_file="$embedded_base.exit.found" \
         -v args_found_file="$embedded_base.args.found" \
         -v flags_found_file="$embedded_base.flags.found" \
-        -v skip_found_file="$embedded_base.skip.found" '
+        -v skip_found_file="$embedded_base.skip.found" \
+        -v arch_found_file="$embedded_base.arch.found" '
         BEGIN {
             output["stdout"] = stdout_file
             output["stderr"] = stderr_file
@@ -173,12 +183,14 @@ extract_expectations() {
             output["args"] = args_file
             output["flags"] = flags_file
             output["skip"] = skip_file
+            output["arch"] = arch_file
             found_output["stdout"] = stdout_found_file
             found_output["stderr"] = stderr_found_file
             found_output["exit"] = exit_found_file
             found_output["args"] = args_found_file
             found_output["flags"] = flags_found_file
             found_output["skip"] = skip_found_file
+            found_output["arch"] = arch_found_file
         }
         { sub(/\r$/, "") }
         $0 == "/** -- test" {
@@ -190,7 +202,7 @@ extract_expectations() {
             current = ""
             next
         }
-        in_test && $0 ~ /^- \.(stdout|stderr|exit|args|flags|skip-on)$/ {
+        in_test && $0 ~ /^- \.(stdout|stderr|exit|args|flags|skip-on|arch)$/ {
             current = substr($0, 3)
             current = substr(current, 2)
             if (current == "skip-on") current = "skip"
@@ -301,12 +313,14 @@ run_case() {
     embedded_args_file="$embedded_base.args"
     embedded_flags_file="$embedded_base.flags"
     embedded_skip_file="$embedded_base.skip"
+    embedded_arch_file="$embedded_base.arch"
     embedded_stdout_found_file="$embedded_base.stdout.found"
     embedded_stderr_found_file="$embedded_base.stderr.found"
     embedded_exit_found_file="$embedded_base.exit.found"
     embedded_args_found_file="$embedded_base.args.found"
     embedded_flags_found_file="$embedded_base.flags.found"
     embedded_skip_found_file="$embedded_base.skip.found"
+    embedded_arch_found_file="$embedded_base.arch.found"
     expected_args_file="$embedded_args_file"
     case_failed=0
 
@@ -359,6 +373,25 @@ run_case() {
                 return 0
             fi
         done < "$embedded_skip_file"
+    fi
+
+    # `.arch` 是架构白名单：当前架构不在列表里就跳过。内联汇编模板是目标相关的
+    # （x86 指令不能在 ARM 上汇编），跨架构的用例靠它声明自己只在哪些架构上跑。
+    if [ -f "$embedded_arch_found_file" ]; then
+        arch_supported=0
+        while IFS= read -r supported_arch || [ -n "$supported_arch" ]; do
+            supported_arch=$(printf '%s' "$supported_arch" | tr -d '[:space:]')
+            [ -z "$supported_arch" ] && continue
+            if [ "$supported_arch" = "$TEST_ARCH" ]; then
+                arch_supported=1
+                break
+            fi
+        done < "$embedded_arch_file"
+        if [ "$arch_supported" -eq 0 ]; then
+            : > "$TEMP_ROOT/$case_id.skipped"
+            printf 'SKIP %s (arch: %s)\n' "$relative_file" "$TEST_ARCH"
+            return 0
+        fi
     fi
 
     if [ "$case_mode" = "compile-fail" ]; then

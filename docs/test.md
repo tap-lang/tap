@@ -33,6 +33,7 @@ windows
 - `.args` 可省略；提供时仅用于 `run-pass` 和 `run-fail`，每行作为一个独立程序参数，并通过 `--` 传给 `tap run` 生成的程序。
 - `.flags` 可省略；每行作为一个独立的编译器参数，插在源文件**之前**（例如 `-lz`、`-L/usr/local/lib`、`-Wl,-rpath,/x`）。提供时会强制该用例走 native 模式 —— `-run-lli` 不链接，带 `-l` 的用例在 fast 模式下没有意义。
 - `.skip-on` 可省略；每行一个平台名，命中就整条跳过并打印 `SKIP`，不计入通过也不计入失败。平台名是粗粒度的 `darwin` / `linux` / `windows`（MSVC、MinGW、Cygwin 都算 `windows`），用于「这个库某些平台本来就没装」的用例。
+- `.arch` 可省略；每行一个架构名，作为**白名单**：当前架构不在列表里就整条跳过并打印 `SKIP`，不计入通过也不计入失败。架构名取 LLVM 的叫法：`x86_64` / `aarch64`（macOS 的 `arm64` 归一成 `aarch64`）。用于模板依赖具体指令集的用例，例如 `tests/run-pass/types/inline_asm*.tp`（x86_64 写 AT&T 模板，aarch64 写 ARM 模板，各自由 `.arch` 限定）。
 - `compile-fail` 必须提供 `.stderr`，其中每个非空行都必须出现在诊断中。是**包含匹配**
   而不是全文比较，所以一个用例可以列多行来断言「一次报出多条诊断」——
   `borrow/multiple_errors.tp` 和 `parser/multiple_errors.tp` 就是这么写的。
