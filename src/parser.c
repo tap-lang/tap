@@ -1083,20 +1083,23 @@ static AsmOperandNode *parse_asm_operand(Parser *parser) {
     consume(parser, TOKEN_IDENTIFIER);
     consume(parser, TOKEN_LPAREN);
     if (kind == ASM_OPERAND_CLOBBER) {
-        const char *clobber_name = NULL;
+        // consume() 会释放旧 token（连同 string_value / lexeme 缓冲区），
+        // 所以必须在消费前复制名字，不能先存下指针再消费。
+        char *copy = NULL;
         if (parser->current_token->type == TOKEN_STRING) {
-            clobber_name = parser->current_token->value.string_value;
+            const char *text = parser->current_token->value.string_value;
+            copy = strdup(text ? text : "");
             consume(parser, TOKEN_STRING);
         } else if (parser->current_token->type == TOKEN_IDENTIFIER) {
-            clobber_name = parser->current_token->lexeme;
+            copy = strdup(parser->current_token->lexeme);
             consume(parser, TOKEN_IDENTIFIER);
         } else {
             parser_error(parser, "clobber expects a register or memory name"); // 中文：clobber 需要名字
         }
-        if (!clobber_name || !clobber_name[0]) {
+        if (!copy || !copy[0]) {
+            free(copy);
             parser_error(parser, "clobber name must not be empty"); // 中文：clobber 名字不能为空
         }
-        char *copy = strdup(clobber_name);
         consume(parser, TOKEN_RPAREN);
         AsmOperandNode *operand =
             create_asm_operand(ASM_OPERAND_CLOBBER, copy, NULL);

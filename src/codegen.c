@@ -246,6 +246,35 @@ static unsigned type_natural_alignment(CodeGenContext *context,
     return alignment ? alignment : 1;
 }
 
+// 设置目标段名。tap 源码里的 #[section] 按 ELF 习惯只写一个段名（如 ".boot.data"），
+// 而 Mach-O 要求 "segment,section" 两段式。Apple 目标下按用途补默认段：函数放
+// __TEXT、数据放 __DATA，并去掉 ELF 风格的前导点；函数段还必须带
+// regular,pure_instructions 标志，否则链接器和 lli 都会把带栈展开信息的代码段
+// 当成非代码段（ld 警告，ORC JIT 直接崩溃）。已经带逗号的视为用户手动写了
+// Mach-O 段名，原样透传。
+static void set_section_name(CodeGenContext *context, LLVMValueRef value,
+                             const char *section, int is_function) {
+    if (!section) return;
+    const char *triple = context->target_triple;
+    int mach_o = triple && (strstr(triple, "apple") || strstr(triple, "darwin"));
+    if (!mach_o || strchr(section, ',')) {
+        LLVMSetSection(value, section);
+        return;
+    }
+    const char *name = section[0] == '.' ? section + 1 : section;
+    const char *segment = is_function ? "__TEXT" : "__DATA";
+    const char *flags = is_function ? ",regular,pure_instructions" : "";
+    size_t size = strlen(segment) + 1 + strlen(name) + strlen(flags) + 1;
+    char *mach_o_section = malloc(size);
+    if (!mach_o_section) {
+        fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+        exit(1);
+    }
+    snprintf(mach_o_section, size, "%s,%s%s", segment, name, flags);
+    LLVMSetSection(value, mach_o_section);
+    free(mach_o_section);
+}
+
 // 为局部声明分配存储：普通局部走栈上 alloca；带 `#[section]` / `#[used]` 的局部
 // 提升成内部全局（类似 C 的 static 局部），这样段和保留语义才有地方落。
 static LLVMValueRef create_declaration_storage(CodeGenContext *context,
@@ -263,7 +292,7 @@ static LLVMValueRef create_declaration_storage(CodeGenContext *context,
         storage = LLVMAddGlobal(context->module, llvm_type, name);
         LLVMSetLinkage(storage, LLVMInternalLinkage);
         LLVMSetInitializer(storage, LLVMConstNull(llvm_type));
-        if (section) LLVMSetSection(storage, section);
+        set_section_name(context, storage, section, 0);
         if (used) mark_value_used(context, storage);
     } else {
         storage = create_entry_alloca(context, llvm_type, declaration->name);
@@ -1444,7 +1473,7 @@ static char *normalize_asm_constraint(CodeGenContext *context,
 
 // 把 tap 模板翻译成 LLVM 模板：`$` -> `$$`，`{N}` / `{}` -> `$llvm_number`。
 // `{N:修饰符}` 会翻成 LLVM 的 `${N:修饰符}`（例如 AArch64 的 `w` / `x`）。
-static char *translate_asm_template(AsmNode *asm_node,
+static char *translate_asm_template(CodeGenContext *context, AsmNode *asm_node,
                                     const AsmOperandInfo *infos,
                                     int operand_count) {
     AsmBuffer buffer = {0};
@@ -1453,6 +1482,14 @@ static char *translate_asm_template(AsmNode *asm_node,
     size_t i = 0;
     while (source[i]) {
         char c = source[i];
+        // 模板里用 `;` 分隔多条指令。x86 汇编本身把 `;` 当语句分隔符，可直接保留；
+        // AArch64 汇编里 `;` 是注释起始，原样传下去会把后面的指令整段吞掉，所以
+        // 换成换行符（LLVM 内联汇编用换行分隔指令）。
+        if (c == ';' && !asm_target_is_x86(context)) {
+            asm_buffer_append_char(&buffer, '\n');
+            i++;
+            continue;
+        }
         if (c == '$') {
             asm_buffer_append_cstr(&buffer, "$$");
             i++;
@@ -1593,7 +1630,7 @@ static void generate_inline_asm(CodeGenContext *context, AsmNode *asm_node) {
         }
     }
 
-    char *template_text = translate_asm_template(asm_node, infos,
+    char *template_text = translate_asm_template(context, asm_node, infos,
                                                  operand_count);
 
     // 约束串：输出 -> 普通输入 -> inout 的绑定输入 -> clobber。
@@ -3529,7 +3566,7 @@ static void generate_global_constants(CodeGenContext *context, ProgramNode *prog
             declaration_alignment(context, variable->type, variable->attributes);
         if (alignment > 1) LLVMSetAlignment(global, alignment);
         const char *section = tap_section_attribute(variable->attributes);
-        if (section) LLVMSetSection(global, section);
+        set_section_name(context, global, section, 0);
         if (find_attribute(variable->attributes, "used")) {
             mark_value_used(context, global);
         }
@@ -3814,7 +3851,7 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
         }
         if (!function->is_extern) {
             const char *section = tap_section_attribute(function->attributes);
-            if (section) LLVMSetSection(llvm_function, section);
+            set_section_name(context, llvm_function, section, 1);
             if (find_attribute(function->attributes, "used")) {
                 mark_value_used(context, llvm_function);
             }
