@@ -36,7 +36,9 @@ tap check [选项] <源文件>
 | `-fno-pic` | 关闭位置无关代码，使用静态重定位（内核用）；默认 PIC |
 | `-mcmodel=<模型>` | 代码模型：`small` / `kernel` / `medium` / `large`（也可写 `-mcmodel <模型>`）；默认 `default` |
 | `-mno-red-zone` | 关闭 System V 红区（函数加 `noredzone` 属性）；内核中断复用同一内核栈时必须关闭 |
+| `-mgeneral-regs-only` | 禁止生成的代码使用 XMM/x87 等浮点/向量寄存器（x86_64 裸机内核配合 `-O2` 使用；关闭循环向量化并给函数打 `target-features` 负特性） |
 | `--no-runtime-checks` | 关闭编译器插入的运行时检查（数组越界、空指针解引用、除零/取模溢出、移位越界、空函数指针）与 String 引用计数插桩（`retain`/`release`） |
+| `-O0` / `-O1` / `-O2` / `-O3` / `-Os` | 优化级别：`-O0` 不优化（默认，仅做 DCE）；`-O1`~`-O3`、`-Os` 运行 LLVM 默认优化管线；`-O` 等价 `-O2` |
 | `-g` | 生成 DWARF 调试信息（行号表），可被 `gdb` / `lldb` 按 `源文件:行号` 断点 |
 | `-lex` | 仅词法分析：逐 token 输出（文件、行列、类型、词素） |
 | `-parse` | 词法 + 语法分析：将 AST 打印到 stdout，不生成代码；有语法错误时照样打印（残缺的树），退出码 1 |
@@ -87,6 +89,18 @@ tap check [选项] <源文件>
   裸机 / 内核构建可配合 `--freestanding` 使用，减少对 Runtime 符号的依赖；代价是越界/空指针
   等未定义行为不再被诊断拦截，String 分配的缓冲区也不会自动释放（会泄漏）。用户显式调用的
   `assert` 不受影响。
+- **`-O0` / `-O1` / `-O2` / `-O3` / `-Os`**：优化级别，默认 `-O0`（仅跑 `globaldce,strip-dead-prototypes`，
+  与旧行为一致）。`-O` 等价 `-O2`。非 0 级别在 `generate_code` 末尾、写出 IR / 目标文件之前，按模块的
+  target triple 建目标机器并运行 LLVM 默认优化管线（`default<O1>` / `default<O2>` / `default<O3>` /
+  `default<Os>`），随后再补跑 `globaldce,strip-dead-prototypes` 清掉未使用的内部函数与 extern 声明。
+  管线不会 internalize 外部链接函数，因此 `--freestanding` 下用户函数仍作为链接器入口保留。
+  优化对 `-emit-llvm-ir` / `-emit-obj` / 默认链接 / `run` 均生效；`-O` 与 `-emit-wasm` 暂不组合
+  （wasm 在写出时才改目标 triple，会与优化用的目标机器不一致）。
+- **`-mgeneral-regs-only`**：只在 x86_64 目标生效。禁止优化管线向量化，也只让代码生成使用通用寄存器
+  （给每个生成的函数打 `target-features` = `-mmx,-sse,-sse2,...` 与 `min-legal-vector-width=0`，
+  优化与写出目标文件的目标机器也带同样特性）。内核中断/系统调用入口不保存 SSE 状态，
+  开着 `-O2` 时内核代码里的 XMM 值会被中断处理踩坏，所以 x86_64 内核必须同时带这个开关；
+  代价是内核里不能使用浮点/向量运算（裸机内核本来也不用）。
 - **`-g`**：生成 DWARF 调试信息。只做**行号表**——每个函数一个 `DISubprogram`、每条语句一个
   位置，所以 `gdb` 里 `break prog.tp:8`、`bt`、`info line` 都能给出 tap 源码行。
   **不描述局部变量和形参的类型**（代价大、收益小），因此 `info locals` 是 `No locals.`、
@@ -109,7 +123,7 @@ tap check [选项] <源文件>
 `run` 不能与其他输出/执行模式组合，`check` 不能与任何「要写出东西」或「要执行」的选项
 （`-o` / `-emit-llvm-ir` / `-emit-*` / `-run-lli` / `-lex` / `-parse` / `-static`）组合，
 `--` 程序参数只能跟 `run` 一起用，`-static` 只能用于生成或运行本地可执行文件，
-`-g` 不能与 `-emit-wasm` 同用，`run` / `check` / `build` 只能给一个；`--target` 不能与
+`-g` 不能与 `-emit-wasm` 同用（`-O` 同样不能与 `-emit-wasm` 同用），`run` / `check` / `build` 只能给一个；`--target` 不能与
 `-emit-wasm` / `run` / `-run-lli` 及默认链接模式同用；`--freestanding` 不能与 `run` /
 `-run-lli` 及默认链接模式同用。
 `--dump-symbols` 也不能与其他模式（`-o` / `-emit-*` / `-run-lli` / `-lex` / `-parse` /

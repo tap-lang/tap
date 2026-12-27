@@ -135,11 +135,22 @@ typedef struct {
     // --no-runtime-checks：不生成编译器插入的运行时守卫（数组越界、空指针、除零、
     // 移位越界、空函数指针），也不生成 String 的 retain/release 调用。
     int no_runtime_checks;
+    // 优化级别：0 = 不优化（-O0，默认，仅做 DCE）；1/2/3 = -O1/-O2/-O3；4 = -Os。
+    // 非 0 时在 generate_code 末尾对模块跑 LLVM 默认优化管线，再补跑 DCE。
+    int opt_level;
+    // -mgeneral-regs-only（x86_64 内核用）：不给函数分配 XMM/x87 等浮点/向量寄存器。
+    // 内核中断入口不保存 SSE 状态，内核代码里出现向量指令会被中断处理踩坏；
+    // 打开后优化管线不会向量化，代码生成也只使用通用寄存器。
+    int general_regs_only;
     char *source_file;              // 主源文件路径（malloc），DIFile 与 DICompileUnit 用它
     LLVMDIBuilderRef di_builder;
     LLVMMetadataRef di_compile_unit;
     LLVMMetadataRef di_subroutine_type; // 所有函数共用：不描述形参，只提供行号
     LLVMMetadataRef di_current_scope;   // 当前函数的 DISubprogram
+    // 当前函数的起始行/列。语句没有位置信息（loc.line == 0）时用它兜底，
+    // 避免在有 DISubprogram 的函数里出现没有 !dbg 的调用指令（IR 校验不允许）。
+    unsigned di_function_line;
+    unsigned di_function_column;
     DebugFileEntry *di_files;           // 按路径缓存的 DIFile
     // ---- 声明属性 ----
     // `#[used]` 收集到的全局/函数，函数体生成完之后统一写进 @llvm.used。
@@ -168,6 +179,11 @@ void set_codegen_code_model(CodeGenContext *context, LLVMCodeModel code_model);
 void set_codegen_no_red_zone(CodeGenContext *context, int enabled);
 // 关闭编译器插入的运行时检查与 String 引用计数插桩（--no-runtime-checks）。
 void set_codegen_no_runtime_checks(CodeGenContext *context, int enabled);
+// 优化级别：0 = 不优化（-O0，默认）；1/2/3 = -O1/-O2/-O3；4 = -Os。
+// 非 0 时在生成完 IR 后运行 LLVM 默认优化管线（default<O1/O2/O3/Os>）并补跑 DCE。
+void set_codegen_opt_level(CodeGenContext *context, int level);
+// -mgeneral-regs-only：禁止使用 XMM/x87 等浮点/向量寄存器（x86_64 裸机内核用）。
+void set_codegen_general_regs_only(CodeGenContext *context, int enabled);
 void generate_code(CodeGenContext *context, ProgramNode *program);
 // 本次生成里是否报过类型错误。报过之后调用方不能再写文件 / 链接 / 运行。
 int codegen_had_error(const CodeGenContext *context);

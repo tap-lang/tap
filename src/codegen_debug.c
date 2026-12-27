@@ -123,14 +123,23 @@ void debug_info_begin_function(CodeGenContext *context, LLVMValueRef llvm_functi
 
     LLVMSetSubprogram(llvm_function, subprogram);
     context->di_current_scope = subprogram;
+    context->di_function_line = line;
+    context->di_function_column = 1;
 }
 
 // 把后续指令的调试位置设为某一行。
 void debug_set_location_at(CodeGenContext *context, unsigned line, unsigned column) {
     if (!context->di_builder) return;
-    if (!line || !context->di_current_scope) {
+    if (!context->di_current_scope) {
         LLVMSetCurrentDebugLocation2(context->builder, NULL);
         return;
+    }
+    // 合成语句（match 降级等）可能没带位置（line == 0）。不能因此清空当前位置：
+    // 只要函数挂了 DISubprogram，LLVM 就要求函数内的调用指令必须有 !dbg，
+    // 否则 IR 校验直接失败。这里退回函数起始行，保证总有合法的行号位置。
+    if (!line) {
+        line = context->di_function_line ? context->di_function_line : 1;
+        column = context->di_function_column ? context->di_function_column : 1;
     }
     LLVMMetadataRef location = LLVMDIBuilderCreateDebugLocation(
         context->context, line, column ? column : 1, context->di_current_scope, NULL);
@@ -141,7 +150,7 @@ void debug_set_location_at(CodeGenContext *context, unsigned line, unsigned colu
 void debug_set_location(CodeGenContext *context, const ASTNode *node) {
     if (!context->di_builder) return;
     if (!node) {
-        LLVMSetCurrentDebugLocation2(context->builder, NULL);
+        debug_set_location_at(context, 0, 0);
         return;
     }
     debug_set_location_at(context, node->loc.line, node->loc.column);

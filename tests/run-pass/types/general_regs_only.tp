@@ -1,0 +1,39 @@
+// -mgeneral-regs-only：禁止浮点/向量寄存器，可向量化的拷贝循环也必须只用通用寄存器并保持结果正确。
+fn copy_bytes(destination: *u8, source: *u8, count: u64) {
+    let index: u64 = 0;
+    while (index < count) {
+        destination[index] = source[index];
+        index = index + 1;
+    }
+}
+
+fn main(): i32 {
+    let source: [u8; 64] = [0; 64];
+    let destination: [u8; 64] = [0; 64];
+    let i: u64 = 0;
+    while (i < 64) {
+        source[i] = (i * 3 + 1) as u8;
+        i = i + 1;
+    }
+    copy_bytes((&destination) as *u8, (&source) as *u8, 64);
+    i = 0;
+    while (i < 64) {
+        if (destination[i] != source[i]) {
+            print("mismatch {}", i);
+            return 1;
+        }
+        i = i + 1;
+    }
+    print("general-regs-ok");
+    return 0;
+}
+
+/** -- test
+- .flags
+-O2
+-mgeneral-regs-only
+- .stdout
+general-regs-ok
+- .exit
+0
+-- */

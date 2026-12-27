@@ -7,6 +7,10 @@
 #include <limits.h>
 #include <stdlib.h>
 
+// 定义在后面（set_codegen_general_regs_only 附近），优化管线与目标文件写出会先用。
+static const char *general_regs_features(const CodeGenContext *context,
+                                         const char *target_triple);
+
 // ============================ Codegen 主体 ============================
 //
 // 语句生成（赋值 / if / for / match / return …）、函数与模块级生成、入口点，
@@ -2153,19 +2157,72 @@ static LLVMTypeRef create_function_type(CodeGenContext *context, FunctionNode *f
     return type;
 }
 
-// 删除无法从外部可见入口触达的内部函数。
-static void eliminate_unreachable_functions(CodeGenContext *context) {
-    LLVMPassBuilderOptionsRef options = LLVMCreatePassBuilderOptions();
-    LLVMPassBuilderOptionsSetVerifyEach(options, 1);
+// 优化级别对应的 LLVM 默认管线名。-O0 不跑优化，只做下面的 DCE。
+static const char *opt_level_pipeline_name(int level) {
+    switch (level) {
+        case 1: return "O1";
+        case 2: return "O2";
+        case 3: return "O3";
+        case 4: return "Os";
+        default: return "O0";
+    }
+}
 
-    // 先删除不可达定义，再丢弃未使用的 extern 声明。
+// 删除无法从外部可见入口触达的内部函数，并在开启优化时运行 LLVM 默认管线。
+// 默认（-O0）与旧行为一致：只跑 globaldce,strip-dead-prototypes。
+// -O1/-O2/-O3/-Os 先跑 default<Ox>（需要目标机器算 TTI），再补跑同样两条收尾，
+// 保证未使用的 extern 声明仍被清掉。default<Ox> 不会 internalize 外部链接函数，
+// 所以 --freestanding 下用户函数作为链接器入口的语义不受影响。
+static void eliminate_unreachable_functions(CodeGenContext *context) {
+    LLVMTargetMachineRef target_machine = NULL;
+    char pipeline[64];
+    const char *pass_pipeline = "globaldce,strip-dead-prototypes";
+
+    if (context->opt_level > 0) {
+        char *error = NULL;
+        LLVMTargetRef target = NULL;
+        if (LLVMGetTargetFromTriple(context->target_triple, &target, &error) != 0) {
+            fprintf(stderr, "failed to get target for optimization: %s\n",
+                    error ? error : "unknown target"); // 中文：获取优化目标失败
+            if (error) LLVMDisposeMessage(error);
+            exit(1);
+        }
+        target_machine = LLVMCreateTargetMachine(
+            target, context->target_triple, "",
+            general_regs_features(context, context->target_triple),
+            LLVMCodeGenLevelDefault, context->reloc, context->code_model);
+        if (!target_machine) {
+            fprintf(stderr, "failed to create target machine for optimization\n"); // 中文：创建优化目标机器失败
+            exit(1);
+        }
+        snprintf(pipeline, sizeof(pipeline),
+                 "default<%s>,globaldce,strip-dead-prototypes",
+                 opt_level_pipeline_name(context->opt_level));
+        pass_pipeline = pipeline;
+    }
+
+    LLVMPassBuilderOptionsRef options = LLVMCreatePassBuilderOptions();
+    // 逐 pass 校验在 -O0 的两条轻量 pass 上很便宜；-O2 的上百个 pass 上逐次校验
+    // 会让内核编译时间翻数倍，改为整条管线跑完后统一校验一次。
+    LLVMPassBuilderOptionsSetVerifyEach(options, context->opt_level == 0 ? 1 : 0);
+
     LLVMErrorRef error = LLVMRunPasses(
-        context->module, "globaldce,strip-dead-prototypes", NULL, options);
+        context->module, pass_pipeline, target_machine, options);
     LLVMDisposePassBuilderOptions(options);
+    if (target_machine) LLVMDisposeTargetMachine(target_machine);
+    if (!error && context->opt_level > 0) {
+        char *verify_error = NULL;
+        if (LLVMVerifyModule(context->module, LLVMReturnStatusAction, &verify_error) != 0) {
+            fprintf(stderr, "LLVM IR verification after optimization failed: %s\n",
+                    verify_error ? verify_error : "unknown error"); // 中文：优化后 IR 校验失败
+            if (verify_error) LLVMDisposeMessage(verify_error);
+            exit(1);
+        }
+    }
     if (error) {
         char *message = LLVMGetErrorMessage(error);
-        fprintf(stderr, "LLVM GlobalDCE failed: %s\n", message); // 中文：LLVM GlobalDCE 执行失败
-        LLVMDisposeErrorMessage(message);
+        fprintf(stderr, "LLVM optimization failed: %s\n", message); // 中文：LLVM 优化失败
+        LLVMDisposeMessage(message);
         exit(1);
     }
 }
@@ -2261,6 +2318,8 @@ CodeGenContext *create_codegen_context(const char *module_name,
     context->reloc = LLVMRelocPIC;
     context->code_model = LLVMCodeModelDefault;
     context->no_red_zone = 0;
+    context->opt_level = 0;
+    context->general_regs_only = 0;
 
     if (configure_module_target(context, target_triple) != 0) {
         free_codegen_context(context);
@@ -2291,6 +2350,30 @@ void set_codegen_no_red_zone(CodeGenContext *context, int enabled) {
 // 关闭运行时检查与 String 引用计数插桩（--no-runtime-checks）。
 void set_codegen_no_runtime_checks(CodeGenContext *context, int enabled) {
     if (context) context->no_runtime_checks = enabled;
+}
+
+// 优化级别（-O0/-O1/-O2/-O3/-Os）。必须在 generate_code 之前调用：
+// 优化在 generate_code 收尾阶段运行，写 IR / 目标文件之前生效。
+void set_codegen_opt_level(CodeGenContext *context, int level) {
+    if (!context) return;
+    if (level < 0) level = 0;
+    if (level > 4) level = 4;
+    context->opt_level = level;
+}
+
+// -mgeneral-regs-only（x86_64 内核）：禁止 XMM/x87 等浮点/向量寄存器。
+void set_codegen_general_regs_only(CodeGenContext *context, int enabled) {
+    if (context) context->general_regs_only = enabled;
+}
+
+// -mgeneral-regs-only 在 x86_64 目标上的 target-features 字符串。和 clang 的
+// -mgeneral-regs-only 一致：把 SSE/AVX/MMX/x87 全关掉，循环向量化随之失效，
+// 代码生成只分配通用寄存器。非 x86_64 目标返回空串（该开关只对 x86_64 生效）。
+static const char *general_regs_features(const CodeGenContext *context,
+                                         const char *target_triple) {
+    if (!context->general_regs_only) return "";
+    if (!target_triple || strncmp(target_triple, "x86_64", 6) != 0) return "";
+    return "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,-fma,-x87";
 }
 
 // 在程序中查找用户声明的 main 函数。
@@ -3844,6 +3927,15 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
         if (!llvm_function || LLVMGlobalGetValueType(llvm_function) != function_type) {
             llvm_function = LLVMAddFunction(context->module, name, function_type);
         }
+        // -mgeneral-regs-only：给函数打上 target-features，优化管线与代码生成
+        // 都不使用 XMM/x87（内核中断入口不保存 SSE 状态）。
+        if (context->general_regs_only) {
+            const char *features = general_regs_features(context, context->target_triple);
+            if (features[0]) {
+                LLVMAddTargetDependentFunctionAttr(llvm_function, "target-features", features);
+                LLVMAddTargetDependentFunctionAttr(llvm_function, "min-legal-vector-width", "0");
+            }
+        }
         // 可执行产物只暴露 main；GlobalDCE 可能移除所有不可达 helper。
         // --freestanding 没有包装 main，用户函数就是链接器要取的入口/根，保持外部链接。
         if (!function->is_extern && !context->freestanding) {
@@ -3963,7 +4055,7 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
         report_error(NULL, "LLVM IR verification failed: %s", error); // 中文：LLVM IR 验证失败
     }
 
-    // 完整生成和校验之后再运行 DCE，确保不可达代码中的错误仍能报告。
+    // 完整生成和校验之后再跑 DCE / 优化，确保不可达代码中的错误仍能报告。
     eliminate_unreachable_functions(context);
 
     const char *stats = getenv("TAP_SEMA_STATS");
@@ -4064,8 +4156,9 @@ static int write_object_for_triple(
     }
 
     LLVMTargetMachineRef target_machine = LLVMCreateTargetMachine(
-        target, target_triple, "", "", LLVMCodeGenLevelDefault,
-        reloc, code_model);
+        target, target_triple, "",
+        general_regs_features(context, target_triple),
+        LLVMCodeGenLevelDefault, reloc, code_model);
     if (!target_machine) {
         fprintf(stderr, "failed to create target machine\n"); // 中文：创建目标机器失败
         if (target_triple_override) {
