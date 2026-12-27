@@ -59,6 +59,52 @@ fn main(): i32 {
     let zero: f64 = unwrap_or(e1, 0.0) - unwrap_or(e1, 0.0);
     printf("f64 nonfinite: %s %s\n",
         parse.format_f64(one / zero), parse.format_f64(zero / zero));
+
+    // 整数边界：i64 下限能解析，超界返回 Err 而不是回绕。
+    let lowest: Result<i64, String> = parse.parse_i64("-9223372036854775808");
+    let max_value: Result<i64, String> = parse.parse_i64("9223372036854775807");
+    let too_big: Result<i64, String> = parse.parse_i64("9223372036854775808");
+    let too_small: Result<i64, String> = parse.parse_i64("-9223372036854775809");
+    printf("i64 bounds: %lld %lld %d %d\n",
+        unwrap_or(lowest, 0), unwrap_or(max_value, 0), is_err(too_big), is_err(too_small));
+
+    // u64 覆盖 i64 装不下的范围，负号和溢出都返回 Err。
+    let big: Result<u64, String> = parse.parse_u64("18446744073709551615");
+    let plus: Result<u64, String> = parse.parse_u64("+42");
+    let negative_u: Result<u64, String> = parse.parse_u64("-1");
+    let too_big_u: Result<u64, String> = parse.parse_u64("18446744073709551616");
+    printf("u64: %llu %llu %d %d\n",
+        unwrap_or(big, 0), unwrap_or(plus, 0), is_err(negative_u), is_err(too_big_u));
+
+    // bool 接受 true/false 和 1/0，其它写法返回 Err。
+    let yes: Result<bool, String> = parse.parse_bool("true");
+    let no: Result<bool, String> = parse.parse_bool("0");
+    let bad_bool: Result<bool, String> = parse.parse_bool("yes");
+    printf("bool: %d %d %d\n",
+        unwrap_or(yes, false), unwrap_or(no, true), is_err(bad_bool));
+
+    // 128 位整数覆盖完整范围，越界返回 Err。
+    let i128_max_text: Result<i128, String> =
+        parse.parse_i128("170141183460469231731687303715884105727");
+    let i128_min_text: Result<i128, String> =
+        parse.parse_i128("-170141183460469231731687303715884105728");
+    let i128_over: Result<i128, String> =
+        parse.parse_i128("170141183460469231731687303715884105728");
+    let i128_under: Result<i128, String> =
+        parse.parse_i128("-170141183460469231731687303715884105729");
+    let i128_max: i128 = unwrap_or(i128_max_text, 0);
+    let i128_min: i128 = unwrap_or(i128_min_text, 0);
+    printf("i128: %s %s %d %d\n", i128_max as String, i128_min as String,
+        is_err(i128_over), is_err(i128_under));
+
+    let u128_max_text: Result<u128, String> =
+        parse.parse_u128("340282366920938463463374607431768211455");
+    let u128_over: Result<u128, String> =
+        parse.parse_u128("340282366920938463463374607431768211456");
+    let u128_negative: Result<u128, String> = parse.parse_u128("-1");
+    let u128_max: u128 = unwrap_or(u128_max_text, 0);
+    printf("u128: %s %d %d\n", u128_max as String,
+        is_err(u128_over), is_err(u128_negative));
     return 0;
 }
 
@@ -76,6 +122,11 @@ f64 fmt: 0.1 -2.5 3.141592653589793
 f64 fmt exp: 1000 1e-07
 f64 roundtrip: 0.1 ok=1
 f64 nonfinite: inf nan
+i64 bounds: -9223372036854775808 9223372036854775807 1 1
+u64: 18446744073709551615 42 1 1
+bool: 1 0 1
+i128: 170141183460469231731687303715884105727 -170141183460469231731687303715884105728 1 1
+u128: 340282366920938463463374607431768211455 1 1
 - .exit
 0
 -- */

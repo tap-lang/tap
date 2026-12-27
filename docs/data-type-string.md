@@ -321,7 +321,8 @@ assert(result == 0, "result must be zero");
 函数；方法清单见 `src/string_methods.c`。字符串 `+` 同样是语言内建运算。
 
 需要返回集合的操作（`split`、`lines`、`join`、`split_whitespace`）在 `std.string`；
-数值转换由 `std.parse` 提供，增量拼接用 `std.string_builder`。标准库的现状见
+文本与数值的相互转换由 `std.parse` 提供（`as` 只做不会失败的数值 / 位模式转换，不支持
+`String` 到数值），增量拼接用 `std.string_builder`。标准库的现状见
 [标准库文档](std.md#current-limits)。
 
 ## 字符串拼接

@@ -2,6 +2,8 @@
 //
 // 解析失败返回 `Result.Err`，错误信息是 `String`。这样调用方必须明确处理，或者用
 // `result.unwrap_or` 显式给出兜底值，不会像 assert 那样直接终止程序。
+// 文本转数值只走这里：编译器不再把 `String` 用 `as` 转成整数 / bool / 浮点，
+// 因为 `as` 没有失败通道。
 //
 // format_f64 是唯一的例外：精确的十进制展开需要大整数算法，这里下沉到 Runtime 的
 // C 库转换，换取正确且可往返的输出。
@@ -21,7 +23,7 @@ fn digit_of(value: u8): i64 {
 }
 
 // 解析十进制整数，接受可选的正负号。
-// 空串、只有符号、含非数字字符或末尾有多余字符时返回 ok = false。
+// 空串、只有符号、含非数字字符、末尾有多余字符或超出 i64 范围时返回 Err。
 pub fn parse_i64(text: String): Result<i64, String> {
     let length: uint = text.len();
     let index: uint = 0;
@@ -37,14 +39,26 @@ pub fn parse_i64(text: String): Result<i64, String> {
         }
     }
 
-    let value: i64 = 0;
+    // 用 u64 累加绝对值：i64 的下限 9223372036854775808 无法放进 i64，
+    // 先按无符号收集，结束时再套符号并处理边界。
+    let max_positive: u64 = 9223372036854775807;
+    let limit: u64 = max_positive;
+    if (negative) {
+        limit = max_positive + 1;
+    }
+    let magnitude: u64 = 0;
     let digits: i32 = 0;
     while (index < length) {
         let byte: u8 = text.byte_at(index);
         if (!is_digit_byte(byte)) {
             return Result<i64, String>.Err("invalid character in integer");
         }
-        value = value * 10 + digit_of(byte);
+        let digit: u64 = digit_of(byte) as u64;
+        // 溢出检查：magnitude * 10 + digit 不能超过 limit。
+        if (magnitude > (limit - digit) / 10) {
+            return Result<i64, String>.Err("integer out of range");
+        }
+        magnitude = magnitude * 10 + digit;
         digits++;
         index++;
     }
@@ -54,9 +68,144 @@ pub fn parse_i64(text: String): Result<i64, String> {
         return Result<i64, String>.Err("no digits in integer");
     }
     if (negative) {
-        value = -value;
+        if (magnitude == limit) {
+            let lowest: i64 = -9223372036854775807 - 1;
+            return Result<i64, String>.Ok(lowest);
+        }
+        return Result<i64, String>.Ok(-(magnitude as i64));
     }
-    return Result<i64, String>.Ok(value);
+    return Result<i64, String>.Ok(magnitude as i64);
+}
+
+// 解析无符号十进制整数，只接受可选的前导 '+'。
+// 空串、只有正负号、含非数字字符、末尾有多余字符或超出 u64 范围时返回 Err。
+pub fn parse_u64(text: String): Result<u64, String> {
+    let length: uint = text.len();
+    let index: uint = 0;
+
+    if (length > 0 && text.byte_at(0) == 43) {
+        index = 1;
+    }
+
+    let max_value: u64 = 18446744073709551615;
+    let value: u64 = 0;
+    let digits: i32 = 0;
+    while (index < length) {
+        let byte: u8 = text.byte_at(index);
+        if (!is_digit_byte(byte)) {
+            return Result<u64, String>.Err("invalid character in unsigned integer");
+        }
+        let digit: u64 = digit_of(byte) as u64;
+        if (value > (max_value - digit) / 10) {
+            return Result<u64, String>.Err("unsigned integer out of range");
+        }
+        value = value * 10 + digit;
+        digits++;
+        index++;
+    }
+
+    if (digits == 0) {
+        return Result<u64, String>.Err("no digits in unsigned integer");
+    }
+    return Result<u64, String>.Ok(value);
+}
+
+// 解析十进制 128 位有符号整数，接受可选的正负号。
+// 空串、只有符号、含非数字字符、末尾有多余字符或超出 i128 范围时返回 Err。
+pub fn parse_i128(text: String): Result<i128, String> {
+    let length: uint = text.len();
+    let index: uint = 0;
+    let negative: bool = false;
+
+    if (length > 0) {
+        let first: u8 = text.byte_at(0);
+        if (first == 45) {
+            negative = true;
+            index = 1;
+        } elseif (first == 43) {
+            index = 1;
+        }
+    }
+
+    // 与 parse_i64 一样用无符号类型累加绝对值：i128 的下限 2^127 在 i128 里装不下。
+    let max_positive: u128 = 170141183460469231731687303715884105727;
+    let limit: u128 = max_positive;
+    if (negative) {
+        limit = max_positive + 1;
+    }
+    let ten: u128 = 10;
+    let magnitude: u128 = 0;
+    let digits: i32 = 0;
+    while (index < length) {
+        let byte: u8 = text.byte_at(index);
+        if (!is_digit_byte(byte)) {
+            return Result<i128, String>.Err("invalid character in integer");
+        }
+        let digit: u128 = digit_of(byte) as u128;
+        if (magnitude > (limit - digit) / ten) {
+            return Result<i128, String>.Err("integer out of range");
+        }
+        magnitude = magnitude * ten + digit;
+        digits++;
+        index++;
+    }
+
+    if (digits == 0) {
+        return Result<i128, String>.Err("no digits in integer");
+    }
+    if (negative) {
+        if (magnitude == limit) {
+            let lowest: i128 = -170141183460469231731687303715884105727 - 1;
+            return Result<i128, String>.Ok(lowest);
+        }
+        return Result<i128, String>.Ok(-(magnitude as i128));
+    }
+    return Result<i128, String>.Ok(magnitude as i128);
+}
+
+// 解析十进制 128 位无符号整数，只接受可选的前导 '+'。
+// 空串、只有符号、含非数字字符、末尾有多余字符或超出 u128 范围时返回 Err。
+pub fn parse_u128(text: String): Result<u128, String> {
+    let length: uint = text.len();
+    let index: uint = 0;
+
+    if (length > 0 && text.byte_at(0) == 43) {
+        index = 1;
+    }
+
+    let limit: u128 = 340282366920938463463374607431768211455;
+    let ten: u128 = 10;
+    let value: u128 = 0;
+    let digits: i32 = 0;
+    while (index < length) {
+        let byte: u8 = text.byte_at(index);
+        if (!is_digit_byte(byte)) {
+            return Result<u128, String>.Err("invalid character in unsigned integer");
+        }
+        let digit: u128 = digit_of(byte) as u128;
+        if (value > (limit - digit) / ten) {
+            return Result<u128, String>.Err("unsigned integer out of range");
+        }
+        value = value * ten + digit;
+        digits++;
+        index++;
+    }
+
+    if (digits == 0) {
+        return Result<u128, String>.Err("no digits in unsigned integer");
+    }
+    return Result<u128, String>.Ok(value);
+}
+
+// 解析布尔文本：接受 "true" / "false" 和 "1" / "0"，区分大小写，不修剪空白。
+pub fn parse_bool(text: String): Result<bool, String> {
+    if (text == "true" || text == "1") {
+        return Result<bool, String>.Ok(true);
+    }
+    if (text == "false" || text == "0") {
+        return Result<bool, String>.Ok(false);
+    }
+    return Result<bool, String>.Err("invalid boolean");
 }
 
 // 解析十进制浮点，接受可选正负号、小数部分和 e/E 指数。

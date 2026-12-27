@@ -141,16 +141,6 @@ TAP_RUNTIME_API int32_t __tap_string_copy_bytes(
 // 把指定长度的字节复制为 Runtime 管理的字符串并补尾部 NUL；允许内容包含 NUL。
 TAP_RUNTIME_API void __tap_bytes_to_string(
     String *out, const uint8_t *data, size_t length);
-// 从十进制字符串解析标量；输入非法或超出范围时终止程序。
-TAP_RUNTIME_API int64_t __tap_parse_i64(const String *value);
-TAP_RUNTIME_API uint64_t __tap_parse_u64(const String *value);
-// 解析结果写入 low/high；输入非法或超出对应范围时终止程序。
-TAP_RUNTIME_API void __tap_parse_i128(
-    const String *value, uint64_t *low, uint64_t *high);
-TAP_RUNTIME_API void __tap_parse_u128(
-    const String *value, uint64_t *low, uint64_t *high);
-TAP_RUNTIME_API int32_t __tap_parse_bool(const String *value);
-
 // 把 double 渲染成最短的、能往返的十进制字符串；结果由 Runtime 管理。
 // 非有限值输出 "inf" / "-inf" / "nan"。
 TAP_RUNTIME_API void __tap_format_f64(String *out, double value);

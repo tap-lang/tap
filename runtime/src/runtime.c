@@ -861,11 +861,6 @@ static void u128_from_halves(uint64_t low, uint64_t high, uint32_t limbs[4]) {
     limbs[3] = (uint32_t)(high >> 32);
 }
 
-static void u128_to_halves(const uint32_t limbs[4], uint64_t *low, uint64_t *high) {
-    if (low) *low = ((uint64_t)limbs[1] << 32) | limbs[0];
-    if (high) *high = ((uint64_t)limbs[3] << 32) | limbs[2];
-}
-
 // limbs /= 10，返回余数。
 static uint32_t u128_div10(uint32_t limbs[4]) {
     uint64_t remainder = 0;
@@ -877,26 +872,8 @@ static uint32_t u128_div10(uint32_t limbs[4]) {
     return (uint32_t)remainder;
 }
 
-// limbs = limbs * 10 + digit，返回是否溢出 128 位。
-static int u128_mul10_add(uint32_t limbs[4], uint32_t digit) {
-    uint64_t carry = digit;
-    for (int index = 0; index < 4; index++) {
-        uint64_t current = (uint64_t)limbs[index] * 10 + carry;
-        limbs[index] = (uint32_t)current;
-        carry = current >> 32;
-    }
-    return carry != 0;
-}
-
 static int u128_is_zero(const uint32_t limbs[4]) {
     return limbs[0] == 0 && limbs[1] == 0 && limbs[2] == 0 && limbs[3] == 0;
-}
-
-static int u128_compare(const uint32_t left[4], const uint32_t right[4]) {
-    for (int index = 3; index >= 0; index--) {
-        if (left[index] != right[index]) return left[index] > right[index] ? 1 : -1;
-    }
-    return 0;
 }
 
 static void u128_twos_complement(uint32_t limbs[4]) {
@@ -971,119 +948,6 @@ void __tap_format_char(String *out, uint32_t value) {
     }
     result[length] = '\0';
     *out = string_view(result, length);
-}
-
-static void invalid_numeric_string(const char *kind, String value) {
-    fprintf(stderr, "invalid %s string '%.*s'\n", kind,
-            value.length > INT_MAX ? INT_MAX : (int)value.length,
-            value.data ? value.data : "<null>");
-    exit(1);
-}
-
-// 手工解析无符号十进制整数，避免 strtoull 在不同平台上的 errno 行为差异。
-uint64_t __tap_parse_u64(const String *value) {
-    const char *text = require_c_string(*value, "numeric string");
-    if (!text || value->length == 0) invalid_numeric_string("unsigned integer", *value);
-    const char *cursor = text;
-    if (*cursor == '+') cursor++;
-    if (!*cursor) invalid_numeric_string("unsigned integer", *value);
-
-    uint64_t result = 0;
-    for (; *cursor; cursor++) {
-        if (*cursor < '0' || *cursor > '9') {
-            invalid_numeric_string("unsigned integer", *value);
-        }
-        uint64_t digit = (uint64_t)(*cursor - '0');
-        if (result > (UINT64_MAX - digit) / 10) {
-            invalid_numeric_string("unsigned integer", *value);
-        }
-        result = result * 10 + digit;
-    }
-    return result;
-}
-
-// 手工解析有符号十进制整数，同时接受 i64 的最小值。
-int64_t __tap_parse_i64(const String *value) {
-    const char *text = require_c_string(*value, "numeric string");
-    if (!text || value->length == 0) invalid_numeric_string("integer", *value);
-    const char *cursor = text;
-    int negative = 0;
-    if (*cursor == '-' || *cursor == '+') {
-        negative = *cursor == '-';
-        cursor++;
-    }
-    if (!*cursor) invalid_numeric_string("integer", *value);
-
-    const uint64_t positive_limit = UINT64_C(9223372036854775807);
-    const uint64_t negative_limit = UINT64_C(9223372036854775808);
-    const uint64_t limit = negative ? negative_limit : positive_limit;
-    uint64_t magnitude = 0;
-    for (; *cursor; cursor++) {
-        if (*cursor < '0' || *cursor > '9') {
-            invalid_numeric_string("integer", *value);
-        }
-        uint64_t digit = (uint64_t)(*cursor - '0');
-        if (magnitude > (limit - digit) / 10) {
-            invalid_numeric_string("integer", *value);
-        }
-        magnitude = magnitude * 10 + digit;
-    }
-    if (!negative) return (int64_t)magnitude;
-    if (magnitude == negative_limit) return INT64_MIN;
-    return -(int64_t)magnitude;
-}
-
-static void parse_u128_limbs(const String *value, uint32_t limbs[4], int is_signed) {
-    const char *text = require_c_string(*value, "numeric string");
-    if (!text || value->length == 0) invalid_numeric_string("integer", *value);
-    const char *cursor = text;
-    int negative = 0;
-    if (*cursor == '+' || *cursor == '-') {
-        negative = *cursor == '-';
-        cursor++;
-    }
-    if (!*cursor || (negative && !is_signed)) {
-        invalid_numeric_string(is_signed ? "integer" : "unsigned integer", *value);
-    }
-
-    memset(limbs, 0, sizeof(uint32_t) * 4);
-    for (; *cursor; cursor++) {
-        if (*cursor < '0' || *cursor > '9' || u128_mul10_add(limbs, (uint32_t)(*cursor - '0'))) {
-            invalid_numeric_string(is_signed ? "integer" : "unsigned integer", *value);
-        }
-    }
-
-    // 有符号数的正数上限是 2^127-1，负数允许到 -2^127；无符号数上限是 2^128-1。
-    uint32_t limit[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
-    if (is_signed) {
-        limit[3] = negative ? UINT32_C(0x80000000) : UINT32_C(0x7fffffff);
-        if (u128_compare(limbs, limit) > 0) {
-            invalid_numeric_string("integer", *value);
-        }
-    }
-    if (negative) u128_twos_complement(limbs);
-}
-
-void __tap_parse_u128(const String *value, uint64_t *low, uint64_t *high) {
-    uint32_t limbs[4];
-    parse_u128_limbs(value, limbs, 0);
-    u128_to_halves(limbs, low, high);
-}
-
-void __tap_parse_i128(const String *value, uint64_t *low, uint64_t *high) {
-    uint32_t limbs[4];
-    parse_u128_limbs(value, limbs, 1);
-    u128_to_halves(limbs, low, high);
-}
-
-// 解析布尔文本；同时接受 true/false 和 1/0，比较大小写敏感。
-int32_t __tap_parse_bool(const String *value) {
-    if ((value->length == 4 && memcmp(value->data, "true", 4) == 0) ||
-        (value->length == 1 && value->data[0] == '1')) return 1;
-    if ((value->length == 5 && memcmp(value->data, "false", 5) == 0) ||
-        (value->length == 1 && value->data[0] == '0')) return 0;
-    invalid_numeric_string("boolean", *value);
-    return 0;
 }
 
 // ByteVec.extend 的批量复制入口；调用方保证源长度和目标容量均足够。

@@ -132,7 +132,6 @@ Name<T1, T2>        泛型实例（`Vec<i32>`、`Result<i64, String>`）
 | 指针 ↔ 指针 | `ptr as *u8`（不透明指针，恒等） |
 | `null` → 指针 | `null as *u8` |
 | 字符串字面量 → 指针 / `c_string` | `"hi" as *u8`、`"hi" as c_string`（直接取只读数据首地址） |
-| String → 整数 / bool | `"42" as i32`、`"true" as bool`（运行时解析，要错误处理用 `std.parse`） |
 | String ↔ c_string | `s as c_string`（零拷贝取内部指针）、`c as String`（扫到第一个 NUL） |
 
 指针/整数转换的边界：
@@ -142,13 +141,18 @@ Name<T1, T2>        泛型实例（`Vec<i32>`、`Result<i64, String>`）
 - 窄整数转指针时，无符号类型零扩展、有符号类型符号扩展；指针转窄整数按位截断。
 - `c_string` 在类型系统里是标量，但底层是指针，同样参与上述转换（`addr as c_string`、`c as u64`）。
 
+文本转数值不在 `as` 里：解析可能失败，而 `as` 没有错误通道。统一用 `std.parse` 的
+`parse_i64` / `parse_u64` / `parse_bool` / `parse_f64`，失败通过 `Result.Err` 返回。
+
 **不支持**的方向（会编译报错）：
 
 ```tap
 let i = 1.5 as i32;      // error: cannot cast f64 to i32（浮点不能转整数）
 let f = 1.5 as *u8;      // error: cannot cast f64 to pointer（浮点不能转指针）
 let p = arr as *i32;     // error: cannot cast a non-scalar value to pointer（数组不是标量）
-let f = "1.5" as f64;    // error: cannot cast String to f64（文本转浮点走 std.parse.parse_f64）
+let f = "1.5" as f64;    // error: cannot cast String to f64 (parse text with std.parse.parse_f64)
+let n = "42" as i32;     // error: cannot cast String to i32 (parse text with std.parse.parse_i64)
+let ok = "true" as bool; // error: cannot cast String to bool (parse text with std.parse.parse_bool)
 let x = null as i32;     // error: cannot cast null to i32
 ```
 
@@ -841,7 +845,7 @@ C 风格的 `%d` / `%05.2f` / `%x` 归 `printf`（要 `import std.io;`）。`pri
 | `std.io` | `printf`、`eprintf`（format + 变参）、`read_key(): i32`、`clear_screen(): i32` |
 | `std.env` | `argc()`、`arg(i)`、`args()`、`var(name)`、`vars()` |
 | `std.sys` | `system(cmd)`、`capture(cmd)`、`popen`、`pclose`、`read_stream`、`exit_code`、`is_windows` |
-| `std.parse` | `parse_i64(String): Result<i64, String>`、`parse_f64`、`format_i64`、`format_f64` |
+| `std.parse` | `parse_i64(String): Result<i64, String>`、`parse_u64`、`parse_i128`、`parse_u128`、`parse_bool`、`parse_f64`、`format_i64`、`format_f64` |
 | `std.math` | `PI`、`square<T>`、`pow<T>`、`pow_f64`、`abs<T>` |
 | `std.memory` | `malloc<T>(uint): *T`、`realloc<T>`、`free<T>` |
 | `std.random` | `random(max: i32): i32` |
@@ -867,6 +871,7 @@ x += 1;                   // 没有复合赋值，写 x = x + 1 或 x++
 let c = s[0];             // String 不能下标：variable 's' is not an array or pointer
 let e: [i32; 0] = [];     // 数组长度至少 1，没有零长数组
 let i = 1.5 as i32;       // 浮点不能转整数
+let n = "42" as i32;      // 文本转数值走 std.parse，不用 as
 let p = a as *i32;        // 数组/指针不能互转
 let p = &1;               // 不能借用字面量：reference target is not addressable
 match (color) { .. }      // 纯 C 风格枚举（无载荷）不能 match，用 == 比较

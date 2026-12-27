@@ -324,6 +324,10 @@ fn main(): i32 {
 | `std.string_builder` | `append<T>/append_byte/clear(builder: &mut StringBuilder, ...)` | 追加字符串或可转换为字符串的值并复用容量 |
 | `std.string_builder` | `to_string(builder: &StringBuilder): String` / `len(builder: &StringBuilder): uint` | 获取与后续 Builder 修改无关的字符串快照、已写字节数 |
 | `std.parse` | `parse_i64(text: String): Result<i64, String>` | 解析十进制整数，失败返回 `Err` |
+| `std.parse` | `parse_u64(text: String): Result<u64, String>` | 解析无符号十进制整数，失败返回 `Err` |
+| `std.parse` | `parse_i128(text: String): Result<i128, String>` | 解析十进制 128 位有符号整数，失败返回 `Err` |
+| `std.parse` | `parse_u128(text: String): Result<u128, String>` | 解析十进制 128 位无符号整数，失败返回 `Err` |
+| `std.parse` | `parse_bool(text: String): Result<bool, String>` | 解析布尔文本（`true` / `false` / `1` / `0`），失败返回 `Err` |
 | `std.parse` | `parse_f64(text: String): Result<f64, String>` | 解析十进制浮点，失败返回 `Err` |
 | `std.parse` | `format_i64(value: i64): String` | 把整数格式化为十进制字符串 |
 | `std.parse` | `format_f64(value: f64): String` | 把浮点数格式化为最短可往返的十进制字符串 |
@@ -603,6 +607,9 @@ fn main(): i32 {
     let ratio: Result<f64, String> = parse.parse_f64("1.5e-3");
     print("ratio={}\n", unwrap_or(ratio, 0.0));
 
+    let flag: Result<bool, String> = parse.parse_bool("true");
+    print("flag={}\n", unwrap_or(flag, false));
+
     // format_f64 取最短的、能往返的表示，不补齐到固定小数位。
     let tenth: Result<f64, String> = parse.parse_f64("0.1");
     print("text={}\n", parse.format_f64(unwrap_or(tenth, 0.0)));
@@ -610,10 +617,14 @@ fn main(): i32 {
 }
 ```
 
-`parse_i64` 接受可选正负号，`parse_f64` 额外接受小数部分和 `e` / `E` 指数。两者都要求整个
-输入被完整消费：空串、只有符号、含有非数字字符或末尾有多余字符时返回 `Err`，错误信息说明
-原因。浮点的数字要求与 C 的 `strtod` 一致，整数部分和小数部分至少一侧要有数字，因此 `.5` 和
-`1.` 都合法。
+文本转数值统一走 `std.parse`，编译器不再提供 `String` 到整数 / bool / 浮点的 `as` 转换
+（`as` 没有错误通道，解析失败只能由 `Result` 表达）。`parse_i64` 接受可选正负号，
+`parse_u64` 只接受无符号十进制（可选前导 `+`），`parse_i128` / `parse_u128` 覆盖完整的
+128 位范围，`parse_bool` 接受 `true` / `false` / `1` / `0`，
+`parse_f64` 额外接受小数部分和 `e` / `E` 指数。这几个解析函数都要求整个输入被完整消费：
+空串、只有符号、含有非数字字符或末尾有多余字符时返回 `Err`，错误信息说明原因；整数超出
+对应类型（`i64` / `u64` / `i128` / `u128`）的范围也返回 `Err`，不会回绕。浮点的数字要求
+与 C 的 `strtod` 一致，整数部分和小数部分至少一侧要有数字，因此 `.5` 和 `1.` 都合法。
 
 不想处理分支时用 `result.unwrap_or` 给个兜底值：
 

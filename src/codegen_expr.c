@@ -2350,7 +2350,9 @@ LLVMValueRef call_runtime_function(
     }
     return call;
 }
-// 生成显式标量转换。字符串转换通过 Runtime 的稳定 C ABI 完成，数值转换则使用 LLVM 原生指令。
+// 生成显式标量转换。数值 / 指针互转用 LLVM 原生指令；String 只参与
+// String↔c_string 和数值→String（经 Runtime 格式化）。文本→数值不在 `as` 里，
+// 因为解析会失败，统一交给 std.parse 用 Result 返回。
 LLVMValueRef generate_cast_expression(CodeGenContext *context, CastNode *cast) {
     if (!cast || !is_cast_target_type(cast->target_type)) {
         report_error_at(cast ? cast->filename : NULL,
@@ -2416,7 +2418,7 @@ LLVMValueRef generate_cast_expression(CodeGenContext *context, CastNode *cast) {
 
     // 字符串字面量直接转成指针：字面量本身就在只读数据里，直接给数据首地址。
     // 之前这里落到通用路径，先生成 { data, length } 再被当成整数截断/扩展，
-    // 产出非法 IR（或引用未定义的 __tap_parse_u64）。目标为 c_string 或任意 *T 都成立。
+    // 产出非法 IR。目标为 c_string 或任意 *T 都成立。
     if (cast->expression && cast->expression->type == NODE_LITERAL) {
         LiteralNode *literal = (LiteralNode *)cast->expression;
         if (literal->literal_type == LITERAL_STRING && target_is_pointer) {
@@ -2441,53 +2443,18 @@ LLVMValueRef generate_cast_expression(CodeGenContext *context, CastNode *cast) {
             &value, parameter_types, 1);
     }
 
-    if (source == LITERAL_STRING && is_integer_type(target)) {
-        if (target == LITERAL_BOOL) {
-            LLVMTypeRef parameter_types[1] = {get_llvm_type(context, LITERAL_STRING)};
-            LLVMValueRef parsed = call_runtime_function(
-                context, "__tap_parse_bool", get_llvm_type(context, LITERAL_I32),
-                &value, parameter_types, 1);
-            return LLVMBuildTrunc(context->builder, parsed,
-                                  get_llvm_type(context, LITERAL_BOOL), "bool_cast");
-        }
-        if (target == LITERAL_I128 || target == LITERAL_U128) {
-            LLVMTypeRef i64_type = get_llvm_type(context, LITERAL_U64);
-            LLVMTypeRef i64_pointer_type = LLVMPointerType(i64_type, 0);
-            LLVMTypeRef parameter_types[3] = {
-                get_llvm_type(context, LITERAL_STRING), i64_pointer_type, i64_pointer_type
-            };
-            const char *runtime_name = target == LITERAL_I128
-                ? "__tap_parse_i128" : "__tap_parse_u128";
-            LLVMValueRef low_slot = create_entry_alloca(context, i64_type, "cast_i128_low");
-            LLVMValueRef high_slot = create_entry_alloca(context, i64_type, "cast_i128_high");
-            LLVMValueRef arguments[3] = {value, low_slot, high_slot};
-            call_runtime_function(context, runtime_name,
-                                  LLVMVoidTypeInContext(context->context),
-                                  arguments, parameter_types, 3);
-            LLVMValueRef low = LLVMBuildLoad2(context->builder, i64_type, low_slot,
-                                              "parsed_i128_low");
-            LLVMValueRef high = LLVMBuildLoad2(context->builder, i64_type, high_slot,
-                                               "parsed_i128_high");
-            LLVMTypeRef i128_type = get_llvm_type(context, target);
-            LLVMValueRef high_wide = LLVMBuildZExt(context->builder, high, i128_type,
-                                                   "parsed_i128_high_wide");
-            LLVMValueRef shifted = LLVMBuildShl(
-                context->builder, high_wide, LLVMConstInt(i128_type, 64, 0),
-                "parsed_i128_shift");
-            LLVMValueRef low_wide = LLVMBuildZExt(context->builder, low, i128_type,
-                                                  "parsed_i128_low_wide");
-            return LLVMBuildOr(context->builder, shifted, low_wide, "parsed_i128");
-        }
-        int is_unsigned = is_unsigned_type(target);
-        enum LiteralType parsed_type = is_unsigned ? LITERAL_U64 : LITERAL_I64;
-        const char *runtime_name = is_unsigned ? "__tap_parse_u64" : "__tap_parse_i64";
-        LLVMTypeRef parameter_types[1] = {get_llvm_type(context, LITERAL_STRING)};
-        LLVMValueRef parsed = call_runtime_function(
-            context, runtime_name, get_llvm_type(context, parsed_type),
-            &value, parameter_types, 1);
-        return cast_integer(context, parsed, parsed_type, target);
+    // 文本转数值不在 `as` 里做：解析可能失败，而 `as` 没有错误通道。
+    // 统一走 std.parse，把失败编码进 Result 类型签名。
+    if (source == LITERAL_STRING &&
+        (is_integer_type(target) || is_float_type(target))) {
+        const char *parser = is_float_type(target) ? "std.parse.parse_f64"
+            : target == LITERAL_BOOL ? "std.parse.parse_bool"
+            : is_unsigned_type(target) ? "std.parse.parse_u64"
+                                       : "std.parse.parse_i64";
+        report_error_at(cast->filename, cast->line, cast->column,
+                        "cannot cast String to %s (parse text with %s)",
+                        literal_type_name(target), parser);
     }
-
     if (source == LITERAL_CHAR && target == LITERAL_STRING) {
         LLVMTypeRef parameter_types[1] = {get_llvm_type(context, LITERAL_CHAR)};
         return call_runtime_function(

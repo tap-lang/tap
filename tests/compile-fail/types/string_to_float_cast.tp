@@ -1,0 +1,16 @@
+// 文本转浮点不再用 `as`：走 std.parse.parse_f64。
+fn main() {
+    let f = "1.5" as f64;
+}
+
+/** -- test
+- .stderr
+error: cannot cast String to f64 (parse text with std.parse.parse_f64)
+--> tests/compile-fail/types/string_to_float_cast.tp:3:19
+   1  // 文本转浮点不再用 `as`：走 std.parse.parse_f64。
+   2  fn main() {
+-> 3      let f = "1.5" as f64;
+   4  }
+- .exit
+1
+-- */

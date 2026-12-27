@@ -1,0 +1,16 @@
+// 文本转 bool 不再用 `as`：走 std.parse.parse_bool。
+fn main() {
+    let ok = "true" as bool;
+}
+
+/** -- test
+- .stderr
+error: cannot cast String to bool (parse text with std.parse.parse_bool)
+--> tests/compile-fail/types/string_to_bool_cast.tp:3:21
+   1  // 文本转 bool 不再用 `as`：走 std.parse.parse_bool。
+   2  fn main() {
+-> 3      let ok = "true" as bool;
+   4  }
+- .exit
+1
+-- */

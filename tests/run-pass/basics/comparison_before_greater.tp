@@ -1,0 +1,26 @@
+// `<` 后面隔着括号出现 `>` 时，前瞻不能把 `<` 当成泛型实参的起点。
+import std.io.printf;
+fn main(): i32 {
+    let i: i32 = 0;
+    let n: i32 = 3;
+    let hits: i32 = 0;
+    while (i < n) {
+        if (i > (n - 2) / 10) {
+            hits++;
+        }
+        i++;
+    }
+    // 同一个表达式里同时有 < 和 >。
+    let a: i32 = 5;
+    let b: i32 = 2;
+    let ok: bool = a < b && a > (b - 1);
+    printf("%d %d\n", hits, ok);
+    return 0;
+}
+
+/** -- test
+- .stdout
+2 0
+- .exit
+0
+-- */

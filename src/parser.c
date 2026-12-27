@@ -375,6 +375,10 @@ static enum TokenType peek_next_token_type(Parser *parser) {
 
 // 前瞻跳过 `<...>`，判断紧随其后的 token 是不是 expected。
 // 泛型实参和小于号在语法上有歧义，靠这个把几种用法区分开。
+//
+// 只认类型实参里可能出现的 token：遇到表达式/语句的其它标记（`)`、`{`、`=`、
+// `&&`、`+` 等）就立刻判定不是泛型。否则 `while (i < n) { ... if (a > (b)) ... }`
+// 里的小于号会一路扫到后面那个 `>`，再看到紧跟的 `(` 就误判成泛型调用。
 static int generic_arguments_followed_by(Parser *parser, enum TokenType expected) {
     if (parser->current_token->type != TOKEN_LESS_THAN) return 0;
 
@@ -383,15 +387,61 @@ static int generic_arguments_followed_by(Parser *parser, enum TokenType expected
     int saved_column = parser->lexer->column;
     int depth = 1;
     int result = 0;
+    int expect_type = 1;    // 下一个 token 是否处于「类型开头」位置
+    int paren_depth = 0;    // fn(...) 类型的圆括号
+    int bracket_depth = 0;  // [T; N] 类型的方括号
 
     while (depth > 0) {
         Token *token = get_next_token(parser->lexer);
-        if (token->type == TOKEN_EOF) {
+        if (!token || token->type == TOKEN_EOF) {
+            if (token) free_token(token);
+            break;
+        }
+        enum TokenType type = token->type;
+        int allowed = 0;
+        if (type >= TOKEN_INT && type <= TOKEN_CHAR) {
+            allowed = 1;
+        } else if (type == TOKEN_IDENTIFIER || type == TOKEN_COMMA ||
+                   type == TOKEN_COLON || type == TOKEN_FN ||
+                   type == TOKEN_REFERENCE || type == TOKEN_MUT ||
+                   type == TOKEN_MULTIPLY || type == TOKEN_LESS_THAN ||
+                   type == TOKEN_GREATER_THAN) {
+            allowed = 1;
+        } else if (type == TOKEN_AND) {
+            // `&&` 在类型里只能是 `&&T` 的前缀；出现在标识符后面就是表达式的逻辑与。
+            allowed = expect_type;
+        } else if (type == TOKEN_LPAREN) {
+            paren_depth++;
+            allowed = 1;
+        } else if (type == TOKEN_RPAREN) {
+            if (paren_depth > 0) {
+                paren_depth--;
+                allowed = 1;
+            }
+        } else if (type == TOKEN_LBRACKET) {
+            bracket_depth++;
+            allowed = 1;
+        } else if (type == TOKEN_RBRACKET) {
+            if (bracket_depth > 0) {
+                bracket_depth--;
+                allowed = 1;
+            }
+        } else if (type == TOKEN_SEMICOLON) {
+            allowed = bracket_depth > 0;
+        }
+        if (!allowed) {
             free_token(token);
             break;
         }
-        if (token->type == TOKEN_LESS_THAN) depth++;
-        if (token->type == TOKEN_GREATER_THAN) depth--;
+        if (type == TOKEN_LESS_THAN) depth++;
+        if (type == TOKEN_GREATER_THAN) depth--;
+        if (type == TOKEN_IDENTIFIER || type == TOKEN_RPAREN ||
+            type == TOKEN_RBRACKET || type == TOKEN_GREATER_THAN ||
+            (type >= TOKEN_INT && type <= TOKEN_CHAR)) {
+            expect_type = 0;
+        } else {
+            expect_type = 1;
+        }
         free_token(token);
     }
     if (depth == 0) {
