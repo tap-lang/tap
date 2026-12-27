@@ -1,0 +1,21 @@
+// `a < b > (c)` 与泛型调用 `a<b>(c)` token 序列相同，会被解析成泛型调用；
+// 报错时提示如果本意是比较，应写成 `(a < b) > (c)`。
+fn main() {
+    let a: i32 = 1;
+    let b: i32 = 2;
+    let c: i32 = 3;
+    let ok = a < b > (c);
+}
+
+/** -- test
+- .stderr
+error: function 'a' is not generic; if this was a comparison, write `(a < b) > (c)` with parentheses
+--> tests/compile-fail/types/comparison_parsed_as_generic_call.tp:7:14
+    4      let a: i32 = 1;
+    5      let b: i32 = 2;
+    6      let c: i32 = 3;
+->  7      let ok = a < b > (c);
+    8  }
+- .exit
+1
+-- */

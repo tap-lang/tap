@@ -1,0 +1,20 @@
+// 比较运算符不能连续写：需要组合时用 && / ||，比较结果再比较时加括号。
+fn main() {
+    let a: i32 = 1;
+    let b: i32 = 2;
+    let c: i32 = 3;
+    let bad = a < b > c;
+}
+
+/** -- test
+- .stderr
+error: comparison operators cannot be chained; combine them with && or parentheses
+--> tests/compile-fail/parser/chained_comparison.tp:6:21
+   3      let a: i32 = 1;
+   4      let b: i32 = 2;
+   5      let c: i32 = 3;
+-> 6      let bad = a < b > c;
+   7  }
+- .exit
+1
+-- */

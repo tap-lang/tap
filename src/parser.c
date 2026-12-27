@@ -2274,19 +2274,24 @@ static ASTNode *parse_term(Parser *parser) {
     return left;
 }
 
-// 解析比较表达式（==, !=, <, >, <=, >=）
+// 判断 token 是否是比较运算符。
+static int is_comparison_operator(enum TokenType type) {
+    return type == TOKEN_EQUAL || type == TOKEN_NOT_EQUAL ||
+           type == TOKEN_LESS_THAN || type == TOKEN_GREATER_THAN ||
+           type == TOKEN_LESS_THAN_OR_EQUAL || type == TOKEN_GREATER_THAN_OR_EQUAL;
+}
+
+// 解析比较表达式（==, !=, <, >, <=, >=）。
+// 比较运算符不允许连续写：`a < b > c` 按左结合会算成 `(a < b) > c`，语义反直觉，
+// 而且 `a < b > (c)` 的 token 序列和泛型调用 `a<b>(c)` 相同。需要多条件时用 `&&` / `||`，
+// 比大小结果再比较时写括号：`(a < b) > (c)`。
 static ASTNode *parse_comparison(Parser *parser) {
     ASTNode *left = parse_shift(parser);
-    
-    while (parser->current_token->type == TOKEN_EQUAL || 
-           parser->current_token->type == TOKEN_NOT_EQUAL || 
-           parser->current_token->type == TOKEN_LESS_THAN || 
-           parser->current_token->type == TOKEN_GREATER_THAN || 
-           parser->current_token->type == TOKEN_LESS_THAN_OR_EQUAL || 
-           parser->current_token->type == TOKEN_GREATER_THAN_OR_EQUAL) {
+
+    if (is_comparison_operator(parser->current_token->type)) {
         Token *token = parser->current_token;
         enum BinaryOpType op_type;
-        
+
         switch (token->type) {
             case TOKEN_EQUAL:
                 op_type = OP_EQUAL;
@@ -2310,11 +2315,17 @@ static ASTNode *parse_comparison(Parser *parser) {
                 parser_error(parser, "expected comparison operator"); // 中文：期望比较操作符
                 return NULL;
         }
-        
+
         consume(parser, token->type);
         left = binary_node(op_type, left, parse_shift(parser));
+
+        if (is_comparison_operator(parser->current_token->type)) {
+            parser_error(parser,
+                         "comparison operators cannot be chained; "
+                         "combine them with && or parentheses");
+        }
     }
-    
+
     return left;
 }
 

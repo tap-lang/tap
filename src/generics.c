@@ -2240,6 +2240,27 @@ static VarTypeNode *process_call(GenericContext *context,
         function = find_non_generic_method(context, call);
     }
     if (call->type_arguments) {
+        // `a < b > (c)` 的 token 序列和泛型调用 `a<b>(c)` 相同，会被 Parser 的前瞻
+        // 解析成调用；如果被调名其实是变量（不是函数），补一句提示告诉用户加括号。
+        int is_value = !call->receiver && !function &&
+                       find_symbol(context, call->name) != NULL;
+        if (!is_value && !call->receiver && !function && context->program) {
+            for (ASTNode *node = context->program->constants; node;
+                 node = node->next) {
+                VarDeclNode *declaration = (VarDeclNode *)node;
+                if (declaration->name &&
+                    strcmp(declaration->name, call->name) == 0) {
+                    is_value = 1;
+                    break;
+                }
+            }
+        }
+        if (is_value) {
+            generic_call_error(call,
+                "function '%s' is not generic; if this was a comparison, "
+                "write `(a < b) > (c)` with parentheses",
+                call->name);
+        }
         generic_call_error(call, "function '%s' is not generic", call->name);
     }
 
