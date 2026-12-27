@@ -60,6 +60,25 @@ fn main(): i32 {
     printf("f64 nonfinite: %s %s\n",
         parse.format_f64(one / zero), parse.format_f64(zero / zero));
 
+    // 巨大指数不能挂死或回绕：溢出返回 Err，下溢到 0 仍是 Ok。
+    let huge_pos: Result<f64, String> = parse.parse_f64("1e2000000000");
+    let wrap: Result<f64, String> = parse.parse_f64("1e2147483648");
+    let huge_neg: Result<f64, String> = parse.parse_f64("1e-2000000000");
+    let zero_exp: Result<f64, String> = parse.parse_f64("0e999999999");
+    printf("f64 huge exp: %d %d %s %s\n", is_err(huge_pos), is_err(wrap),
+        parse.format_f64(unwrap_or(huge_neg, 1.0)),
+        parse.format_f64(unwrap_or(zero_exp, 1.0)));
+
+    // 溢出返回 Err：指数越界、整数位过多都算；有限边界与下溢仍合法。
+    let over: Result<f64, String> = parse.parse_f64("1e309");
+    let over_neg: Result<f64, String> = parse.parse_f64("-1e309");
+    let finite: Result<f64, String> = parse.parse_f64("1e308");
+    let under: Result<f64, String> = parse.parse_f64("-1e-400");
+    let long_digits: String = "9".repeat(320);
+    let digits_over: Result<f64, String> = parse.parse_f64(long_digits);
+    printf("f64 range: %d %d %d %d %d\n", is_err(over), is_err(over_neg),
+        is_ok(finite), is_ok(under), is_err(digits_over));
+
     // 整数边界：i64 下限能解析，超界返回 Err 而不是回绕。
     let lowest: Result<i64, String> = parse.parse_i64("-9223372036854775808");
     let max_value: Result<i64, String> = parse.parse_i64("9223372036854775807");
@@ -122,6 +141,8 @@ f64 fmt: 0.1 -2.5 3.141592653589793
 f64 fmt exp: 1000 1e-07
 f64 roundtrip: 0.1 ok=1
 f64 nonfinite: inf nan
+f64 huge exp: 1 1 0 0
+f64 range: 1 1 1 1 1
 i64 bounds: -9223372036854775808 9223372036854775807 1 1
 u64: 18446744073709551615 42 1 1
 bool: 1 0 1

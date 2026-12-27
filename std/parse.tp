@@ -22,6 +22,22 @@ fn digit_of(value: u8): i64 {
     return value - 48;
 }
 
+// 用平方求幂构造 10^exponent，步数只与指数位数有关，不会随指数值线性增长。
+// factor 溢出到 inf 后继续相乘仍是 inf，所以不需要额外做范围判断。
+fn pow10_f64(exponent: i64): f64 {
+    let result: f64 = 1.0;
+    let base: f64 = 10.0;
+    let remaining: i64 = exponent;
+    while (remaining > 0) {
+        if (remaining % 2 == 1) {
+            result = result * base;
+        }
+        base = base * base;
+        remaining = remaining / 2;
+    }
+    return result;
+}
+
 // 解析十进制整数，接受可选的正负号。
 // 空串、只有符号、含非数字字符、末尾有多余字符或超出 i64 范围时返回 Err。
 pub fn parse_i64(text: String): Result<i64, String> {
@@ -275,14 +291,18 @@ pub fn parse_f64(text: String): Result<f64, String> {
                 }
             }
 
-            let exponent: i32 = 0;
+            // 指数用 i64 累加并封顶：再大也只是让结果溢出成 inf（或下溢成 0），
+            // 不能让它撑爆后续循环，也不能在 i32 里回绕成负数导致结果变成 1.0。
+            let exponent: i64 = 0;
             let exponent_digits: i32 = 0;
             while (index < length) {
                 let byte: u8 = text.byte_at(index);
                 if (!is_digit_byte(byte)) {
                     break;
                 }
-                exponent = exponent * 10 + digit_of(byte);
+                if (exponent < 100000000) {
+                    exponent = exponent * 10 + digit_of(byte);
+                }
                 exponent_digits++;
                 index++;
             }
@@ -290,17 +310,14 @@ pub fn parse_f64(text: String): Result<f64, String> {
                 return Result<f64, String>.Err("missing exponent digits");
             }
 
-            // 用循环累乘 10 构造缩放因子，避免依赖 libm 的 pow。
-            let factor: f64 = 1.0;
-            let step: i32 = 0;
-            while (step < exponent) {
-                factor = factor * 10.0;
-                step++;
-            }
-            if (exponent_negative) {
-                value = value / factor;
-            } else {
-                value = value * factor;
+            // 零乘任何因子都可能是 NaN（0 * inf），所以零值不做缩放。
+            if (value != 0.0) {
+                let factor: f64 = pow10_f64(exponent);
+                if (exponent_negative) {
+                    value = value / factor;
+                } else {
+                    value = value * factor;
+                }
             }
         }
     }
@@ -311,6 +328,13 @@ pub fn parse_f64(text: String): Result<f64, String> {
     }
     if (negative) {
         value = -value;
+    }
+    // 溢出检查：有限值满足 x - x == 0；溢出得到的 ±inf 和中间产生的 NaN
+    // 相减都是 NaN。浮点比较是有序的（NaN != 0.0 为 false），所以用 `!(== 0.0)`
+    // 判断，下溢到 0 仍视为合法结果。
+    let finite_check: f64 = value - value;
+    if (!(finite_check == 0.0)) {
+        return Result<f64, String>.Err("float out of range");
     }
     return Result<f64, String>.Ok(value);
 }
