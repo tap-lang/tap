@@ -813,16 +813,57 @@ static void append_indented_diagnostic(TestCase *test, const char *text) {
     }
 }
 
-// 绘制固定宽度的进度条，避免启动 C 运行器后再依赖 shell 格式化。
-static void print_progress(size_t completed, size_t total) {
+static int stdout_is_terminal(void) {
+#ifdef _WIN32
+    HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (handle == INVALID_HANDLE_VALUE || !_isatty(_fileno(stdout))) return 0;
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+    DWORD mode = 0;
+    if (GetConsoleMode(handle, &mode)) {
+        SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+    return 1;
+#else
+    return isatty(fileno(stdout));
+#endif
+}
+
+// 终端里上一帧进度块占用的行数，用于原地重绘而不刷屏。
+static size_t progress_lines_drawn = 0;
+// 非终端输出时上一次打印的完成数，避免批开始和批结束输出重复的进度行。
+static size_t progress_last_completed = (size_t)-1;
+
+// 绘制固定宽度的进度条和当前 worker 状态。
+// 终端里把 worker 行和进度行当成固定高度的块原地重绘；重定向到文件时
+// 只输出一行进度，便于留档。
+static void print_progress(size_t completed, size_t total, size_t workers,
+                           const TestCase *running, size_t running_count) {
     size_t filled = total ? completed * PROGRESS_WIDTH / total : 0;
     char bar[PROGRESS_WIDTH + 1];
     for (size_t i = 0; i < PROGRESS_WIDTH; i++) {
         bar[i] = i < filled ? '#' : '.';
     }
     bar[PROGRESS_WIDTH] = '\0';
-    printf("Testing [%s] %zu/%zu (%zu%%)\n", bar, completed, total,
-           total ? completed * 100 / total : 0);
+    size_t percent = total ? completed * 100 / total : 0;
+    if (!stdout_is_terminal()) {
+        if (completed == progress_last_completed) return;
+        progress_last_completed = completed;
+        printf("Testing [%s] %zu/%zu (%zu%%)\n", bar, completed, total, percent);
+        return;
+    }
+    if (progress_lines_drawn > 0) printf("\033[%zuA", progress_lines_drawn);
+    for (size_t i = 0; i < workers; i++) {
+        if (running && i < running_count) {
+            printf("\r\033[Kworker %zu running: %s\n", i + 1,
+                   running[i].relative_path);
+        } else {
+            printf("\r\033[Kworker %zu idle\n", i + 1);
+        }
+    }
+    printf("\r\033[KTesting [%s] %zu/%zu (%zu%%)\n", bar, completed, total, percent);
+    progress_lines_drawn = workers + 1;
 }
 
 static void check_test(TestCase *test) {
@@ -1035,20 +1076,24 @@ int main(int argc, char **argv) {
     if (!path_join(test_root, sizeof(test_root), project_root, "tests")) {
         fatal_message("test root path is too long");
     }
-    char module_path[PATH_MAX * 2];
+    char module_path[PATH_MAX * 4];
     char fixtures[PATH_MAX];
     char fixtures_extra[PATH_MAX];
     char alias_root[PATH_MAX];
+    char foo_src[PATH_MAX];
     path_join(fixtures, sizeof(fixtures), test_root, "fixtures");
     path_join(fixtures_extra, sizeof(fixtures_extra), test_root, "fixtures-extra");
     // 第三个条目是别名（`name=path`），覆盖 TAP_MODULE_PATH 的前缀映射。
     path_join(alias_root, sizeof(alias_root), fixtures, "aliasroot");
+    // 第四个条目是依赖包别名：`foo` 前缀映射到 fixtures/foo/src，
+    // 模拟 tapm 把 packages/foo 的源码根交给编译器。
+    path_join(foo_src, sizeof(foo_src), fixtures, "foo/src");
 #ifdef _WIN32
-    snprintf(module_path, sizeof(module_path), "%s;%s;aliasmod=%s",
-             fixtures, fixtures_extra, alias_root);
+    snprintf(module_path, sizeof(module_path), "%s;%s;aliasmod=%s;foo=%s",
+             fixtures, fixtures_extra, alias_root, foo_src);
 #else
-    snprintf(module_path, sizeof(module_path), "%s:%s:aliasmod=%s",
-             fixtures, fixtures_extra, alias_root);
+    snprintf(module_path, sizeof(module_path), "%s:%s:aliasmod=%s:foo=%s",
+             fixtures, fixtures_extra, alias_root, foo_src);
 #endif
     char std_path[PATH_MAX];
     path_join(std_path, sizeof(std_path), project_root, "std");
@@ -1124,20 +1169,14 @@ int main(int argc, char **argv) {
 
     printf("Running %zu tests with %d workers\n", tests.count, jobs);
     size_t completed = 0;
+    print_progress(completed, tests.count, (size_t)jobs, NULL, 0);
+    fflush(stdout);
     for (size_t batch_start = 0; batch_start < tests.count; batch_start += (size_t)jobs) {
         size_t batch_count = tests.count - batch_start;
         if (batch_count > (size_t)jobs) batch_count = (size_t)jobs;
         ChildProcess *children = checked_malloc(batch_count * sizeof(*children));
         StringList *commands = checked_malloc(batch_count * sizeof(*commands));
         memset(children, 0, batch_count * sizeof(*children));
-
-        printf("------------------------------------\n");
-        for (size_t i = 0; i < (size_t)jobs; i++) {
-            if (i < batch_count) printf("worker %zu running: %s\n", i + 1, tests.items[batch_start + i].relative_path);
-            else printf("worker %zu idle\n", i + 1);
-        }
-        print_progress(completed, tests.count);
-        fflush(stdout);
 
         for (size_t i = 0; i < batch_count; i++) {
             TestCase *test = &tests.items[batch_start + i];
@@ -1157,6 +1196,9 @@ int main(int argc, char **argv) {
                 test->process_started = 1;
             }
         }
+        print_progress(completed, tests.count, (size_t)jobs,
+                       &tests.items[batch_start], batch_count);
+        fflush(stdout);
         for (size_t i = 0; i < batch_count; i++) {
             if (children[i].started) {
                 tests.items[batch_start + i].process_status = wait_process(&children[i]);
@@ -1166,9 +1208,7 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < batch_count; i++) list_free(&commands[i]);
         free(commands);
         free(children);
-        printf("------------------------------------\n");
-        for (size_t i = 0; i < (size_t)jobs; i++) printf("worker %zu idle\n", i + 1);
-        print_progress(completed, tests.count);
+        print_progress(completed, tests.count, (size_t)jobs, NULL, 0);
         fflush(stdout);
     }
 

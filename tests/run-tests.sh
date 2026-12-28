@@ -111,6 +111,10 @@ failed=0
 skipped=0
 planned_total=0
 completed_tests=0
+# 终端里上一帧进度块占用的行数，用于原地重绘而不刷屏。
+progress_lines_drawn=0
+# 非终端输出时上一次打印的完成数，避免批开始和批结束输出重复的进度行。
+progress_last_completed=-1
 
 render_progress() {
     [ "$planned_total" -gt 0 ] || return
@@ -129,21 +133,36 @@ render_progress() {
         progress_index=$((progress_index + 1))
     done
 
-    printf '%s\n' '------------------------------------'
+    if [ ! -t 1 ]; then
+        if [ "$completed_tests" = "$progress_last_completed" ]; then
+            return
+        fi
+        progress_last_completed=$completed_tests
+        printf 'Testing [%s] %d/%d (%d%%)\n' \
+            "$progress_bar" "$completed_tests" "$planned_total" "$progress_percent"
+        return
+    fi
+
+    # 终端里把 worker 行和进度行当成一个固定高度的块原地重绘：先回到块首，
+    # 再逐行清掉旧内容，这样屏幕上看不到历史输出，只显示当前正在跑的用例。
+    if [ "$progress_lines_drawn" -gt 0 ]; then
+        printf '\033[%dA' "$progress_lines_drawn"
+    fi
     worker_index=1
     while [ "$worker_index" -le "$TEST_JOBS" ]; do
         worker_file="$TEMP_ROOT/worker.$worker_index"
         if [ -f "$worker_file" ]; then
             worker_case=
             IFS= read -r worker_case < "$worker_file" || true
-            printf 'worker %d running: %s\n' "$worker_index" "$worker_case"
+            printf '\r\033[Kworker %d running: %s\n' "$worker_index" "$worker_case"
         else
-            printf 'worker %d idle\n' "$worker_index"
+            printf '\r\033[Kworker %d idle\n' "$worker_index"
         fi
         worker_index=$((worker_index + 1))
     done
-    printf 'Testing [%s] %d/%d (%d%%)\n' \
+    printf '\r\033[KTesting [%s] %d/%d (%d%%)\n' \
         "$progress_bar" "$completed_tests" "$planned_total" "$progress_percent"
+    progress_lines_drawn=$((TEST_JOBS + 1))
 }
 
 mark_failure() {
@@ -453,7 +472,6 @@ active_workers=0
 wait_for_batch() {
     [ -s "$BATCH_FILE" ] || return
 
-    # 每批只显示一次当前 worker，避免频繁刷新终端拖慢 Cygwin。
     render_progress
     batch_target=$((completed_tests + active_workers))
     while IFS= read -r worker_pid; do
@@ -474,7 +492,6 @@ launch_case() {
     launch_relative_file=${launch_file#"$PROJECT_ROOT/"}
     worker_slot=$((active_workers + 1))
     printf '%s\n' "$launch_relative_file" > "$TEMP_ROOT/worker.$worker_slot"
-
     (
         trap - EXIT HUP INT TERM
         if run_case "$launch_mode" "$launch_file" "$launch_id"; then
@@ -531,6 +548,7 @@ prepare_group compile-fail compile-fail
 
 if [ "$planned_total" -gt 0 ]; then
     printf 'Running %d tests with %d workers\n' "$planned_total" "$TEST_JOBS"
+    render_progress
 fi
 run_group run-pass run-pass
 run_group run-fail run-fail
