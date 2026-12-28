@@ -8,10 +8,9 @@
 // 三件必须知道的事：
 //   - **全程阻塞，没有超时**。accept / connect / receive 都会一直等下去，对端不响应时
 //     调用方就卡住了；需要超时得自己配合非阻塞模式，本模块还没做。
-//   - **`Socket` 是值类型**，`close_socket()` 拿到的是副本，没法把调用方手里的句柄置空。
-//     和 std.fs 不同，这里没有 Runtime 侧的句柄登记表，所以关闭之后必须**把返回值赋回去**：
-//         socket = net.close_socket(socket);
-//     不赋值的话，旧副本的 fd 仍然是正数，is_open 会误判为「还开着」。
+//   - `Socket` 是拥有资源的类型（`impl Drop`）：按值传参等于把句柄交出去，原变量之后
+//     不能再用。`close_socket(&mut socket)` 原地把 fd 置成 -1，关闭后 is_open 立即
+//     返回 false；不写 close_socket 也不会漏，离开作用域时由编译器调用析构。
 //   - **只认 IPv4 字面量**，不做域名解析。
 //
 // 典型用法（服务器）：
@@ -259,7 +258,7 @@ pub fn receive_into(socket: &Socket, buffer: &mut Bytes): i64 {
 // 发送字符串的全部字节，返回**实际发出的字节数**；句柄无效或出错返回 -1。
 //
 // 一次 send 不保证把数据发完，返回小于 data.len() 时调用方要自己接着发剩下的部分
-// （tap 还没有指针算术，切不出「后半段字符串」，所以这里没有提供自动重发的 send_all）。
+// （本模块没有提供自动重发的 send_all）。
 pub fn send_text(socket: &Socket, data: String): i64 {
     if (!is_open(socket)) {
         return -1;
@@ -271,8 +270,8 @@ pub fn send_text(socket: &Socket, data: String): i64 {
 //
 // 和 receive_into 配对：收到的是裸字节，直接丢回 send_bytes 就能原样回显，内容里含
 // NUL 也没问题 —— send_text 只收字符串，发不出这种数据。一次 send 不保证把数据发完，
-// 返回值小于 data.len() 时调用方要自己接着发剩下的部分（tap 还没有指针算术，切不出
-// 「后半段」）。
+// 返回值小于 data.len() 时调用方要自己接着发剩下的部分（本模块没有提供自动重发的
+// send_all）。
 pub fn send_bytes(socket: &Socket, data: &Bytes): i64 {
     if (!is_open(socket)) {
         return -1;

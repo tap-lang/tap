@@ -145,31 +145,31 @@ pub fn escape_quoted(text: String): String {
     return finish(builder);
 }
 
-// 把码点按 UTF-8 编码追加。用乘除代替移位，因为 tap 目前没有移位运算符。
+// 把码点按 UTF-8 编码追加。
 fn append_code_point(builder: &mut StringBuilder, code_point: i32) {
     if (code_point < 128) {
         builder.append_byte(code_point);
         return;
     }
     if (code_point < 2048) {
-        builder.append_byte(code_point / 64 + 192);
-        builder.append_byte(code_point % 64 + 128);
+        builder.append_byte((code_point >> 6) | 192);
+        builder.append_byte((code_point & 63) | 128);
         return;
     }
     if (code_point < 65536) {
-        builder.append_byte(code_point / 4096 + 224);
-        builder.append_byte(code_point % 4096 / 64 + 128);
-        builder.append_byte(code_point % 64 + 128);
+        builder.append_byte((code_point >> 12) | 224);
+        builder.append_byte(((code_point >> 6) & 63) | 128);
+        builder.append_byte((code_point & 63) | 128);
         return;
     }
-    builder.append_byte(code_point / 262144 + 240);
-    builder.append_byte(code_point % 262144 / 4096 + 128);
-    builder.append_byte(code_point % 4096 / 64 + 128);
-    builder.append_byte(code_point % 64 + 128);
+    builder.append_byte((code_point >> 18) | 240);
+    builder.append_byte(((code_point >> 12) & 63) | 128);
+    builder.append_byte(((code_point >> 6) & 63) | 128);
+    builder.append_byte((code_point & 63) | 128);
 }
 
 // 反转义 JSON 字符串内容（不含两侧引号）。
-// 遇到非法转义、被截断的 \uXXXX、或孤立的代理时返回 ok = false。
+// 遇到非法转义、被截断的 \uXXXX、或孤立的代理时返回 Err。
 pub fn unescape(text: String): Result<String, String> {
     let builder: StringBuilder = sb.new();
     let length: uint = text.len();

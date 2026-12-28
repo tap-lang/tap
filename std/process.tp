@@ -31,8 +31,8 @@
 //         }
 //     }
 //
-// 注意写法是 `process.arg(cmd, "-c")` 而不是 `cmd.arg("-c")`：tap 目前不支持在
-// 表达式上调用方法，只有标识符接收者可以（`arr.push(x)` 行，`obj.field.push(x)` 不行）。
+// 写法是 `process.arg(cmd, "-c")`：arg / env / current_dir 都是 std.process 里的
+// 自由函数，每一步按值返回新的 Command，所以写成 `cmd = process.arg(cmd, ...)`。
 //
 // 约定与限制：
 //   - program 按 PATH 查找（execvp 语义），不经过 shell。
@@ -65,7 +65,7 @@ extern fn __tap_process_stderr_into(result: *i8, buffer: *u8, capacity: uint): u
 extern fn __tap_process_free(result: *i8): i32;
 
 // 一次子进程调用的描述：程序名 + 参数表 + 环境变量 + 工作目录。构造后逐项追加，
-// 每一步都按值返回新的 Command（tap 没有方法链，所以写成 `cmd = process.arg(cmd, ...)`）。
+// 每一步都按值返回新的 Command，所以写成 `cmd = process.arg(cmd, ...)`。
 pub struct Command {
     program: String,
     args: Vec<String>,
