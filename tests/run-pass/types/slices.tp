@@ -1,0 +1,53 @@
+// 切片 `&[T]` / `&mut [T]`：胖指针 `{ptr, len}`，由定长数组降级而来。
+//
+// 覆盖：数组 → 切片 coercion、`len()`、下标读写、`&mut` 降级为 `&`、
+// 从切片取元素引用返回、切片作为结构体字段。
+import std.io.printf;
+
+fn sum(values: &[i32]): i32 {
+    let total: i32 = 0;
+    let i: uint = 0;
+    while (i < values.len()) {
+        total = total + values[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+fn fill(values: &mut [i32]) {
+    let i: uint = 0;
+    while (i < values.len()) {
+        values[i] = 10;
+        i = i + 1;
+    }
+}
+
+fn head(values: &[i32]): &i32 {
+    return &values[0];
+}
+
+struct Holder {
+    items: &[i32],
+}
+
+fn main(): i32 {
+    let a: [i32; 3] = [1, 2, 3];
+    printf("%d\n", sum(&a));
+    printf("%d\n", sum(&mut a));
+    fill(&mut a);
+    let s: &[i32] = &a;
+    printf("%d %d\n", sum(s), head(s)[0]);
+    let h: Holder = Holder { items: &a };
+    printf("%u\n", h.items.len());
+    return 0;
+}
+
+/** -- test
+- .stdout
+6
+6
+30 10
+3
+- .exit
+0
+-- */

@@ -1,0 +1,27 @@
+// 循环里的借用要活到循环结尾：`s` 下一轮还会读，本轮 `s[0]` 之后改 `a` 也不行。
+fn main(): i32 {
+    let a: [i32; 3] = [1, 2, 3];
+    let s: &[i32] = &a;
+    let i: i32 = 0;
+    while (i < 3) {
+        print("{}\n", s[0]);
+        a[0] = 9;
+        i = i + 1;
+    }
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: 'a[0]' is borrowed and cannot be assigned here
+--> tests/compile-fail/borrow/loop_borrow_live_across_iteration.tp:8:9
+    5      let i: i32 = 0;
+    6      while (i < 3) {
+    7          print("{}\n", s[0]);
+->  8          a[0] = 9;
+    9          i = i + 1;
+   10      }
+   11      return 0;
+- .exit
+1
+-- */

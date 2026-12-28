@@ -303,6 +303,7 @@ fn main(): i32 {
 | `std.vec` | `Vec<T>` | 可扩容的泛型动态数组 |
 | `std.vec` | `new<T>()/with_capacity<T>(capacity)` | 创建空动态数组 |
 | `std.vec` | `len/capacity/reserve/push/get/set/clear` | 容量管理、追加、读写和清空元素（`set` / `clear` 会析构旧元素） |
+| `std.vec` | `as_slice/as_mut_slice(vec): &[T] / &mut [T]` | 把全部元素借成切片（存活期间容器不能改写或扩容） |
 | `std.vec` | `free<T>(vec): i32` | 逐个析构元素后释放内部缓冲区 |
 | `std.bytes` | `Bytes` | 拥有型可变字节缓冲区，任意二进制数据（文件、管道、Socket、图像、协议） |
 | `std.bytes` | `new()/with_capacity(capacity)` | 创建字节缓冲区 |
@@ -311,6 +312,8 @@ fn main(): i32 {
 | `std.bytes` | `to_string(): String` | 复制有效字节为 Runtime 管理的字符串（不校验 UTF-8） |
 | `std.bytes` | `to_string_validated(): Result<String, String>` | 转成字符串并校验 UTF-8，非法字节返回 `Err` |
 | `std.bytes` | `spare_capacity/spare_ptr/commit/as_ptr` | 外部写入（如 socket recv）和 C API 需要的指针与长度管理 |
+| `std.bytes` | `as_slice/as_mut_slice(bytes): &[u8] / &mut [u8]` | 把有效字节借成切片（存活期间容器不能改写或扩容） |
+| `String` | `as_bytes()` | 返回借自缓冲区的 `&[u8]` 切片（存活期间字符串不能被改写或搬走） |
 | `String` | `len()` | 返回 UTF-8 原始字节长度 |
 | `String` | `byte_at(index)` / `slice(start, end)` | 按字节读取和切片（`find` / `rfind` 也返回字节偏移） |
 | `String` | `char_count()` | 返回 UTF-8 字符（Unicode 码点）数量 |
@@ -530,6 +533,8 @@ let copy: Vec<i32> = outer.get(0);             // error: type 'Vec<i32>' is not 
 | `len` / `capacity` | `&Vec<T>` | 只读 |
 | `get` | `&Vec<T>` | 返回元素副本 |
 | `get_ref` | `&Vec<T>` | 返回 `&T`，不拷贝 |
+| `as_slice` | `&Vec<T>` | 返回借自缓冲区的 `&[T]` 切片 |
+| `as_mut_slice` | `&mut Vec<T>` | 返回 `&mut [T]` 切片，可改元素 |
 | `push` / `set` / `clear` / `reserve` | `&mut Vec<T>` | 就地修改，不返回新结构体 |
 | `free` | `Vec<T>`（按值） | 用完即弃 |
 
@@ -587,7 +592,8 @@ fn main(): i32 {
 `Bytes` 不假设内容是文本：它没有 `char_at` / `is_valid_utf8` 这类字符方法。需要当文本
 用时显式转换，`to_string_validated()` 会校验 UTF-8 并在非法时返回 `Err`。外部写入
 （如 `net.receive_into`）走 `spare_capacity()` / `spare_ptr()` / `commit()`，给 C API
-的裸缓冲区走 `as_ptr()`。
+的裸缓冲区走 `as_ptr()`。`as_slice()` / `as_mut_slice()` 把有效字节借成 `&[u8]` /
+`&mut [u8]` 切片，切片存活期间容器不能被改写或扩容。
 
 `std.string_builder` 示例：
 
@@ -1060,14 +1066,17 @@ Parser 的降级和「忘了写括号」的诊断都从那张表取，不用再�
 
 - 大部分标准库函数仍只覆盖 `i32` 相关能力；`std.parse` 使用 `i64` 和 `f64`。
 - `String` 已提供内建的长度、字节/码点访问、切片、查找、`trim`、`repeat`、`reverse`、
-  UTF-8 校验、ASCII 大小写、内容比较和 `+` 拼接；切分与拼接在 `std.string`，动态构建用
+  UTF-8 校验、ASCII 大小写、内容比较、`+` 拼接和 `as_bytes()`（返回借自缓冲区的
+  `&[u8]` 切片）；切分与拼接在 `std.string`，动态构建用
   `std.string_builder`，字符串与数值互转用 `std.parse`。仍缺 Unicode 空白识别、Unicode
   大小写、规范化和 grapheme cluster 处理。
 - `std.parse` 只解析十进制，不识别十六进制、下划线分隔符或 `inf` / `nan`。
 - `format_f64` 通过 Runtime 调用 C 库的十进制转换（`__tap_format_f64`），是 `std.parse`
   里唯一不纯 tap 的函数：精确的十进制展开需要大整数算法。
 - 内建数组是固定长度类型，没有动态数组字面量；需要可变长度容器请用 `std.vec`（泛型）
-  或 `std.bytes`。字符串数组用 `Vec<String>`，`std.env.args()` / `vars()` 就返回它。
+  或 `std.bytes`。函数参数要接收任意长度的连续元素用切片 `&[T]` / `&mut [T]`，
+  `&arr` 会自动降级；`Vec.as_slice()` / `Bytes.as_slice()` / `String.as_bytes()`
+  返回切片。字符串数组用 `Vec<String>`，`std.env.args()` / `vars()` 就返回它。
 - 拥有资源的类型（`impl Drop`）离开作用域会自动析构（按 `drop` / `free` / `close` 找析构函数），
   `Vec` / `Bytes` / `File` / `Dir` / `Socket` 都实现了 `Drop`，不必手写 `free`。
   `Vec.free` 会逐个析构元素，`Vec<String>` / `Vec<Vec<T>>` 不会留下内层缓冲区。

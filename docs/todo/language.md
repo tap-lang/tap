@@ -16,7 +16,7 @@
 | 6 | 没有 for-each | `expected '(' but got 'identifier'` | 高 | 大 |
 | 7 | ~~表达式结果上不能调方法~~ | ✅ 已支持（2026-11-08），见下 | 高 | 中 |
 | 8 | `if` 不是表达式 | 无 `let x = if (c) { 1 } else { 2 }` | 低 | 小 |
-| 9 | 没有切片类型 `[T]` / `&[T]` | `expected token ';' but got ']'` | 中 | 大 |
+| 9 | ~~没有切片类型 `[T]` / `&[T]`~~ | ✅ 已支持（2026-12-29），见下 | 中 | 大 |
 
 ## 1. 固有 impl（没有 trait 的 impl）
 
@@ -420,6 +420,47 @@ let x: i32 = if (c) { 1 } else { 2 };   // 不支持
 `cond ? a : b` 可能更符合 tap 的 C 风格，值得先决定要哪个。
 
 ## 9. 没有切片类型 `[T]` / `&[T]`
+
+### ✅ 已完成（2026-12-29）
+
+切片 `&[T]` / `&mut [T]` 是胖指针 `{ ptr, len }`（元素指针 + 元素个数），
+`VarTypeNode` 新增 `is_slice` 字段，`is_pointer` 保持 0 —— 和 `&T` 的单指针表示区分开，
+没动 `&T` 的 ABI。
+
+- **解析**：`[T]` 在类型位置是切片元素类型（裸切片会被 `create_reference_type` 收拢成
+  `&[T]` / `&mut [T]`），`[T; N]` 仍是定长数组；裸 `[T]` 出现在值类型位置报
+  `slice type '[T]' must be used behind a reference`。
+- **构造**：`&数组` / `&mut 数组` 自动降级，长度是编译期常量，用 `insertvalue`
+  填进胖指针；`&mut [T]` 可收窄成 `&[T]`。
+- **操作**：`s.len()` 读第 2 个字段（O(1)）；`s.slice(start, end)` 返回子切片
+  （范围 `0 <= start <= end <= len` 运行时检查，越界报 `Slice range out of bounds`）；
+  `s[i]` 读写带运行时边界检查（`Slice index out of bounds`）；`&values[0]` 返回元素引用。
+- **泛型**：`fn count<T>(values: &[T])` 按元素类型单态化，`&arr` 能匹配 `&[T]`。
+- **借用检查**：切片下标视同穿过引用；`Vec.as_slice` / `Bytes.as_slice` /
+  `String.as_bytes` 返回的切片借用接收者，存活期间源对象不能改写或扩容。
+- **std**：`Vec.as_slice` / `as_mut_slice`、`Bytes.as_slice` / `as_mut_slice`、
+  `String.as_bytes()`；底层的 `__tap_slice` / `__tap_slice_mut` 是
+  `std/memory.tp` 里只声明不实现的 Codegen 内建（和 `__tap_drop_elements` 同一模式）。
+
+用例：[`tests/run-pass/types/slices.tp`](../../tests/run-pass/types/slices.tp)、
+[`tests/run-pass/types/slice_generic.tp`](../../tests/run-pass/types/slice_generic.tp)、
+[`tests/run-pass/types/slice_std.tp`](../../tests/run-pass/types/slice_std.tp)、
+[`tests/run-pass/types/slice_subslice.tp`](../../tests/run-pass/types/slice_subslice.tp)、
+[`tests/run-fail/arrays/slice_out_of_bounds.tp`](../../tests/run-fail/arrays/slice_out_of_bounds.tp)、
+[`tests/run-fail/arrays/slice_range_out_of_bounds.tp`](../../tests/run-fail/arrays/slice_range_out_of_bounds.tp)、
+[`tests/compile-fail/types/slice_bare_type.tp`](../../tests/compile-fail/types/slice_bare_type.tp)、
+[`tests/compile-fail/borrow/slice_mut_borrow_conflict.tp`](../../tests/compile-fail/borrow/slice_mut_borrow_conflict.tp)、
+[`tests/compile-fail/borrow/slice_escape.tp`](../../tests/compile-fail/borrow/slice_escape.tp)、
+[`tests/compile-fail/borrow/slice_subslice_borrow.tp`](../../tests/compile-fail/borrow/slice_subslice_borrow.tp)。
+语法见 [`../tap-syntax.md`](../tap-syntax.md) 的 3.4 节。
+
+**补充说明**：`String.as_bytes()` 只登记了「接收者不能被改写/搬走」这一层借用。
+这够用 —— `String` 是引用计数的 Copy 值，赋值/传参只是计数 +1，不会让缓冲区提前
+释放；唯一能释放缓冲区的是改写接收者本身，而那条路已经被拦下。切片传给函数后，
+实参按「可能逃逸」处理（`let s = &a; foo(s); a[0] = 9;` 会报错），这是 NLL 现有的
+保守策略，不是切片特有。
+
+### 当初什么表现
 
 ```text
 fn sum(values: &[i32]): i32 { ... }

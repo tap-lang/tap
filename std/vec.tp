@@ -82,6 +82,19 @@ pub fn get_ref<T>(vec: &Vec<T>, index: uint): &T {
     return &vec.data[index];
 }
 
+// 把 Vec 的全部元素借成切片 `&[T]`。
+//
+// 返回的切片借用自 `vec`：在切片还活着的时候 `push` / `clear` / `free` 都会被
+// 借用检查拦下 —— 扩容会搬走缓冲区，切片就指向已经作废的内存。
+pub fn as_slice<T>(vec: &Vec<T>): &[T] {
+    return memory.__tap_slice<T>(vec.data, vec.len);
+}
+
+// 可变切片版本：可以通过切片改写元素。
+pub fn as_mut_slice<T>(vec: &mut Vec<T>): &mut [T] {
+    return memory.__tap_slice_mut<T>(vec.data, vec.len);
+}
+
 // 替换指定索引的元素；索引越界时终止程序。
 //
 // 旧元素在这个位置被析构（String 减引用计数、内层 Vec 释放自己的缓冲区）——

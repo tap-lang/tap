@@ -91,7 +91,13 @@ static void print_var_type(const VarTypeNode *type) {
         printf("; %" PRIu64 "]", type->array_length);
     } else if (type->is_reference) {
         printf(type->reference_mutable ? "&mut " : "&");
+        if (type->is_slice) printf("[");
         print_var_type(type->element_type);
+        if (type->is_slice) printf("]");
+    } else if (type->is_slice) {
+        printf("[");
+        print_var_type(type->element_type);
+        printf("]");
     } else if (type->is_pointer) {
         printf("*");
         print_var_type(type->element_type);
@@ -102,7 +108,8 @@ static void print_var_type(const VarTypeNode *type) {
     } else {
         printf("%s", literal_type_str(type->type));
     }
-    if (!type->is_array && !type->is_pointer && type->type_arguments) {
+    if (!type->is_array && !type->is_pointer && !type->is_slice &&
+        type->type_arguments) {
         printf("<");
         for (ASTNode *argument = type->type_arguments; argument;
              argument = argument->next) {
@@ -1267,6 +1274,7 @@ VarTypeNode *create_var_type(enum LiteralType type) {
     var_type->type_arguments = NULL;
     var_type->is_array = 0;
     var_type->is_pointer = 0;
+    var_type->is_slice = 0;
     var_type->is_reference = 0;
     var_type->reference_mutable = 0;
     var_type->is_function_pointer = 0;
@@ -1344,11 +1352,54 @@ VarTypeNode *create_pointer_type(VarTypeNode *element_type) {
     return type;
 }
 
+// 切片元素类型 `[T]`（裸切片）。
+//
+// 和指针一样沿用元素类型的标量种类做占位，真正的区分靠 is_slice。裸切片不是合法
+// 值类型，只在解析 `&[T]` 的中间步骤出现，validate_var_type 会把没有引用的报错。
+VarTypeNode *create_slice_type(VarTypeNode *element_type) {
+    VarTypeNode *type = create_var_type(element_type->type);
+    if (element_type->enum_name) {
+        type->enum_name = strdup(element_type->enum_name);
+        if (!type->enum_name) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+    }
+    if (element_type->struct_name) {
+        type->struct_name = strdup(element_type->struct_name);
+        if (!type->struct_name) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+    }
+    type->is_slice = 1;
+    type->element_type = element_type;
+    return type;
+}
+
+// 切片借用 `&[T]` / `&mut [T]`：胖指针 `{ptr, len}`，is_pointer 保持 0。
+VarTypeNode *create_slice_reference_type(VarTypeNode *element_type,
+                                         int is_mutable) {
+    VarTypeNode *type = create_slice_type(element_type);
+    type->is_reference = 1;
+    type->reference_mutable = is_mutable ? 1 : 0;
+    return type;
+}
+
 // 创建借用类型节点 `&T` / `&mut T`。
 //
 // 表示上和 create_pointer_type 完全一致（is_pointer = 1），额外置 is_reference 让
 // 类型比较和借用检查能把它和裸指针分开。这样 Codegen 一行都不用改。
+//
+// 例外是 `&[T]`：切片是胖指针，不能走单指针路径。这里把裸切片元素收拢成
+// `&[T]` / `&mut [T]`（is_slice + is_reference，is_pointer = 0）。
 VarTypeNode *create_reference_type(VarTypeNode *element_type, int is_mutable) {
+    if (element_type && element_type->is_slice && !element_type->is_reference) {
+        VarTypeNode *element = element_type->element_type;
+        element_type->element_type = NULL;
+        free_ast((ASTNode *)element_type);
+        return create_slice_reference_type(element, is_mutable);
+    }
     VarTypeNode *type = create_pointer_type(element_type);
     type->is_reference = 1;
     type->reference_mutable = is_mutable ? 1 : 0;

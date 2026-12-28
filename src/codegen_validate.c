@@ -102,6 +102,10 @@ static int statement_list_definitely_returns(ASTNode *statement) {
 // （LITERAL_VOID），落到末尾就是 `ret void`，不要求返回值。
 static void validate_function_returns(CodeGenContext *context, FunctionNode *function) {
     if (!function || function->is_extern || !function->return_type) return;
+    // `__tap_*` 内建（std/memory.tp 里的空函数体）由 Codegen 在调用点展开，
+    // 没有函数体也不需要返回语句。
+    if (method_name_matches(function->name, "__tap_slice") ||
+        method_name_matches(function->name, "__tap_slice_mut")) return;
     if (statement_list_definitely_returns(function->body)) return;
 
     codegen_error_at(context, function->filename, function->line, function->column,
@@ -157,6 +161,15 @@ void validate_var_type(CodeGenContext *context, VarTypeNode *type) {
     }
     if (type->is_array) validate_var_type(context, type->element_type);
     if (type->is_pointer) validate_var_type(context, type->element_type);
+    if (type->is_slice) {
+        // 裸 `[T]` 不是合法的值类型：切片是胖指针，只能通过 `&[T]` / `&mut [T]` 借来用。
+        if (!type->is_reference) {
+            codegen_error(context, (const ASTNode *)type,
+                          "slice type '[T]' must be used behind a reference "
+                          "(write '&[T]' or '&mut [T]')");
+        }
+        validate_var_type(context, type->element_type);
+    }
     // 函数指针的签名里也可能出现具名类型，要递归进去校验。
     if (type->is_function_pointer) {
         for (ASTNode *parameter = type->parameter_types; parameter;

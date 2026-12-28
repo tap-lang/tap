@@ -35,6 +35,18 @@ pub fn __tap_drop_elements<T>(data: *T, length: uint) {
 pub fn __tap_drop_ptr<T>(data: *T, index: uint) {
 }
 
+// 从裸指针 + 元素个数组装切片的胖指针 `{ptr, len}`；由 Codegen 在调用点展开。
+//
+// 和 __tap_drop_elements 一样是没有函数体的内建：std 是 tap 写的，拿不到「把
+// 指针和长度拼成切片」的语法，`Vec.as_slice` / `Vec.as_mut_slice` 只能靠编译器
+// 在调用点生成 insertvalue。
+pub fn __tap_slice<T>(data: *T, length: uint): &[T] {
+}
+
+// 可变切片版本，给 `Vec.as_mut_slice` 用。
+pub fn __tap_slice_mut<T>(data: *T, length: uint): &mut [T] {
+}
+
 // 当前仍然存活的堆块数量。
 //
 // 只统计本模块分配的内存（Vec / Bytes / StringBuilder 的缓冲区），Runtime 内部

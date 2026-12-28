@@ -1,0 +1,23 @@
+// `&mut a` 借出的可变切片还活着时，源数组不能被改写。
+fn main(): i32 {
+    let a: [i32; 3] = [1, 2, 3];
+    let s: &mut [i32] = &mut a;
+    a[0] = 9;
+    s[0] = 5;
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: 'a[0]' is mutably borrowed and cannot be assigned here
+--> tests/compile-fail/borrow/slice_mut_borrow_conflict.tp:5:5
+   2  fn main(): i32 {
+   3      let a: [i32; 3] = [1, 2, 3];
+   4      let s: &mut [i32] = &mut a;
+-> 5      a[0] = 9;
+   6      s[0] = 5;
+   7      return 0;
+   8  }
+- .exit
+1
+-- */

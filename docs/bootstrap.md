@@ -67,8 +67,8 @@ HashMap 就只能线性查找」列为缺口，本次实测这些判断均已失
    操作、格式化追加（见 [`todo/string.md`](todo/string.md)）。写 lexer 和诊断时摩擦
    最大，都能在 tap 层补，不必改 Runtime。
 3. **借用 L2（结构体存 `&T`）** —— 对自举影响小：AST 用 `*T` 裸指针即可，不进借用检查。
-4. **`[T]` 切片、`if` 表达式、固有 impl、match 嵌套模式** —— 体验问题，见
-   [`todo/language.md`](todo/language.md)。
+4. **`if` 表达式、match 嵌套模式** —— 体验问题，见
+   [`todo/language.md`](todo/language.md)。（`[T]` 切片、固有 impl 已支持。）
 5. **三处诊断 / 语法小坑** —— 按值递归枚举漏到 IR 校验（`p12`）；`match (*e)` 不接受
    解引用主体，先 `let value: Expr = e[0];` 再 match 即可；括号解引用链 `(*q).x` /
    `(*q).m()` 仍不认，写 `q.x` 或 `q[0].x` 是通的。都只需前端补检查。

@@ -1,0 +1,22 @@
+// 子切片借用源数组：sub 存活期间不能改写 a。
+fn main(): i32 {
+    let a: [i32; 3] = [1, 2, 3];
+    let s: &[i32] = &a;
+    let sub: &[i32] = s.slice(0, 2);
+    a[0] = 9;
+    return sub[0];
+}
+
+/** -- test
+- .stderr
+error: 'a[0]' is borrowed and cannot be assigned here
+--> tests/compile-fail/borrow/slice_subslice_borrow.tp:6:5
+   3      let a: [i32; 3] = [1, 2, 3];
+   4      let s: &[i32] = &a;
+   5      let sub: &[i32] = s.slice(0, 2);
+-> 6      a[0] = 9;
+   7      return sub[0];
+   8  }
+- .exit
+1
+-- */

@@ -791,6 +791,12 @@ static VarTypeNode *parse_type_inner(Parser *parser) {
     if (parser->current_token->type == TOKEN_LBRACKET) {
         consume(parser, TOKEN_LBRACKET);
         VarTypeNode *element_type = parse_type(parser);
+        // `[T]` 是切片元素类型（必须再套 `&` / `&mut`），`[T; N]` 是定长数组。
+        // 两者只差一个分号，看下一个 token 就能定。
+        if (parser->current_token->type == TOKEN_RBRACKET) {
+            consume(parser, TOKEN_RBRACKET);
+            return create_slice_type(element_type);
+        }
         consume(parser, TOKEN_SEMICOLON);
         if (parser->current_token->type != TOKEN_I32 ||
             !isdigit((unsigned char)parser->current_token->lexeme[0])) {

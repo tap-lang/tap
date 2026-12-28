@@ -1,0 +1,32 @@
+// 切片变量指向局部数组，不能作为返回值逃逸。
+fn bad(): &[i32] {
+    let a: [i32; 3] = [1, 2, 3];
+    let s: &[i32] = &a;
+    return s;
+}
+
+fn main(): i32 {
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: cannot return a reference to a value that lives in this function
+--> tests/compile-fail/borrow/slice_escape.tp:5:5
+   2  fn bad(): &[i32] {
+   3      let a: [i32; 3] = [1, 2, 3];
+   4      let s: &[i32] = &a;
+-> 5      return s;
+   6  }
+   7  
+   8  fn main(): i32 {
+error: function 'bad' returns a reference but has 0 reference parameters; exactly one is required to tell which value is borrowed
+--> tests/compile-fail/borrow/slice_escape.tp:2:4
+   1  // 切片变量指向局部数组，不能作为返回值逃逸。
+-> 2  fn bad(): &[i32] {
+   3      let a: [i32; 3] = [1, 2, 3];
+   4      let s: &[i32] = &a;
+   5      return s;
+- .exit
+1
+-- */

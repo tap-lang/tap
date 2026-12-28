@@ -1,0 +1,16 @@
+import std.io.printf;
+
+fn main(): i32 {
+    let a: [i32; 5] = [1, 2, 3, 4, 5];
+    let s: &[i32] = &a;
+    let bad: &[i32] = s.slice(1, 9);
+    printf("%d\n", bad.len());
+    return 0;
+}
+
+/** -- test
+- .stdout
+Slice range out of bounds: start=1, end=9, length=5 at tests/run-fail/arrays/slice_range_out_of_bounds.tp:6:23
+- .exit
+1
+-- */

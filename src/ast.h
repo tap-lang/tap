@@ -192,6 +192,14 @@ typedef struct VarTypeNode {
     ASTNode *type_arguments; // 泛型具名类型的实参列表（VarTypeNode）
     int is_array;
     int is_pointer;
+    // 切片 `[T]` / `&[T]` / `&mut [T]`。
+    //
+    // 和 `&T` 的区别是机器码表示：`&T` 是单个指针（is_pointer 同时为 1），
+    // 切片是胖指针 `{ptr, len}`（元素指针 + 元素个数），所以 is_pointer 保持 0 ——
+    // 不能沿用「is_reference 就一定是单指针」的约定。`&[T]` 同时置 is_slice 与
+    // is_reference，`reference_mutable` 区分 `&mut [T]`；裸 `[T]` 只在解析期出现，
+    // validate_var_type 要求它必须挂在引用下。
+    int is_slice;
     // 借用引用 `&T` / `&mut T`。
     //
     // 和 is_pointer **同时为 1**：借用在内存里就是一个指针，Codegen 的所有指针路径
@@ -639,7 +647,12 @@ VarTypeNode *create_struct_type(const char *name);
 VarTypeNode *create_array_type(VarTypeNode *element_type, uint64_t length);
 // 指针类型接管 element_type 的所有权。
 VarTypeNode *create_pointer_type(VarTypeNode *element_type);
+// 切片元素类型 `[T]`。裸切片只能出现在 `&` / `&mut` 之后，由 create_reference_type 收拢。
+VarTypeNode *create_slice_type(VarTypeNode *element_type);
+// 切片借用 `&[T]` / `&mut [T]`：is_slice + is_reference，is_pointer 保持 0（胖指针）。
+VarTypeNode *create_slice_reference_type(VarTypeNode *element_type, int is_mutable);
 // 借用类型 `&T` / `&mut T`。element_type 的所有权被接管。
+// 当 element_type 是裸切片 `[T]` 时直接构造 `&[T]` / `&mut [T]`。
 VarTypeNode *create_reference_type(VarTypeNode *element_type, int is_mutable);
 // 函数指针类型接管 parameter_types 链表和 return_type 的所有权。
 VarTypeNode *create_function_pointer_type(ASTNode *parameter_types,

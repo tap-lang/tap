@@ -31,6 +31,12 @@ VarTypeNode *tap_type_clone(const VarTypeNode *source) {
             clone_type_list(source->parameter_types),
             tap_type_clone(source->return_type));
     }
+    if (source->is_slice) {
+        VarTypeNode *element = tap_type_clone(source->element_type);
+        return source->is_reference
+            ? create_slice_reference_type(element, source->reference_mutable)
+            : create_slice_type(element);
+    }
     if (source->is_reference) {
         return create_reference_type(
             tap_type_clone(source->element_type), source->reference_mutable);
@@ -70,6 +76,15 @@ int tap_type_equal(const VarTypeNode *left, const VarTypeNode *right) {
         }
         if (left_param || right_param) return 0;
         return tap_type_equal(left->return_type, right->return_type);
+    }
+    if (left->is_slice != right->is_slice) return 0;
+    if (left->is_slice) {
+        if (left->is_reference != right->is_reference) return 0;
+        if (left->is_reference &&
+            left->reference_mutable != right->reference_mutable) {
+            return 0;
+        }
+        return tap_type_equal(left->element_type, right->element_type);
     }
     if (left->is_pointer != right->is_pointer ||
         left->is_array != right->is_array) {
@@ -112,6 +127,8 @@ int tap_type_equal(const VarTypeNode *left, const VarTypeNode *right) {
 int tap_reference_coerces(const VarTypeNode *source, const VarTypeNode *target) {
     if (!source || !target) return 0;
     if (!source->is_reference || !target->is_reference) return 0;
+    // 切片引用和普通引用是两种表示，不能互相收窄（`&[T]` 是胖指针）。
+    if (source->is_slice != target->is_slice) return 0;
     // 只有「独占 → 共享」这一个方向：`&T` 的调用方没承诺独占，不能升级成 `&mut T`。
     if (!source->reference_mutable || target->reference_mutable) return 0;
     return tap_type_equal(source->element_type, target->element_type);

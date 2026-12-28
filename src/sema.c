@@ -122,7 +122,7 @@ static EnumNode *find_payload_variant(ProgramNode *program, const char *name) {
 // Codegen 的标量路径，`let x = 42;` 的符号形态完全不变。
 static int is_high_level_type(const VarTypeNode *type) {
     return type && (type->struct_name || type->enum_name || type->is_pointer ||
-                    type->is_array || type->is_function_pointer);
+                    type->is_array || type->is_slice || type->is_function_pointer);
 }
 
 static VarTypeNode *analyze_expression(SemaContext *context, ASTNode *expression);

@@ -112,6 +112,7 @@ null                       // 空指针，只能给指针类型
 *fn(T1, T2): R      函数指针（省略 `: R` 表示无返回值；取值写 `&函数名`）
 &T                  共享借用
 &mut T              独占借用
+&[T] / &mut [T]     切片：胖指针 `{ptr, len}`（元素指针 + 元素个数）；裸 `[T]` 不能单独作类型
 Name                具名类型（struct / enum）
 mod.Name            带模块前缀的具名类型（`vec.Vec`）
 Name<T1, T2>        泛型实例（`Vec<i32>`、`Result<i64, String>`）
@@ -156,8 +157,55 @@ let ok = "true" as bool; // error: cannot cast String to bool (parse text with s
 let x = null as i32;     // error: cannot cast null to i32
 ```
 
-赋值/传参/返回时的隐式转换只允许：整数之间、浮点之间、int → float，以及 `String` → `c_string`。
+赋值/传参/返回时的隐式转换只允许：整数之间、浮点之间、int → float，以及 `String` → `c_string`、
+`&[T; N]` → `&[T]`（数组引用降级为切片）、`&mut [T]` → `&[T]`（可变性收窄）。
 `bool`、`char` 不参与隐式数值转换（`let x: i32 = true;` 是错误），`char` 与整数只能显式互转。
+
+### 3.4 切片 `&[T]` / `&mut [T]`
+
+切片是对一段连续元素的借用，底层是胖指针 `{ ptr, len }`（元素指针 + 元素个数）。
+和 `&T` 的单指针表示不同：`&[T]` 的 `is_slice` 为 1、`is_pointer` 为 0。
+
+```tap
+fn sum(values: &[i32]): i32 {
+    let total: i32 = 0;
+    let i: uint = 0;
+    while (i < values.len()) {
+        total = total + values[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+fn fill(values: &mut [i32]) {
+    let i: uint = 0;
+    while (i < values.len()) {
+        values[i] = 10;
+        i = i + 1;
+    }
+}
+
+fn main(): i32 {
+    let a: [i32; 3] = [1, 2, 3];
+    print("{}\n", sum(&a));   // `&[i32; 3]` 降级成 `&[i32]`，长度编译期填入
+    fill(&mut a);
+    let s: &[i32] = &a;
+    return s.len() as i32;
+}
+```
+
+- 裸 `[T]` 不是合法值类型，必须写成 `&[T]` / `&mut [T]`（裸写报
+  `slice type '[T]' must be used behind a reference`）。
+- 构造：`&数组` / `&mut 数组` 自动降级；`&mut [T]` 也能传给 `&[T]` 参数。
+- 方法：`s.len()` 返回 `uint`（O(1)，读胖指针第 2 个字段）。
+- 子切片：`s.slice(start, end)` 返回借用自 `s` 的 `&[T]` / `&mut [T]`（与接收者同
+  可变性），范围按 `0 <= start <= end <= len` 做运行时检查，越界打印
+  `Slice range out of bounds` 并退出。
+- 下标：`s[i]` 读写都做运行时边界检查，越界打印 `Slice index out of bounds` 并退出。
+- 泛型：`fn count<T>(values: &[T])` 按元素类型单态化，`&arr` 能匹配 `&[T]`。
+- 标准库：`Vec.as_slice` / `Vec.as_mut_slice`、`Bytes.as_slice` / `Bytes.as_mut_slice`、
+  `String.as_bytes()` 都返回切片。
+- 借用：切片借用源数组 / 容器，切片存活期间源对象不能被改写、搬走或扩容。
 
 ## 4. 顶层声明
 

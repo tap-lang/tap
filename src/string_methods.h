@@ -31,6 +31,7 @@ typedef enum {
     STRING_METHOD_REVERSE,
     STRING_METHOD_TO_UPPER_ASCII,
     STRING_METHOD_TO_LOWER_ASCII,
+    STRING_METHOD_AS_BYTES,
 } StringMethodKind;
 
 typedef struct {
@@ -49,7 +50,10 @@ const StringMethodSpec *string_method_find_internal(const char *name);
 const char *string_method_name(StringMethodKind kind);
 // 用户实参个数；NONE 返回 0。
 unsigned string_method_argument_count(StringMethodKind kind);
-// 返回类型；NONE 返回 LITERAL_VOID。
+// 返回类型；NONE 返回 LITERAL_VOID。切片返回类型（as_bytes）在表里用元素类型
+// LITERAL_U8 占位，完整类型是 `&[u8]`，见 string_method_returns_slice。
 enum LiteralType string_method_return_type(StringMethodKind kind);
+// 返回类型是不是切片 `&[u8]`（目前只有 as_bytes）。
+int string_method_returns_slice(StringMethodKind kind);
 
 #endif

@@ -469,6 +469,20 @@ int drop_intrinsic_kind(const FunctionNode *function) {
     return 0;
 }
 
+// 组装切片胖指针的两个内建（std/memory.tp 里只声明、没有实现）。
+//
+//   1 = `__tap_slice<T>(data: *T, length: uint): &[T]`
+//   2 = `__tap_slice_mut<T>(data: *T, length: uint): &mut [T]`
+//
+// 和 drop_intrinsic_kind 一样认名字 + 「不是 extern」：调用点在 Codegen 里直接
+// 生成 `insertvalue` 拼出 `{ptr, i64}`，不产生真正的调用。
+int slice_intrinsic_kind(const FunctionNode *function) {
+    if (!function || function->is_extern) return 0;
+    if (method_name_matches(function->name, "__tap_slice")) return 1;
+    if (method_name_matches(function->name, "__tap_slice_mut")) return 2;
+    return 0;
+}
+
 // 记录「这个表达式把某个变量的值搬走了」。
 //
 // 两个来源：

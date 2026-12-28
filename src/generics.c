@@ -69,8 +69,8 @@ static int has_type_parameter(ASTNode *type_params, const char *name) {
 // 两边共用 —— 泛型结构体字面量的类型实参推断就是靠它复用 unify_type 的。
 static const char *type_parameter_name_in(
     ASTNode *type_params, const VarTypeNode *type) {
-    if (!type || type->is_pointer || type->is_array || type->struct_name ||
-        !type->enum_name) {
+    if (!type || type->is_pointer || type->is_array || type->is_slice ||
+        type->struct_name || !type->enum_name) {
         return NULL;
     }
     return has_type_parameter(type_params, type->enum_name) ? type->enum_name : NULL;
@@ -102,7 +102,8 @@ static TypeBinding *find_binding(TypeBinding *bindings, const char *name) {
 static int scalar_types_unifiable(const VarTypeNode *left,
                                   const VarTypeNode *right) {
     if (!left || !right || left->is_pointer || right->is_pointer ||
-        left->is_array || right->is_array || left->enum_name || right->enum_name ||
+        left->is_array || right->is_array || left->is_slice || right->is_slice ||
+        left->enum_name || right->enum_name ||
         left->struct_name || right->struct_name) {
         return 0;
     }
@@ -139,6 +140,13 @@ static int bind_type(TypeBinding **bindings, const char *name,
     if (binding) {
         if (tap_type_equal(binding->type, type) ||
             scalar_types_unifiable(binding->type, type)) {
+            return 1;
+        }
+        // `&mut T` 和 `&T` 是同一族：绑定到同一个类型参数时视作一致，保留已有绑定
+        // （`Vec<&i32>` 收 `&mut i32` 靠实参处的收窄放行；反过来 `Vec<&mut i32>`
+        // 收 `&i32` 也会走到 codegen 的实参检查再被拦下，不会升级）。
+        if (tap_reference_coerces(binding->type, type) ||
+            tap_reference_coerces(type, binding->type)) {
             return 1;
         }
         if (!reference_pointer_same_shape(binding->type, type)) return 0;
@@ -206,6 +214,23 @@ static int unify_type_params(ASTNode *type_params, const VarTypeNode *pattern,
         return unify_type_params(type_params, pattern->return_type,
                                  actual->return_type, bindings, only_unbound);
     }
+    if (pattern->is_slice) {
+        // pattern 是 `&[T]` / `&mut [T]`：actual 可以是切片引用，也可以是数组引用
+        // （`&[i32; 3]` → `&[i32]` 的降级在调用点做）。可变性只允许收窄。
+        if (!pattern->is_reference || !actual->is_reference) return 0;
+        if (pattern->reference_mutable && !actual->reference_mutable) return 0;
+        if (actual->is_slice) {
+            return unify_type_params(type_params, pattern->element_type,
+                                     actual->element_type, bindings, only_unbound);
+        }
+        if (actual->element_type && actual->element_type->is_array) {
+            return unify_type_params(type_params, pattern->element_type,
+                                     actual->element_type->element_type,
+                                     bindings, only_unbound);
+        }
+        return 0;
+    }
+    if (actual->is_slice) return 0;
     if (pattern->is_pointer != actual->is_pointer ||
         pattern->is_array != actual->is_array) {
         return 0;
@@ -278,6 +303,13 @@ static VarTypeNode *substitute_type(FunctionNode *function,
         }
         return create_function_pointer_type(parameters,
             substitute_type(function, source->return_type, bindings));
+    }
+    if (source->is_slice) {
+        VarTypeNode *element = substitute_type(function, source->element_type,
+                                               bindings);
+        return source->is_reference
+            ? create_slice_reference_type(element, source->reference_mutable)
+            : create_slice_type(element);
     }
     if (source->is_reference) {
         return create_reference_type(
@@ -597,13 +629,19 @@ static char *type_key(const VarTypeNode *type) {
     // `Vec<&i32>` 和 `Vec<*i32>` 会撞进同一个实例，后者的布局和语义被前者覆盖。
     if (type->is_reference) {
         char *element = type_key(type->element_type);
-        size_t size = strlen(element) + 5;
+        size_t size = strlen(element) + 6;
         char *key = (char *)malloc(size);
         if (!key) {
             fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
             exit(1);
         }
-        snprintf(key, size, type->reference_mutable ? "rm_%s" : "r_%s", element);
+        // 切片是胖指针，和普通引用在机器码层面不是一回事，键必须分开
+        // （`Vec<&i32>` 和 `Vec<&[i32]>` 不能撞进同一个实例）。
+        snprintf(key, size,
+                 type->is_slice
+                     ? (type->reference_mutable ? "rms_%s" : "rs_%s")
+                     : (type->reference_mutable ? "rm_%s" : "r_%s"),
+                 element);
         free(element);
         return key;
     }
@@ -768,7 +806,7 @@ static void record_owned_instance(GenericContext *context, StructNode *template,
 // 把 Vec<i32> 形式的类型引用改写为后端可直接使用的具体结构体名。
 static void materialize_type(GenericContext *context, VarTypeNode *type) {
     if (!type) return;
-    if (type->is_pointer || type->is_array) {
+    if (type->is_pointer || type->is_array || type->is_slice) {
         materialize_type(context, type->element_type);
         // create_pointer_type 会把元素的名字复制到指针节点上，但不复制类型实参。
         // 元素单态化之后必须把结果同步回来，否则指针节点上留的是已经删掉的模板名，
@@ -1283,7 +1321,7 @@ static void check_type_bounds(
 
 // 取具名类型的名字（结构体或枚举）；标量、数组、指针返回 NULL。
 static const char *var_type_named(const VarTypeNode *type) {
-    if (!type || type->is_array || type->is_pointer) return NULL;
+    if (!type || type->is_array || type->is_pointer || type->is_slice) return NULL;
     return type->struct_name ? type->struct_name : type->enum_name;
 }
 
@@ -1304,6 +1342,20 @@ static const char *receiver_text(const TraitMethodNode *signature) {
 // 诊断用的类型名：标量给名字，具名类型剥掉模块前缀，指针/数组/泛型实参递归展开。
 static char *describe_type(const VarTypeNode *type) {
     if (!type) return strdup("nothing");
+    if (type->is_slice) {
+        char *element = describe_type(type->element_type);
+        const char *prefix = !type->is_reference
+            ? "" : (type->reference_mutable ? "&mut " : "&");
+        size_t size = strlen(element) + strlen(prefix) + 4;
+        char *result = (char *)malloc(size);
+        if (!result) {
+            fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+            exit(1);
+        }
+        snprintf(result, size, "%s[%s]", prefix, element);
+        free(element);
+        return result;
+    }
     if (type->is_pointer) {
         char *element = describe_type(type->element_type);
         // 借用和裸指针在 LLVM 里是同一个表示，但语义差得远，诊断必须写清是哪个。
@@ -1838,7 +1890,8 @@ static VarTypeNode *index_type(GenericContext *context,
     VarTypeNode *container = process_expression(context, index->array, NULL);
     VarTypeNode *index_value = process_expression(context, index->index, NULL);
     free_ast((ASTNode *)index_value);
-    if (!container || (!container->is_array && !container->is_pointer)) {
+    if (!container ||
+        (!container->is_array && !container->is_pointer && !container->is_slice)) {
         free_ast((ASTNode *)container);
         return NULL;
     }
@@ -1948,7 +2001,8 @@ static ASTNode *wrap_print_argument(GenericContext *context, FunctionCallNode *c
     }
 
     int is_record = (type->struct_name || type->enum_name) &&
-        !type->is_reference && !type->is_pointer && !type->is_array;
+        !type->is_reference && !type->is_pointer && !type->is_array &&
+        !type->is_slice;
     if (is_record) {
         FunctionCallNode *display = create_function_call("to_string");
         display->receiver = argument;
@@ -1980,7 +2034,7 @@ static ASTNode *wrap_print_argument(GenericContext *context, FunctionCallNode *c
 
     // 指针 / 引用 / 数组 / 函数指针 / null 都没有文本表示，别让它们溜进 %s。
     if (type->is_pointer || type->is_reference || type->is_array ||
-        type->is_function_pointer || type->type_arguments ||
+        type->is_slice || type->is_function_pointer || type->type_arguments ||
         type->type == LITERAL_NULL) {
         char *described = describe_type(type);
         snprintf(error, error_size,
@@ -2167,7 +2221,8 @@ static void rewrite_print_display(GenericContext *context, FunctionCallNode *cal
     VarTypeNode *argument_type = process_expression(context, call->arguments, NULL);
     int is_record = argument_type &&
         (argument_type->struct_name || argument_type->enum_name) &&
-        !argument_type->is_reference && !argument_type->is_pointer;
+        !argument_type->is_reference && !argument_type->is_pointer &&
+        !argument_type->is_slice;
     if (!is_record) {
         free_ast((ASTNode *)argument_type);
         return;
@@ -2272,13 +2327,33 @@ static VarTypeNode *process_call(GenericContext *context,
         free_ast((ASTNode *)ignored);
     }
     if (function && function->return_type) return tap_type_clone(function->return_type);
+    // 切片内建方法 `s.len()`：返回 uint（和 codegen 的推断保持一致）。
+    if (call->receiver && strcmp(call->name, "len") == 0) {
+        VarTypeNode *receiver_type = process_expression(context, call->receiver, NULL);
+        int is_slice = receiver_type && receiver_type->is_slice;
+        free_ast((ASTNode *)receiver_type);
+        if (is_slice) return create_var_type(LITERAL_UINT);
+    }
+    // 切片内建方法 `s.slice(start, end)`：返回与接收者同可变性的切片。
+    if (call->receiver && strcmp(call->name, "slice") == 0) {
+        VarTypeNode *receiver_type = process_expression(context, call->receiver, NULL);
+        if (receiver_type && receiver_type->is_slice) return receiver_type;
+        free_ast((ASTNode *)receiver_type);
+    }
     // 内建字符串方法的返回类型来自 string_methods.c 的同一张表：内部名（`"abc".trim()`
     // 由 Parser 降级的形态）和显式接收者（`s.trim()`）两种写法都要认。
     const StringMethodSpec *string_method = string_method_find_internal(call->name);
     if (!string_method && call->receiver) {
         string_method = string_method_find(call->name);
     }
-    if (string_method) return create_var_type(string_method->return_type);
+    if (string_method) {
+        // `as_bytes` 的返回类型是 `&[u8]`，表里存的是元素类型占位。
+        if (string_method_returns_slice(string_method->kind)) {
+            return create_slice_reference_type(
+                create_var_type(LITERAL_U8), 0);
+        }
+        return create_var_type(string_method->return_type);
+    }
     // 指针内建方法（read_volatile / atomic_*）：返回类型是接收者 *T 的元素类型。
     if (call->receiver && is_pointer_builtin_value_method(call->name)) {
         VarTypeNode *receiver_type =
@@ -2371,7 +2446,11 @@ static VarTypeNode *process_expression(GenericContext *context,
         case NODE_REFERENCE: {
             VarTypeNode *target = process_expression(
                 context, ((ReferenceNode *)expression)->target, NULL);
-            return target ? create_pointer_type(target) : NULL;
+            if (!target) return NULL;
+            // 和 Codegen 的 infer_reference_type 保持一致：`&x` 的类型是 `&T` 而不是
+            // `*T`。以前这里返回裸指针，导致 `&arr` 传给泛型 `&[T]` 参数时对不上。
+            return create_reference_type(
+                target, ((ReferenceNode *)expression)->is_mutable);
         }
         case NODE_DEREFERENCE: {
             // `*p` 的类型是 p 的元素类型。

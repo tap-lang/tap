@@ -49,6 +49,19 @@ pub fn len(bytes: &Bytes): uint {
     return bytes.len;
 }
 
+// 把缓冲区里的有效字节借成切片 `&[u8]`。
+//
+// 切片借用自 `bytes`：切片还活着的时候 `push` / `reserve` / `clear` / `free`
+// 都会被借用检查拦下（扩容会搬走缓冲区）。
+pub fn as_slice(bytes: &Bytes): &[u8] {
+    return memory.__tap_slice<u8>(bytes.data, bytes.len);
+}
+
+// 可变切片版本：可以通过切片改写字节。
+pub fn as_mut_slice(bytes: &mut Bytes): &mut [u8] {
+    return memory.__tap_slice_mut<u8>(bytes.data, bytes.len);
+}
+
 // 返回无需重新分配即可容纳的字节数。
 pub fn capacity(bytes: &Bytes): uint {
     return bytes.cap;

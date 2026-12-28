@@ -651,6 +651,35 @@ LLVMValueRef generate_expression_for_type(
     if (target_type->is_array) {
         return generate_array_value(context, expression, target_type);
     }
+    if (target_type->is_slice) {
+        if (!expression_assignable_to(context, expression, target_type)) {
+            codegen_error(context, (const ASTNode *)expression,
+                          "slice expression type mismatch"); // 中文：切片表达式类型不匹配
+            return LLVMConstNull(get_llvm_var_type(context, target_type));
+        }
+        // 数组降级成切片：`&arr` / `&mut arr` → `{数组地址, 长度}`。
+        // 长度是编译期常量，直接填进胖指针的第 1 个字段。
+        if (expression && expression->type == NODE_REFERENCE) {
+            VarTypeNode *source_type = expression_full_type(context, expression);
+            if (source_type && source_type->is_reference &&
+                source_type->element_type && source_type->element_type->is_array) {
+                uint64_t length = source_type->element_type->array_length;
+                free_ast((ASTNode *)source_type);
+                LLVMValueRef pointer = generate_reference(
+                    context, (ReferenceNode *)expression);
+                LLVMTypeRef slice_type = get_llvm_var_type(context, target_type);
+                LLVMValueRef value = LLVMGetUndef(slice_type);
+                value = LLVMBuildInsertValue(context->builder, value, pointer, 0,
+                                             "slice_ptr");
+                LLVMValueRef length_value = LLVMConstInt(
+                    LLVMInt64TypeInContext(context->context), length, 0);
+                return LLVMBuildInsertValue(context->builder, value, length_value,
+                                            1, "slice_len");
+            }
+            free_ast((ASTNode *)source_type);
+        }
+        return generate_expression(context, expression);
+    }
     if (target_type->is_function_pointer) {
         if (is_null_literal(expression)) {
             return LLVMConstNull(get_llvm_var_type(context, target_type));
@@ -1919,7 +1948,8 @@ static void generate_statement_list(CodeGenContext *context, ASTNode *statement)
                 }
                 if (declaration->type &&
                     (declaration->type->struct_name || declaration->type->is_pointer ||
-                     declaration->type->is_function_pointer)) {
+                     declaration->type->is_function_pointer ||
+                     declaration->type->is_slice)) {
                     LLVMTypeRef llvm_type = get_llvm_var_type(context, declaration->type);
                     LLVMValueRef storage = create_declaration_storage(
                         context, declaration, llvm_type);
@@ -2118,6 +2148,7 @@ LLVMTypeRef function_tap_return_type(
            (function->return_type->is_array ||
             function->return_type->struct_name ||
             function->return_type->is_pointer ||
+            function->return_type->is_slice ||
             function->return_type->is_function_pointer)
         ? get_llvm_var_type(context, function->return_type)
         : get_llvm_type(context, function_return_type(function));
@@ -2846,7 +2877,8 @@ static ConstValue eval_const_scalar_reference(CodeGenContext *context,
     int source_is_integer = is_integer_type(constant->type->type);
     int source_is_float = is_float_type(constant->type->type);
     if (constant->type->is_pointer || constant->type->is_array ||
-        constant->type->struct_name || constant->type->type == LITERAL_STRING ||
+        constant->type->is_slice || constant->type->struct_name ||
+        constant->type->type == LITERAL_STRING ||
         constant->type->type == LITERAL_C_STRING ||
         (!source_is_integer && !source_is_float)) {
         report_error(blame, "constant '%s' cannot be used as a number",

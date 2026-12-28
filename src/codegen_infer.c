@@ -158,6 +158,30 @@ int expression_assignable_to(CodeGenContext *context, ASTNode *expression,
         free_ast((ASTNode *)source_type);
         return result;
     }
+    // 切片目标 `&[T]` / `&mut [T]`：
+    //   * 源已经是切片引用：相等，或 `&mut [T]` → `&[T]` 收窄；
+    //   * 源是数组借用 `&[T; N]` / `&mut [T; N]`：元素类型一致且可变性兼容，
+    //     降级成切片（长度在 codegen 里填成常量）。
+    if (target_type->is_slice) {
+        if (!target_type->is_reference) return 0;
+        VarTypeNode *source_type = expression_full_type(context, expression);
+        int result = 0;
+        if (source_type) {
+            if (source_type->is_slice) {
+                result = tap_type_equal(source_type, target_type) ||
+                         tap_reference_coerces(source_type, target_type);
+            } else if (source_type->is_reference && source_type->element_type &&
+                       source_type->element_type->is_array) {
+                int mutable_ok = !target_type->reference_mutable ||
+                                 source_type->reference_mutable;
+                result = mutable_ok &&
+                         tap_type_equal(source_type->element_type->element_type,
+                                        target_type->element_type);
+            }
+        }
+        free_ast((ASTNode *)source_type);
+        return result;
+    }
     // match 表达式在这里不做分支值的校验：分支的载荷绑定要到生成阶段才写进符号表，
     // 提前查会查不到。类型检查交给 generate_match_expression，那时绑定已经可见。
     if (expression && expression->type == NODE_MATCH_STATEMENT &&
@@ -388,6 +412,10 @@ const VarTypeNode *indexed_value_type(CodeGenContext *context, ASTNode *expressi
         if (symbol->declared_type && symbol->declared_type->is_pointer) {
             return symbol->declared_type->element_type;
         }
+        // 切片是容器：返回切片类型本身，元素由 INDEX_EXPRESSION 那一层取。
+        if (symbol->declared_type && symbol->declared_type->is_slice) {
+            return symbol->declared_type;
+        }
         if (!symbol->array_type) {
             if (symbol->type == LITERAL_STRING) {
                 report_string_indexing((const ASTNode *)expression, name);
@@ -400,7 +428,7 @@ const VarTypeNode *indexed_value_type(CodeGenContext *context, ASTNode *expressi
     if (expression && expression->type == NODE_INDEX_EXPRESSION) {
         IndexExpressionNode *index = (IndexExpressionNode *)expression;
         const VarTypeNode *container_type = indexed_value_type(context, index->array);
-        if (container_type->is_pointer) {
+        if (container_type->is_pointer || container_type->is_slice) {
             return container_type->element_type;
         }
         if (!container_type->is_array) {
@@ -415,6 +443,9 @@ const VarTypeNode *indexed_value_type(CodeGenContext *context, ASTNode *expressi
         const VarTypeNode *return_type = function_return_var_type(function);
         if (return_type && return_type->is_pointer) {
             return return_type->element_type;
+        }
+        if (return_type && return_type->is_slice) {
+            return return_type;
         }
         if (!return_type || !return_type->is_array) {
             report_error((const ASTNode *)expression, "function '%s' does not return an array or pointer", function_display_name(function)); // 中文：函数不返回数组或指针
@@ -433,7 +464,7 @@ const VarTypeNode *indexed_value_type(CodeGenContext *context, ASTNode *expressi
         // （`data: *T` 且 T 自己也是指针，如 `Vec<*Symbol>`）被取了两层，元素类型退化成
         // `Symbol`，`get<T>()` 的 `return` 就报 type mismatch —— 和当初 IDENTIFIER
         // 分支栽的是同一个坑，只是换了个入口。
-        if (field_type->is_pointer || field_type->is_array) return field_type;
+        if (field_type->is_pointer || field_type->is_array || field_type->is_slice) return field_type;
         if (field_type->type == LITERAL_STRING) {
             report_string_indexing((const ASTNode *)expression, "value");
         }
@@ -517,7 +548,8 @@ VarTypeNode *infer_reference_type(
 static VarTypeNode *copy_high_level_type(const VarTypeNode *type) {
     if (!type) return NULL;
     if (!type->struct_name && !type->enum_name &&
-        !type->is_pointer && !type->is_array && !type->is_function_pointer) {
+        !type->is_pointer && !type->is_array && !type->is_slice &&
+        !type->is_function_pointer) {
         return NULL;
     }
     return tap_type_clone(type);
@@ -556,6 +588,32 @@ static VarTypeNode *compute_expression_full_type(
             if (callee && callee->declared_type &&
                 callee->declared_type->is_function_pointer) {
                 return tap_type_clone(callee->declared_type->return_type);
+            }
+            // 切片内建方法 `s.len()`：返回 uint。
+            if (call->receiver && strcmp(call->name, "len") == 0) {
+                VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+                if (receiver_type && receiver_type->is_slice) {
+                    free_ast((ASTNode *)receiver_type);
+                    return create_var_type(LITERAL_UINT);
+                }
+                free_ast((ASTNode *)receiver_type);
+            }
+            // 字符串内建方法 `text.as_bytes()`：返回借自字符串缓冲区的 `&[u8]`。
+            StringMethodKind string_method = internal_string_method(call);
+            if (string_method == STRING_METHOD_NONE) {
+                string_method = named_string_method(call);
+            }
+            if (string_method_returns_slice(string_method)) {
+                return create_slice_reference_type(
+                    create_var_type(LITERAL_U8), 0);
+            }
+            // 切片内建方法 `s.slice(start, end)`：返回与接收者同可变性的切片。
+            if (call->receiver && strcmp(call->name, "slice") == 0) {
+                VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+                if (receiver_type && receiver_type->is_slice) {
+                    return receiver_type;
+                }
+                free_ast((ASTNode *)receiver_type);
             }
             // 指针内建方法（read_volatile / atomic_*）：返回元素类型。
             if (call->receiver) {
@@ -898,6 +956,18 @@ enum LiteralType expression_type(CodeGenContext *context, ASTNode *expression) {
             StringMethodKind method = internal_string_method(call);
             if (method == STRING_METHOD_NONE) {
                 method = named_string_method(call);
+            }
+            // 切片内建 `s.slice(start, end)` 不是 String 方法：标量兜底返回元素类型，
+            // 免得走到下面被 `named_string_method` 误判成返回 String。
+            if (call->receiver && strcmp(call->name, "slice") == 0) {
+                VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+                if (receiver_type && receiver_type->is_slice) {
+                    enum LiteralType element = receiver_type->element_type
+                        ? receiver_type->element_type->type : LITERAL_I32;
+                    free_ast((ASTNode *)receiver_type);
+                    return element;
+                }
+                free_ast((ASTNode *)receiver_type);
             }
             if (!function && method != STRING_METHOD_NONE) {
                 return string_method_return_type(method);

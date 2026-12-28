@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "helpers.h"
+#include "string_methods.h"
 #include "types.h"
 
 // 借用路径的最大长度。路径是按字段/下标逐段拼出来的，正常代码很难超过这个长度；
@@ -48,6 +49,9 @@ typedef struct BorrowSymbol {
     // `return a;` 之后，那段存储里的资源已经归别人了，再读就是读悬垂数据。重新赋值
     // 会把对应的路径（及其子路径）清掉 —— 那块存储又有东西了。
     MovedPath *moved;
+    // 引用变量指向的存储的根符号（`let s = &a;` 里是 a）。子切片 / 引用复制要靠它
+    // 把新的借用记录挂到源对象上；非引用变量为 NULL。
+    struct BorrowSymbol *borrow_root;
     struct BorrowSymbol *next;
 } BorrowSymbol;
 
@@ -181,6 +185,7 @@ static BorrowSymbol *insert_symbol(BorrowContext *context, const char *name,
     symbol->type = type;
     symbol->holds_local_borrow = 0;
     symbol->moved = NULL;
+    symbol->borrow_root = NULL;
     symbol->next = context->symbols;
     context->symbols = symbol;
     return symbol;
@@ -378,7 +383,18 @@ static void resolve_lvalue(BorrowContext *context, ASTNode *expression,
         case NODE_INDEX_EXPRESSION: {
             IndexExpressionNode *index = (IndexExpressionNode *)expression;
             resolve_lvalue(context, index->array, info);
-            if (info->type && info->type->is_pointer) {
+            if (info->type && info->type->is_slice) {
+                // 切片下标：元素在切片指向的存储里，不在本帧。和穿过引用一样处理 ——
+                // 记下 alias_root，同一切片上的借用还能按路径比较；秩记成 -1（函数外）。
+                if (info->type->is_reference) {
+                    if (info->type->reference_mutable) info->crossed_mutable = 1;
+                    else info->crossed_shared = 1;
+                    info->alias_root = info->root;
+                }
+                info->type = info->type->element_type;
+                info->rank = -1;
+                info->base = NULL;
+            } else if (info->type && info->type->is_pointer) {
                 // 指针下标 = 解引用：元素在被指向的地方，不在本帧。
                 apply_indirection(info);
             } else if (info->type && info->type->is_array) {
@@ -512,6 +528,11 @@ static int borrow_source_parameter(const FunctionNode *function, int *count_out)
     if (!function || !function->return_type || !function->return_type->is_reference) {
         return -1;
     }
+    // `__tap_*` 内建（std/memory.tp 的切片组装）返回的借用来自堆存储，不属于
+    // 任何引用参数：不参与借用来源传播，也豁免「恰好一个引用参数」的签名约束。
+    if (strncmp(tap_strip_module_prefix(function->name), "__tap_", 6) == 0) {
+        return -1;
+    }
     int index = -1;
     int count = 0;
     unsigned position = 0;
@@ -572,6 +593,14 @@ static int reference_rank_of(BorrowContext *context, ASTNode *expression,
 
     if (expression->type == NODE_FUNCTION_CALL) {
         FunctionCallNode *call = (FunctionCallNode *)expression;
+        // 切片内建 `s.slice(start, end)`：子切片借用自接收者，来源和接收者相同。
+        if (call->receiver && strcmp(call->name, "slice") == 0) {
+            LValueInfo receiver_info;
+            resolve_lvalue(context, call->receiver, &receiver_info);
+            if (receiver_info.type && receiver_info.type->is_slice) {
+                return reference_rank_of(context, call->receiver, pointee_rank);
+            }
+        }
         LValueInfo receiver;
         FunctionNode *function = resolve_called_function(context, call, &receiver);
         if (!function) return 0;
@@ -613,8 +642,8 @@ static int reference_is_mutable(ASTNode *expression) {
 // ---------------------------------------------------------------------------
 
 // 追加一条借用记录。path 是相对 base 的路径，空串表示借走整个对象。
-static void add_borrow_record(BorrowContext *context, BorrowSymbol *base,
-                              const char *path, int is_mutable, int is_temp) {
+static BorrowRecord *add_borrow_record(BorrowContext *context, BorrowSymbol *base,
+                                       const char *path, int is_mutable, int is_temp) {
     BorrowRecord *record = (BorrowRecord *)malloc(sizeof(BorrowRecord));
     if (!record) {
         fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
@@ -628,6 +657,7 @@ static void add_borrow_record(BorrowContext *context, BorrowSymbol *base,
     record->dead_at = INT_MAX; // 默认活到作用域结束，NLL 在 let 处再收窄
     record->next = context->borrows;
     context->borrows = record;
+    return record;
 }
 
 // 把「基名 + 借用路径」渲染成人读的形式，给诊断消息用。
@@ -760,6 +790,19 @@ static void mark_persistent_borrow(BorrowContext *context, BorrowSymbol *source,
                                    const char *path, int is_mutable) {
     if (!source) return;
     add_borrow_record(context, source, path, is_mutable, 0);
+}
+
+// 同 mark_persistent_borrow，但记录挂在指定作用域秩上。
+//
+// 给「在内层块里给外层引用重新赋值」用（`if (c) { r = &x; }`）：借用跟着 r 这个
+// 变量活，而不是跟着这次赋值所在的块 —— 用当前块的秩的话，块退出时 pop_symbols_to
+// 会把记录清掉，后面再改 x 就漏过去了。
+static void mark_persistent_borrow_at(BorrowContext *context, BorrowSymbol *source,
+                                      const char *path, int is_mutable, int rank) {
+    if (!source) return;
+    BorrowRecord *record =
+        add_borrow_record(context, source, path, is_mutable, 0);
+    if (record) record->rank = rank;
 }
 
 // 检查一次借用是否与已有借用冲突。
@@ -1533,10 +1576,22 @@ static void prescan_statement(NllScan *scan, ASTNode *statement) {
 
         case NODE_FOR_STATEMENT: {
             ForStatementNode *for_node = (ForStatementNode *)statement;
+            // 循环内的编号范围：循环语句本身（condition 用这个编号）到循环体最后。
+            int loop_start = scan->index;
             prescan_statement_list(scan, for_node->initializer);
             prescan_expression(scan, for_node->condition, 0);
             prescan_statement_list(scan, for_node->update);
             prescan_statement_list(scan, for_node->body);
+            int loop_end = scan->index;
+            // 循环体可能执行多轮：循环内的最后一次使用要提升到循环结尾，
+            // 否则 `a[0] = 9` 落在「本轮最后一次使用」之后就放行了，下一轮还会读。
+            for (LastUseEntry *entry = scan->context->last_uses; entry;
+                 entry = entry->next) {
+                if (entry->last_stmt >= loop_start &&
+                    entry->last_stmt <= loop_end) {
+                    entry->last_stmt = loop_end;
+                }
+            }
             break;
         }
 
@@ -1799,6 +1854,28 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
             }
             check_method_receiver_borrow(context, expression);
 
+            // 字符串内建 `as_bytes()` 返回借自缓冲区、不含引用计数的 `&[u8]`：
+            // 切片存活期间接收者不能被搬走或修改，登记一条共享借用。
+            {
+                const StringMethodSpec *string_method =
+                    string_method_find(call->name);
+                if (!string_method) {
+                    string_method = string_method_find_internal(call->name);
+                }
+                if (string_method &&
+                    string_method->kind == STRING_METHOD_AS_BYTES) {
+                    ASTNode *receiver = call->receiver
+                        ? call->receiver
+                        : call->arguments;
+                    if (receiver) {
+                        LValueInfo info;
+                        resolve_lvalue(context, receiver, &info);
+                        mark_persistent_borrow(context, lvalue_borrow_base(&info),
+                                               info.path, 0);
+                    }
+                }
+            }
+
             // 按值传参就是搬走：形参不是引用、类型又不是 Copy 时，实参那边的值
             // 从此归被调函数所有。方法调用的接收者对应第 0 个形参。
             LValueInfo receiver;
@@ -1993,6 +2070,42 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
                     declaration->name); // 中文：被借用的值活不过这个引用
             }
 
+            // 引用变量指向的存储根：`&a` 是 a，`let t = s` 继承 s 的根，子切片继承
+            // 接收者的根。后面登记借用 / 传播别名时要用。
+            BorrowSymbol *borrow_root = NULL;
+            int borrow_root_mutable = 0;
+            if (declaration->expression &&
+                declaration->expression->type == NODE_REFERENCE) {
+                ReferenceNode *reference =
+                    (ReferenceNode *)declaration->expression;
+                LValueInfo info;
+                resolve_lvalue(context, reference->target, &info);
+                borrow_root = lvalue_borrow_base(&info);
+                borrow_root_mutable = reference->is_mutable;
+            } else if (declaration->expression &&
+                       declaration->expression->type == NODE_IDENTIFIER) {
+                BorrowSymbol *source = find_symbol(context,
+                    ((IdentifierNode *)declaration->expression)->name);
+                if (source && source->is_reference) {
+                    borrow_root = source->borrow_root ? source->borrow_root : source;
+                    borrow_root_mutable = source->reference_mutable;
+                }
+            } else if (declaration->expression &&
+                       declaration->expression->type == NODE_FUNCTION_CALL) {
+                FunctionCallNode *call =
+                    (FunctionCallNode *)declaration->expression;
+                if (call->receiver && strcmp(call->name, "slice") == 0) {
+                    LValueInfo receiver_info;
+                    resolve_lvalue(context, call->receiver, &receiver_info);
+                    BorrowSymbol *receiver = receiver_info.base;
+                    if (receiver && receiver->is_reference) {
+                        borrow_root = receiver->borrow_root
+                            ? receiver->borrow_root : receiver;
+                        borrow_root_mutable = receiver->reference_mutable;
+                    }
+                }
+            }
+
             // 绑定成变量之后借用才算「持续」，这时才登记别名。诊断不在这里出 ——
             // 上面的 walk_expression 已经检查过（位置是 `&mut x` 本身，比整条语句准）。
             if (declaration->expression &&
@@ -2005,6 +2118,12 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
                 // 借用记录要挂在那个根上，后面 `p.x = 1` 才拦得住。
                 mark_persistent_borrow(context, lvalue_borrow_base(&info),
                                        info.path, reference->is_mutable);
+            } else if (borrow_root && declaration->expression &&
+                       declaration->expression->type == NODE_FUNCTION_CALL) {
+                // 子切片 `let sub = s.slice(...)`：借用记录挂到源存储的根上，
+                // sub 存活期间源数组不能被改写。
+                mark_persistent_borrow(context, borrow_root, "",
+                                       borrow_root_mutable);
             }
             mark_return_borrow(context, declaration->expression,
                                         statement);
@@ -2018,7 +2137,10 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
             BorrowSymbol *symbol =
                 insert_symbol(context, declaration->name, context->rank, 1,
                               pointee_rank, is_mutable, declaration->type);
-            if (symbol) symbol->holds_local_borrow = holds_local_borrow;
+            if (symbol) {
+                symbol->holds_local_borrow = holds_local_borrow;
+                symbol->borrow_root = borrow_root;
+            }
             break;
         }
 
@@ -2062,14 +2184,16 @@ static void walk_statement(BorrowContext *context, ASTNode *statement) {
                     reference_is_mutable(assignment->expression);
                 // `r = &mut y;` 之后 r 指向 y，这条借用同样是「持续」的 ——
                 // 不登记的话，后面 `y = 5` 会一路畅通（r 明明还指着它）。
+                // 记录挂在 r 的作用域上：内层块里赋值，块退出时也不能清。
                 if (assignment->expression &&
                     assignment->expression->type == NODE_REFERENCE) {
                     ReferenceNode *reference =
                         (ReferenceNode *)assignment->expression;
                     LValueInfo borrowed;
                     resolve_lvalue(context, reference->target, &borrowed);
-                    mark_persistent_borrow(context, lvalue_borrow_base(&borrowed),
-                                           borrowed.path, reference->is_mutable);
+                    mark_persistent_borrow_at(context, lvalue_borrow_base(&borrowed),
+                                              borrowed.path, reference->is_mutable,
+                                              target->storage_rank);
                 }
                 mark_return_borrow(context, assignment->expression,
                                             statement);

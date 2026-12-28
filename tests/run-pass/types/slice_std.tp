@@ -1,0 +1,42 @@
+// std 容器与字符串的切片接口：
+// `Vec.as_slice` / `as_mut_slice`、`Bytes.as_slice` / `as_mut_slice`、`String.as_bytes`。
+import std.vec as vec;
+import std.vec.Vec;
+import std.bytes as bytes;
+import std.bytes.Bytes;
+import std.io.printf;
+
+fn main(): i32 {
+    let v: Vec<i32> = vec.new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    let s: &[i32] = v.as_slice();
+    printf("%u %d\n", s.len(), s[0]);
+    let m: &mut [i32] = v.as_mut_slice();
+    m[0] = 9;
+    printf("%d\n", v.get(0));
+
+    let b: Bytes = bytes.from_string("hey");
+    let raw: &[u8] = b.as_slice();
+    printf("%u %u\n", raw.len(), raw[0]);
+    let raw_mut: &mut [u8] = b.as_mut_slice();
+    raw_mut[0] = 72;
+    printf("%s\n", b.to_string());
+
+    let text: String = "abc";
+    let text_bytes: &[u8] = text.as_bytes();
+    printf("%u %u\n", text_bytes.len(), text_bytes[0]);
+    return 0;
+}
+
+/** -- test
+- .stdout
+3 1
+9
+3 104
+Hey
+3 97
+- .exit
+0
+-- */

@@ -63,6 +63,8 @@ trait Shape {
 | 从 | 到 | 允许 | 说明 |
 | --- | --- | --- | --- |
 | `&mut T` | `&T` | 是 | 能力收窄：独占降级成共享 |
+| `&[T; N]` | `&[T]` | 是 | 数组引用降级成切片，长度编译期填入胖指针 |
+| `&mut [T]` | `&[T]` | 是 | 切片的可变性收窄，同上 |
 | `&T` / `&mut T` | `*T` | 是 | **遗忘借用**：放弃检查，之后由调用方负责 |
 | `*T` | `&T` / `&mut T` | 只允许写 `&*p` | 裸指针没有承诺，隐式转换仍然禁止；`&*p` 是显式升级，见下 |
 | `&T` | `&mut T` | 否 | 共享借用的调用方没承诺独占 |
@@ -100,6 +102,22 @@ let back: &i32 = &*raw;        // 显式升级：类型要匹配（*i32 → &u8 
 （它本来就是你手动管理的）。要真正确认安全，只能在 `p` 一定有效的局部范围内用。
 
 嵌套引用（`&&T`、`&mut &T`）的写法见 [`data-types.md`](data-types.md) 的类型表。
+
+切片 `&[T]` / `&mut [T]` 和引用一样参与借用检查，只是机器码表示是胖指针
+`{ptr, len}`：
+
+```text
+let a: [i32; 3] = [1, 2, 3];
+let s: &mut [i32] = &mut a;   // 借走整个数组
+a[0] = 9;                     // 错误：'a[0]' is mutably borrowed
+s[0] = 5;                     // 通过切片写可以
+```
+
+切片下标 `s[i]` 在左值解析里视同「穿过引用」：元素在切片指向的存储里，不在本帧，
+所以 `return &values[0];` 这类写法按「借的是函数外」处理。`Vec.as_slice()` /
+`Bytes.as_slice()` / `String.as_bytes()` 返回的切片借用自接收者，切片存活期间
+接收者不能被改写、搬走或扩容。子切片 `s.slice(start, end)` 同样借用自 `s`：
+`let sub = s.slice(0, 2);` 之后，`sub` 存活期间源数组不能被改写。
 
 ## 检查规则
 
@@ -653,8 +671,23 @@ if (flag) {
 ```
 
 这两句永远不会同时执行，严格说不冲突，但检查器会报 `value` 被独占借用。方向是
-**多报**：不会放过真正的悬垂，只是偶尔需要把借用收进更小的块。循环同理 —— 每个
-循环体只按一遍编号，不模拟多次迭代。
+**多报**：不会放过真正的悬垂，只是偶尔需要把借用收进更小的块。
+
+**循环按「活到循环结尾」处理**：循环体内的使用会被提升到循环结束的编号 —— 循环体
+可能执行多轮，本轮最后一次使用之后、循环结尾之前的写入在下一轮还会被读到：
+
+```text
+let s: &[i32] = &a;
+while (i < 3) {
+    print("{}\n", s[0]);
+    a[0] = 9;              // error：下一轮还要读 s
+    i++;
+}
+a[0] = 9;                  // 合法：循环已经结束
+```
+
+反过来，循环体内每轮重新声明的引用（`while (...) { let s = &a; ... }`）也会被保守
+地当成活到循环结尾 —— 这是「提升到循环结尾」的代价，方向同样是多报。
 
 `TAP_BORROW_LEXICAL=1` 强制退回词法语义（借用一律活到作用域结束），用来对比行为、
 排查误报。
@@ -797,7 +830,8 @@ now`），免得一个系统性错误刷屏。
 - **接收者只能是 `&self` / `&mut self` 这一层。** `&&self`、按值 + 借用的组合都不支持；
   方法签名里也不能出现生命周期标注。
 - **借用只在「引用变量最后一次使用」之前有效（NLL）**，但遇到「指针可能逃出这条语句」
-  的位置就退回作用域语义。见上一节。
+  的位置就退回作用域语义。循环体内的使用提升到循环结尾；`if` 两个分支按书写顺序
+  编号（多报方向）。见上一节。
 - **两个不同的引用参数之间不互相比较。** `fn f(a: &mut Point, b: &mut Point)` 里
   `a.x` 和 `b.x` 可能在运行时是同一块存储，静态判断不了，所以按「不同根」处理。
   同一个引用参数上的不同路径（`p.x` / `p.y`）照常区分。
@@ -855,7 +889,17 @@ now`），免得一个系统性错误刷屏。
   [`write_borrowed_field_through_reference.tp`](../tests/compile-fail/borrow/write_borrowed_field_through_reference.tp)
   断言引用参数上的字段借用也拦得住「绕过借用直接写」，
   [`reassign_reference_registers_borrow.tp`](../tests/compile-fail/borrow/reassign_reference_registers_borrow.tp)
-  断言 `r = &mut y;` 之后新借的那边同样登记成持久借用。
+  断言 `r = &mut y;` 之后新借的那边同样登记成持久借用，
+  [`branch_reassign_keeps_borrow.tp`](../tests/compile-fail/borrow/branch_reassign_keeps_borrow.tp)
+  断言分支里给外层引用重新赋值后借用记录不随块退出被清掉，
+  [`loop_borrow_live_across_iteration.tp`](../tests/compile-fail/borrow/loop_borrow_live_across_iteration.tp)
+  断言循环体内的使用提升到循环结尾（下一轮还会读，本轮不能写），
+  [`slice_mut_borrow_conflict.tp`](../tests/compile-fail/borrow/slice_mut_borrow_conflict.tp)、
+  [`slice_escape.tp`](../tests/compile-fail/borrow/slice_escape.tp)、
+  [`slice_subslice_borrow.tp`](../tests/compile-fail/borrow/slice_subslice_borrow.tp)
+  覆盖切片的借用登记。
+- [`borrow_loop_after_loop.tp`](../tests/run-pass/types/borrow_loop_after_loop.tp)：
+  循环结束后 NLL 释放借用（循环内最后一次使用提升到循环结尾，循环外可以写源数组）。
 
 只跑借用相关的用例：
 

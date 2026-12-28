@@ -1,0 +1,25 @@
+// 循环结束后 NLL 释放借用：循环内的最后一次使用提升到循环结尾，循环外可以改写源数组。
+import std.io.printf;
+
+fn main(): i32 {
+    let a: [i32; 3] = [1, 2, 3];
+    let s: &[i32] = &a;
+    let i: i32 = 0;
+    while (i < 3) {
+        printf("%d\n", s[0]);
+        i = i + 1;
+    }
+    a[0] = 9;
+    printf("%d\n", a[0]);
+    return 0;
+}
+
+/** -- test
+- .stdout
+1
+1
+1
+9
+- .exit
+0
+-- */

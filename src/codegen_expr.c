@@ -621,6 +621,15 @@ LLVMTypeRef get_llvm_var_type(CodeGenContext *context, const VarTypeNode *type) 
         return LLVMPointerType(
             llvm_function_pointer_signature(context, type), 0);
     }
+    // 切片是胖指针 `{ptr, len}`，必须在 is_pointer 之前判断：`&[T]` 的
+    // is_pointer 为 0，但即便将来有 `*[T]` 也不能按单指针降低。
+    if (type->is_slice) {
+        LLVMTypeRef fields[2] = {
+            LLVMPointerType(get_llvm_var_type(context, type->element_type), 0),
+            LLVMInt64TypeInContext(context->context)
+        };
+        return LLVMStructTypeInContext(context->context, fields, 2, 0);
+    }
     if (type->is_pointer) {
         return LLVMPointerType(get_llvm_var_type(context, type->element_type), 0);
     }
@@ -1176,9 +1185,11 @@ LLVMValueRef generate_expression_as(CodeGenContext *context, ASTNode *expression
             VarTypeNode *right_full = expression_full_type(context, binary->right);
             int non_scalar_operand =
                 (left_full && (left_full->is_pointer || left_full->is_function_pointer ||
-                               left_full->is_array || left_full->struct_name)) ||
+                               left_full->is_array || left_full->is_slice ||
+                               left_full->struct_name)) ||
                 (right_full && (right_full->is_pointer || right_full->is_function_pointer ||
-                                right_full->is_array || right_full->struct_name));
+                                right_full->is_array || right_full->is_slice ||
+                                right_full->struct_name));
             free_ast((ASTNode *)left_full);
             free_ast((ASTNode *)right_full);
             // Do not send string (or other non-integer) arithmetic through the integer
@@ -1210,10 +1221,206 @@ int match_is_expression(MatchStatementNode *match_node) {
     }
     return 0;
 }
+// 切片下标 `s[i]`：从胖指针 `{ptr, len}` 取出数据地址和运行时长度，做边界检查后
+// 按元素类型 GEP。和数组的区别只在长度来源（字段而不是常量），检查逻辑同一套。
+static LLVMValueRef generate_slice_index_address(
+    CodeGenContext *context, IndexExpressionNode *index_expression,
+    const VarTypeNode *slice_type, const VarTypeNode **element_type_out) {
+    LLVMValueRef slice_value =
+        generate_expression(context, index_expression->array);
+    LLVMValueRef data = LLVMBuildExtractValue(context->builder, slice_value, 0,
+                                              "slice_data");
+    LLVMValueRef length = LLVMBuildExtractValue(context->builder, slice_value, 1,
+                                                "slice_length");
+
+    enum LiteralType index_type = expression_type(context, index_expression->index);
+    if (!is_integer_type(index_type) || integer_type_bits(index_type) > 64) {
+        report_error((const ASTNode *)index_expression,
+                     "index must be an integer of at most 64 bits"); // 中文：下标必须是最多 64 位的整数
+    }
+    LLVMValueRef raw_index = generate_expression(context, index_expression->index);
+    enum LiteralType check_type = is_unsigned_type(index_type) ? LITERAL_U64 : LITERAL_I64;
+    LLVMValueRef index = cast_integer(context, raw_index, index_type, check_type);
+    LLVMTypeRef index_llvm_type = get_llvm_type(context, check_type);
+    LLVMValueRef zero = LLVMConstInt(index_llvm_type, 0, 0);
+    LLVMValueRef length_checked = cast_integer(context, length, LITERAL_I64, check_type);
+
+    if (!context->no_runtime_checks) {
+        LLVMValueRef lower_ok = is_unsigned_type(index_type)
+            ? LLVMConstInt(LLVMInt1TypeInContext(context->context), 1, 0)
+            : LLVMBuildICmp(context->builder, LLVMIntSGE, index, zero,
+                            "slice_index_nonnegative");
+        LLVMValueRef upper_ok = LLVMBuildICmp(
+            context->builder,
+            is_unsigned_type(index_type) ? LLVMIntULT : LLVMIntSLT,
+            index, length_checked, "slice_index_in_range");
+        LLVMValueRef in_bounds = LLVMBuildAnd(context->builder, lower_ok, upper_ok,
+                                              "slice_index_valid");
+
+        LLVMValueRef function =
+            LLVMGetBasicBlockParent(LLVMGetInsertBlock(context->builder));
+        LLVMBasicBlockRef pass_block = LLVMAppendBasicBlockInContext(
+            context->context, function, "slice_index_pass");
+        LLVMBasicBlockRef fail_block = LLVMAppendBasicBlockInContext(
+            context->context, function, "slice_index_fail");
+        LLVMBuildCondBr(context->builder, in_bounds, pass_block, fail_block);
+
+        LLVMPositionBuilderAtEnd(context->builder, fail_block);
+        char bounds_message[1024];
+        if (index_expression && index_expression->base.loc.file) {
+            snprintf(bounds_message, sizeof(bounds_message),
+                     "Slice index out of bounds: index=%%lld, length=%%llu at %s:%u:%u\n",
+                     index_expression->base.loc.file,
+                     (unsigned)index_expression->base.loc.line,
+                     (unsigned)index_expression->base.loc.column);
+        } else {
+            snprintf(bounds_message, sizeof(bounds_message),
+                     "Slice index out of bounds: index=%%lld, length=%%llu\n");
+        }
+        LLVMValueRef printf_arguments[3] = {
+            LLVMBuildGlobalStringPtr(context->builder, bounds_message,
+                                     "slice_bounds_format"),
+            index,
+            length_checked
+        };
+        LLVMBuildCall2(context->builder, context->printf_type, context->printf_func,
+                       printf_arguments, 3, "slice_bounds_printf");
+        LLVMValueRef exit_argument =
+            LLVMConstInt(LLVMInt32TypeInContext(context->context), 1, 0);
+        LLVMBuildCall2(context->builder, context->exit_type, context->exit_func,
+                       &exit_argument, 1, "");
+        LLVMBuildUnreachable(context->builder);
+
+        LLVMPositionBuilderAtEnd(context->builder, pass_block);
+    }
+
+    if (element_type_out) *element_type_out = slice_type->element_type;
+    LLVMTypeRef element_llvm_type = get_llvm_var_type(context, slice_type->element_type);
+    return LLVMBuildGEP2(context->builder, element_llvm_type, data, &index, 1,
+                         "slice_element_ptr");
+}
+
+// 子切片 `s.slice(start, end)` 的范围参数：整数（最多 64 位），按 i64 求值。
+static LLVMValueRef slice_range_argument(CodeGenContext *context,
+                                         FunctionCallNode *call,
+                                         ASTNode *argument, unsigned index) {
+    enum LiteralType type = expression_type(context, argument);
+    if (!is_integer_type(type) || integer_type_bits(type) > 64) {
+        report_error_at(call->filename, call->line, call->column,
+                        "method 'slice' argument %u must be an integer of at most 64 bits",
+                        index); // 中文：slice 的范围参数必须是整数
+    }
+    return generate_expression_as(context, argument, LITERAL_I64);
+}
+
+// 子切片 `s.slice(start, end)`：返回 `&[T]` / `&mut [T]`（与接收者同可变性），
+// 胖指针为 `{data + start, end - start}`。范围按 i64 检查
+// `0 <= start <= end <= len`，越界打印并退出（和下标越界同一套）。
+static LLVMValueRef generate_slice_subslice(CodeGenContext *context,
+                                            FunctionCallNode *call,
+                                            const VarTypeNode *receiver_type) {
+    unsigned argument_count = 0;
+    for (ASTNode *argument = call->arguments; argument; argument = argument->next) {
+        argument_count++;
+    }
+    ASTNode *start_argument = call->arguments;
+    ASTNode *end_argument = start_argument ? start_argument->next : NULL;
+    if (argument_count != 2 || !start_argument || !end_argument) {
+        report_error_at(call->filename, call->line, call->column,
+                        "method 'slice' expects 2 arguments, but got %u",
+                        argument_count); // 中文：slice 需要 2 个参数
+        return LLVMConstNull(get_llvm_var_type(context, receiver_type));
+    }
+
+    LLVMValueRef slice_value = generate_expression(context, call->receiver);
+    LLVMValueRef data = LLVMBuildExtractValue(context->builder, slice_value, 0,
+                                              "slice_data");
+    LLVMValueRef length = LLVMBuildExtractValue(context->builder, slice_value, 1,
+                                                "slice_length");
+    LLVMValueRef start = slice_range_argument(context, call, start_argument, 1);
+    LLVMValueRef end = slice_range_argument(context, call, end_argument, 2);
+    LLVMTypeRef int64_type = LLVMInt64TypeInContext(context->context);
+    LLVMValueRef zero = LLVMConstInt(int64_type, 0, 0);
+
+    if (!context->no_runtime_checks) {
+        LLVMValueRef start_ok = LLVMBuildICmp(context->builder, LLVMIntSGE, start,
+                                              zero, "slice_start_nonnegative");
+        LLVMValueRef order_ok = LLVMBuildICmp(context->builder, LLVMIntSLE, start,
+                                              end, "slice_range_ordered");
+        LLVMValueRef end_ok = LLVMBuildICmp(context->builder, LLVMIntSLE, end,
+                                            length, "slice_end_in_range");
+        LLVMValueRef valid = LLVMBuildAnd(
+            context->builder,
+            LLVMBuildAnd(context->builder, start_ok, order_ok, "slice_range_ok"),
+            end_ok, "slice_range_valid");
+
+        LLVMValueRef function =
+            LLVMGetBasicBlockParent(LLVMGetInsertBlock(context->builder));
+        LLVMBasicBlockRef pass_block = LLVMAppendBasicBlockInContext(
+            context->context, function, "slice_range_pass");
+        LLVMBasicBlockRef fail_block = LLVMAppendBasicBlockInContext(
+            context->context, function, "slice_range_fail");
+        LLVMBuildCondBr(context->builder, valid, pass_block, fail_block);
+
+        LLVMPositionBuilderAtEnd(context->builder, fail_block);
+        char bounds_message[1024];
+        if (call->filename) {
+            snprintf(bounds_message, sizeof(bounds_message),
+                     "Slice range out of bounds: start=%%lld, end=%%lld, length=%%llu at %s:%u:%u\n",
+                     call->filename, (unsigned)call->line, (unsigned)call->column);
+        } else {
+            snprintf(bounds_message, sizeof(bounds_message),
+                     "Slice range out of bounds: start=%%lld, end=%%lld, length=%%llu\n");
+        }
+        LLVMValueRef printf_arguments[4] = {
+            LLVMBuildGlobalStringPtr(context->builder, bounds_message,
+                                     "slice_range_format"),
+            start,
+            end,
+            length
+        };
+        LLVMBuildCall2(context->builder, context->printf_type, context->printf_func,
+                       printf_arguments, 4, "slice_range_printf");
+        LLVMValueRef exit_argument =
+            LLVMConstInt(LLVMInt32TypeInContext(context->context), 1, 0);
+        LLVMBuildCall2(context->builder, context->exit_type, context->exit_func,
+                       &exit_argument, 1, "");
+        LLVMBuildUnreachable(context->builder);
+
+        LLVMPositionBuilderAtEnd(context->builder, pass_block);
+    }
+
+    LLVMTypeRef element_llvm_type =
+        get_llvm_var_type(context, receiver_type->element_type);
+    LLVMValueRef pointer = LLVMBuildGEP2(context->builder, element_llvm_type, data,
+                                         &start, 1, "slice_sub_ptr");
+    LLVMValueRef sub_length = LLVMBuildSub(context->builder, end, start,
+                                           "slice_sub_len");
+    LLVMValueRef result = LLVMGetUndef(get_llvm_var_type(context, receiver_type));
+    result = LLVMBuildInsertValue(context->builder, result, pointer, 0,
+                                  "slice_sub_data");
+    return LLVMBuildInsertValue(context->builder, result, sub_length, 1,
+                                "slice_sub");
+}
+
 // 生成数组元素地址，同时执行运行时越界检查。
 LLVMValueRef generate_index_address(
     CodeGenContext *context, IndexExpressionNode *index_expression,
     const VarTypeNode **element_type_out) {
+    // 切片下标单独走：`&[T]` / `&mut [T]` 是胖指针 `{ptr, len}`，既不是定长数组
+    // （长度是常量）也不是裸指针（不做检查），长度要在运行时从结构体里读。
+    if (index_expression->array) {
+        VarTypeNode *base_type =
+            expression_full_type(context, index_expression->array);
+        if (base_type && base_type->is_slice) {
+            LLVMValueRef address = generate_slice_index_address(
+                context, index_expression, base_type, element_type_out);
+            free_ast((ASTNode *)base_type);
+            return address;
+        }
+        free_ast((ASTNode *)base_type);
+    }
+
     LLVMValueRef array_address = NULL;
     LLVMValueRef pointer_value = NULL;
     const VarTypeNode *array_type = NULL;
@@ -2650,6 +2857,11 @@ static LLVMValueRef generate_string_method(
         context, call, method, expected_count, &arguments);
     LLVMTypeRef string_type = get_llvm_type(context, LITERAL_STRING);
 
+    if (method == STRING_METHOD_AS_BYTES) {
+        // String 的 `{i8*, i64}` 和 `&[u8]` 的胖指针布局完全相同，直接复用值。
+        // 借用检查保证切片存活期间接收者不会被搬走或释放（见 borrow.c）。
+        return receiver;
+    }
     if (method == STRING_METHOD_LEN) {
         return generate_string_length(context, receiver);
     }
@@ -3292,6 +3504,36 @@ static LLVMValueRef generate_drop_intrinsic(CodeGenContext *context,
     free_ast((ASTNode *)pointer_type);
     return NULL;
 }
+// 展开 `__tap_slice` / `__tap_slice_mut`：把 `(data, length)` 组装成切片的
+// 胖指针 `{ptr, i64}`。`&[T]` 和 `&mut [T]` 的机器码表示相同，返回类型从函数
+// 签名上取，所以两个内建共用这一条展开。
+static LLVMValueRef generate_slice_intrinsic(CodeGenContext *context,
+                                             FunctionCallNode *call,
+                                             FunctionNode *function) {
+    ASTNode *data_argument = call->arguments;
+    ASTNode *length_argument = data_argument ? data_argument->next : NULL;
+    if (!data_argument || !length_argument) {
+        report_error_at(call->filename, call->line, call->column,
+                        "slice intrinsic expects a data pointer and a length");
+        return NULL;
+    }
+    LLVMValueRef data = generate_expression(context, data_argument);
+    VarTypeNode *uint_type = create_var_type(LITERAL_UINT);
+    LLVMValueRef length =
+        generate_expression_for_type(context, length_argument, uint_type);
+    free_ast((ASTNode *)uint_type);
+
+    LLVMTypeRef int64_type = LLVMInt64TypeInContext(context->context);
+    if (LLVMTypeOf(length) != int64_type) {
+        length = LLVMBuildIntCast2(context->builder, length, int64_type, 0,
+                                   "slice_len64");
+    }
+    LLVMTypeRef slice_type =
+        get_llvm_var_type(context, function_return_var_type(function));
+    LLVMValueRef value = LLVMGetUndef(slice_type);
+    value = LLVMBuildInsertValue(context->builder, value, data, 0, "slice_ptr");
+    return LLVMBuildInsertValue(context->builder, value, length, 1, "slice_len");
+}
 // 指针内建 volatile 访问：`p.read_volatile()` 读、`p.write_volatile(v)` 写。
 // 生成的 load / store 带 LLVM volatile 标记，不会被优化器删掉或合并。
 static LLVMValueRef generate_volatile_pointer_access(
@@ -3569,6 +3811,30 @@ static LLVMValueRef generate_atomic_fence(
 }
 
 LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *call) {
+    // 切片内建方法 `s.len()`：直接读胖指针的第 1 个字段，O(1)。
+    // 切片没有 impl（tap 没有固有 impl），和 String 的 len 一样按接收者类型内建识别。
+    if (call->receiver && strcmp(call->name, "len") == 0) {
+        VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+        if (receiver_type && receiver_type->is_slice) {
+            LLVMValueRef value = generate_expression(context, call->receiver);
+            LLVMValueRef length =
+                LLVMBuildExtractValue(context->builder, value, 1, "slice_length");
+            free_ast((ASTNode *)receiver_type);
+            return length;
+        }
+        free_ast((ASTNode *)receiver_type);
+    }
+    // 切片内建方法 `s.slice(start, end)`：返回子切片，带运行时范围检查。
+    if (call->receiver && strcmp(call->name, "slice") == 0) {
+        VarTypeNode *receiver_type = expression_full_type(context, call->receiver);
+        if (receiver_type && receiver_type->is_slice) {
+            LLVMValueRef result =
+                generate_slice_subslice(context, call, receiver_type);
+            free_ast((ASTNode *)receiver_type);
+            return result;
+        }
+        free_ast((ASTNode *)receiver_type);
+    }
     // 内存屏障是自由函数内建：`atomic_fence("seq_cst");`。
     if (!call->receiver && strcmp(call->name, "atomic_fence") == 0) {
         return generate_atomic_fence(context, call);
@@ -3737,6 +4003,10 @@ LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *c
     // 容器内建：逐元素析构在调用点按元素类型展开，不生成真正的调用。
     int drop_kind = drop_intrinsic_kind(function);
     if (drop_kind) return generate_drop_intrinsic(context, call, drop_kind);
+    // 切片内建：`__tap_slice` / `__tap_slice_mut` 在调用点直接拼胖指针。
+    if (slice_intrinsic_kind(function)) {
+        return generate_slice_intrinsic(context, call, function);
+    }
 
     // extern 边界的 String 走指针 ABI（见 tap_runtime.h）：参数 alloca 后传地址，
     // 返回值用首参出参再 load。tap 内部函数不 lowering，两边都按值传结构体。
@@ -4622,7 +4892,7 @@ static LLVMValueRef zero_value(CodeGenContext *context, enum LiteralType type) {
 // 生成完整类型的零值，支持数组和结构体。
 LLVMValueRef zero_var_value(
     CodeGenContext *context, const VarTypeNode *type, enum LiteralType scalar_type) {
-    if (type && (type->is_array || type->struct_name)) {
+    if (type && (type->is_array || type->is_slice || type->struct_name)) {
         return LLVMConstNull(get_llvm_var_type(context, type));
     }
     return zero_value(context, type ? type->type : scalar_type);

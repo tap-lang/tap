@@ -385,6 +385,8 @@ unsigned char *compute_moved_payload_fields(MatchStatementNode *match_node,
 // 这个函数是不是某个类型的 drop glue（`impl Drop` 生成的析构），以及是哪一种析构内建。
 int function_is_drop_glue(const FunctionNode *function);
 int drop_intrinsic_kind(const FunctionNode *function);
+// 组装切片胖指针的内建种类：1 = &[T]，2 = &mut [T]，0 = 不是。
+int slice_intrinsic_kind(const FunctionNode *function);
 
 // ---- codegen_debug.c ----
 

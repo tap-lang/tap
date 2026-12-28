@@ -30,6 +30,9 @@ static const StringMethodSpec string_methods[] = {
     {"reverse",           "__tap_builtin_string_reverse",         STRING_METHOD_REVERSE,           0, LITERAL_STRING},
     {"to_upper_ascii",    "__tap_builtin_string_to_upper_ascii",  STRING_METHOD_TO_UPPER_ASCII,    0, LITERAL_STRING},
     {"to_lower_ascii",    "__tap_builtin_string_to_lower_ascii",  STRING_METHOD_TO_LOWER_ASCII,    0, LITERAL_STRING},
+    // 返回 `&[u8]`（胖指针 `{ptr, i64}`）；return_type 填元素类型占位，完整类型由
+    // string_method_returns_slice 标明。
+    {"as_bytes",          "__tap_builtin_string_as_bytes",        STRING_METHOD_AS_BYTES,          0, LITERAL_U8},
 };
 
 static const size_t string_method_count =
@@ -70,4 +73,8 @@ enum LiteralType string_method_return_type(StringMethodKind kind) {
         if (string_methods[index].kind == kind) return string_methods[index].return_type;
     }
     return LITERAL_VOID;
+}
+
+int string_method_returns_slice(StringMethodKind kind) {
+    return kind == STRING_METHOD_AS_BYTES;
 }
