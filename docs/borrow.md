@@ -403,11 +403,11 @@ double free 的形态。
 | `String` | Copy | 引用计数：复制只是把计数 +1 |
 | 定长数组 `[T; N]` | 跟元素走 | 元素是 Move 就整体 Move |
 | 实现了 `Drop` 的结构体 | Move | 显式声明拥有资源 |
-| 含这种字段的结构体 / 枚举 | Move | 有一个字段是 Move 就整体 Move（`StringBuilder` 里的 `ByteVec` 就是这样） |
+| 含这种字段的结构体 / 枚举 | Move | 有一个字段是 Move 就整体 Move（`StringBuilder` 里的 `Bytes` 就是这样） |
 | 其余结构体 / 枚举 | Copy | 只由 Copy 字段拼成 |
 
-标准库里的 `Vec` / `ByteVec` / `File` / `Dir` / `Socket` 都实现了 `Drop`（`StringBuilder`
-没有自己的 `Drop`，它的 `ByteVec` 字段替它兜住）。它们的读操作收 `&T`（看一眼不动
+标准库里的 `Vec` / `Bytes` / `File` / `Dir` / `Socket` 都实现了 `Drop`（`StringBuilder`
+没有自己的 `Drop`，它的 `Bytes` 字段替它兜住）。它们的读操作收 `&T`（看一眼不动
 所有权），关闭 / 释放收 `&mut T`（原地把句柄置空）或者按值收（彻底吃掉）。
 
 ### 哪些动作算搬走
@@ -507,8 +507,8 @@ std 里的类型都改成了 `impl Drop`，所以查找析构函数的第一站�
 
 | 类型 | 析构实现 | 做什么 |
 | --- | --- | --- |
-| `Vec<T>` / `ByteVec` | `impl Drop` | 先逐元素析构，再还缓冲区（和显式 `free` 做的事一样） |
-| `StringBuilder` | 没有自己的 `Drop` | 字段 `ByteVec` 退出时递归析构 |
+| `Vec<T>` / `Bytes` | `impl Drop` | 先逐元素析构，再还缓冲区（和显式 `free` 做的事一样） |
+| `StringBuilder` | 没有自己的 `Drop` | 字段 `Bytes` 退出时递归析构 |
 | `File` | `impl Drop` → `close` | 关句柄并置空，重复关闭安全 |
 | `Dir` | `impl Drop` → `close_dir` | 关目录句柄并置空 |
 | `Socket` | `impl Drop` → `close_socket` | 关 fd 并置 -1 |

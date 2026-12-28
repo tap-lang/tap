@@ -11,6 +11,7 @@
 //     少了 b，Windows 上会把 `\n` 翻译成 `\r\n`。
 import std.string_builder.{self as sb, StringBuilder};
 import std.vec.{self as vec, Vec};
+import std.bytes.{self as bytes, Bytes};
 
 // 目录遍历所需的内部 Runtime ABI。
 extern fn __tap_dir_open(path: String): *i8;
@@ -27,7 +28,9 @@ extern fn __tap_make_writable(path: String): i32;
 // 文件读写所需的内部 Runtime ABI。
 extern fn __tap_file_open(path: String, mode: String): *i8;
 extern fn __tap_file_read(handle: *i8, count: uint): String;
+extern fn __tap_file_read_into(handle: *i8, buffer: *u8, count: uint): i64;
 extern fn __tap_file_write(handle: *i8, data: String): i64;
+extern fn __tap_file_write_bytes(handle: *i8, data: *u8, length: uint): i64;
 extern fn __tap_file_close(handle: *i8): i32;
 extern fn __tap_file_is_open(handle: *i8): i32;
 extern fn __tap_file_eof(handle: *i8): i32;
@@ -57,6 +60,43 @@ pub fn read(file: &File, count: uint): String {
 // 写入 data 的全部字节，返回实际写入的字节数；失败返回 -1。
 pub fn write(file: &File, data: String): i64 {
     return __tap_file_write(file.handle, data);
+}
+
+// 读取最多「剩余容量」个字节并**追加**到 buffer 末尾；容量满时按倍数扩容。
+//
+// 返回值：> 0 是实际读到的字节数；0 表示已到末尾或读取失败（用 eof 区分）；
+// -1 表示句柄无效。内容里含 NUL 同样安全，逐字节用 Bytes.get 读即可。
+// 和 net.receive_into 的分工一致：调用方不用自己准备定长数组，也不用处理「后半段指针」。
+pub fn read_into(file: &File, buffer: &mut Bytes): i64 {
+    if (!is_open(file)) {
+        return -1;
+    }
+    if (bytes.spare_capacity(buffer) == 0) {
+        bytes.reserve(buffer, bytes.capacity(buffer) * 2 + 1);
+    }
+    let received: i64 = __tap_file_read_into(
+        file.handle, bytes.spare_ptr(buffer), bytes.spare_capacity(buffer));
+    if (received > 0) {
+        bytes.commit(buffer, received as uint);
+    }
+    return received;
+}
+
+// 读取最多 count 个字节，返回一个新 Bytes。
+// 已到末尾、句柄无效或读取失败时返回空缓冲区（用 eof 区分）；内容可含 NUL。
+pub fn read_bytes(file: &File, count: uint): Bytes {
+    let result: Bytes = bytes.with_capacity(count);
+    if (count == 0) {
+        return result;
+    }
+    read_into(file, &mut result);
+    return result;
+}
+
+// 写入 Bytes 的全部字节，返回实际写入的字节数；句柄无效或失败返回 -1。
+// 和 net.send_bytes 一样直接给 Runtime 裸缓冲区和长度，不做字符串转换。
+pub fn write_bytes(file: &File, data: &Bytes): i64 {
+    return __tap_file_write_bytes(file.handle, bytes.as_ptr(data), bytes.len(data));
 }
 
 // 关闭文件，成功返回 0；句柄无效或关闭失败返回 -1。
@@ -120,6 +160,40 @@ pub fn append_text(path: String, data: String): i64 {
         return -1;
     }
     let written: i64 = write(&file, data);
+    close(&mut file);
+    return written;
+}
+
+// 把整个文件读成 Bytes；打不开时返回 Err。
+// 适合已知不会太大的文件；大文件请用 open + read_into 分次读。
+pub fn read_binary(path: String): Result<Bytes, String> {
+    let file: File = open(path, "rb");
+    if (!is_open(&file)) {
+        return Result<Bytes, String>.Err("cannot open file");
+    }
+    let data: Bytes = read_all_bytes(&file);
+    close(&mut file);
+    return Result<Bytes, String>.Ok(data);
+}
+
+// 把 Bytes 写入文件（覆盖已有内容），返回写入的字节数；打不开时返回 -1。
+pub fn write_binary(path: String, data: &Bytes): i64 {
+    let file: File = open(path, "wb");
+    if (!is_open(&file)) {
+        return -1;
+    }
+    let written: i64 = write_bytes(&file, data);
+    close(&mut file);
+    return written;
+}
+
+// 追加 Bytes 到文件末尾，返回写入的字节数；打不开时返回 -1。
+pub fn append_binary(path: String, data: &Bytes): i64 {
+    let file: File = open(path, "ab");
+    if (!is_open(&file)) {
+        return -1;
+    }
+    let written: i64 = write_bytes(&file, data);
     close(&mut file);
     return written;
 }
@@ -250,4 +324,18 @@ pub fn read_all(file: &File): String {
     let text: String = builder.to_string();
     sb.free(builder);
     return text;
+}
+
+// 读到文件末尾为止，把全部字节收进一个 Bytes 返回。
+// 适合已知不会太大的文件；大文件请分次 read_into。
+pub fn read_all_bytes(file: &File): Bytes {
+    let result: Bytes = bytes.new();
+    let running: bool = true;
+    while (running) {
+        let received: i64 = read_into(file, &mut result);
+        if (received <= 0) {
+            running = false;
+        }
+    }
+    return result;
 }

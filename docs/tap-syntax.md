@@ -843,7 +843,7 @@ C 风格的 `%d` / `%05.2f` / `%x` 归 `printf`（要 `import std.io;`）。`pri
 | 模块 | 主要符号 |
 |---|---|
 | `std.vec` | `Vec<T>`、`new<T>()`、`with_capacity<T>(uint)`、`len`、`capacity`、`reserve`、`push`、`get`、`get_ref`、`set`、`clear`、`free` |
-| `std.byte_vec` | `ByteVec`、`new`、`with_capacity`、`len`、`push(&mut, u8)`、`extend(&mut, String)`、`get`、`set`、`to_string`、`free` |
+| `std.bytes` | `Bytes`、`new`、`with_capacity`、`from_string`、`len`、`capacity`、`spare_capacity`、`push(&mut, u8)`、`extend(&mut, String)`、`get`、`set`、`clear`、`spare_ptr(&mut)`、`commit(&mut, uint)`、`as_ptr`、`to_string`、`to_string_validated`、`free` |
 | `std.string_builder` | `StringBuilder`、`new`、`with_capacity`、`len`、`append<T>`、`append_byte`、`clear`、`to_string`、`free` |
 | `std.fs` | `File`、`open`、`read`、`write`、`close`、`eof`、`read_text`、`write_text`、`append_text`、`exists`、`remove`、`Dir`、`open_dir`、`next_entry`、`read_dir`、`make_dir`、`is_dir` |
 | `std.io` | `printf`、`eprintf`（format + 变参）、`read_key(): i32`、`clear_screen(): i32` |

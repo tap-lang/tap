@@ -267,7 +267,9 @@ libc 的 `exit`**，因为那会占住 LLVM 模块里的 `exit` 符号，和 Pre
 | `__tap_file_open(path, mode): *i8` | 打开文件；失败返回 `NULL`。`mode` 与 `fopen` 一致 |
 | `__tap_file_is_open(handle): i32` | 句柄是否在打开登记表里；`NULL` 或已关闭返回 `0` |
 | `__tap_file_read(handle, count): String` | 读取最多 `count` 字节；末尾或失败返回空串 |
+| `__tap_file_read_into(handle, buffer, count): i64` | 读取最多 `count` 字节写进调用方缓冲区；返回实际读到的字节数，末尾或失败返回 `0`，句柄无效返回 `-1` |
 | `__tap_file_write(handle, data): i64` | 写入全部字节并返回写入数；失败返回 `-1` |
+| `__tap_file_write_bytes(handle, data, length): i64` | 写入裸字节缓冲区（不要求 NUL 结尾）；返回写入数，失败返回 `-1` |
 | `__tap_file_close(handle): i32` | 关闭并从登记表移除；成功返回 `0` |
 | `__tap_file_eof(handle): i32` | 是否已到末尾；句柄无效返回 `0` |
 | `__tap_file_remove(path): i32` | 删除文件；成功返回 `0` |
@@ -310,6 +312,10 @@ stdout / stderr）不再自己绑 `fork` / `execvp`，改用下面这组 ABI。�
 | `__tap_process_status(handle): i32` | 退出码：`0..255` / 被信号或异常终止 `-1` / 程序不存在 `127` |
 | `__tap_process_stdout(handle): String` | 捕获到的标准输出；继承模式或句柄无效时为空串 |
 | `__tap_process_stderr(handle): String` | 捕获到的标准错误 |
+| `__tap_process_stdout_length(handle): u64` | 捕获到的标准输出字节数；句柄无效返回 `0` |
+| `__tap_process_stderr_length(handle): u64` | 捕获到的标准错误字节数；句柄无效返回 `0` |
+| `__tap_process_stdout_into(handle, buffer, capacity): u64` | 把标准输出复制进调用方缓冲区，返回实际复制的字节数 |
+| `__tap_process_stderr_into(handle, buffer, capacity): u64` | 把标准错误复制进调用方缓冲区，返回实际复制的字节数 |
 | `__tap_process_free(handle): i32` | 释放整份结果 |
 | `__tap_platform(): i32` | `0` = POSIX，`1` = Windows（`std.sys.is_windows` 的底层） |
 

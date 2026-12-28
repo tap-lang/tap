@@ -950,7 +950,7 @@ void __tap_format_char(String *out, uint32_t value) {
     *out = string_view(result, length);
 }
 
-// ByteVec.extend 的批量复制入口；调用方保证源长度和目标容量均足够。
+// Bytes.extend 的批量复制入口；调用方保证源长度和目标容量均足够。
 int32_t __tap_string_copy_bytes(
     const String *value, uint8_t *destination, size_t length) {
     if ((uint64_t)length > value->length) return -1;
@@ -958,7 +958,7 @@ int32_t __tap_string_copy_bytes(
     return 0;
 }
 
-// 复制 ByteVec 的有效字节并补兼容 C API 的尾部 NUL；length 仍保留内嵌 NUL。
+// 复制 Bytes 的有效字节并补兼容 C API 的尾部 NUL；length 仍保留内嵌 NUL。
 void __tap_bytes_to_string(String *out, const uint8_t *data, size_t length) {
     *out = tap_allocate_string_copy(data, length);
 }
@@ -1005,7 +1005,7 @@ void __tap_format_f32(String *out, float value) {
 // 当前仍然存活的堆块数量，供测试断言「作用域结束后回到基线」。
 //
 // 只统计经由 __tap_malloc / __tap_realloc / __tap_free 的块 —— 也就是 tap 侧
-// `memory.malloc` 那条路（Vec / ByteVec / StringBuilder 的缓冲区）。Runtime 内部
+// `memory.malloc` 那条路（Vec / Bytes / StringBuilder 的缓冲区）。Runtime 内部
 // 的临时缓冲区不进这个计数，所以断言不会被无关分配干扰。
 static uint64_t tap_live_allocations = 0;
 
@@ -1206,6 +1206,17 @@ void __tap_file_read(String *out, void *handle, uint64_t count) {
     free(buffer);
 }
 
+// 读取最多 count 个字节，直接写进调用方给的缓冲区（不经过字符串分配）。
+// 返回实际读到的字节数；已到末尾或读取失败返回 0，句柄无效返回 -1。
+int64_t __tap_file_read_into(void *handle, uint8_t *buffer, uint64_t count) {
+    FILE *file = (FILE *)handle;
+    if (file_slot_of(file) < 0) return -1;
+    if (count == 0) return 0;
+
+    size_t received = fread(buffer, 1, (size_t)count, file);
+    return (int64_t)received;
+}
+
 // 写入字符串的全部字节，返回实际写入的字节数；句柄无效或失败返回 -1。
 int64_t __tap_file_write(void *handle, const String *data) {
     FILE *file = (FILE *)handle;
@@ -1214,6 +1225,18 @@ int64_t __tap_file_write(void *handle, const String *data) {
     size_t length = (size_t)data->length;
     if (length == 0) return 0;
     size_t written = fwrite(data->data, 1, length, file);
+    if (written != length) return -1;
+    return (int64_t)written;
+}
+
+// 写入裸字节缓冲区，返回实际写入的字节数；句柄无效或失败返回 -1。
+// 和 __tap_file_write 的区别是不要求内容以 NUL 结尾，也不做任何字符串转换。
+int64_t __tap_file_write_bytes(void *handle, const uint8_t *data, uint64_t length) {
+    FILE *file = (FILE *)handle;
+    if (file_slot_of(file) < 0 || (!data && length > 0)) return -1;
+
+    if (length == 0) return 0;
+    size_t written = fwrite(data, 1, (size_t)length, file);
     if (written != length) return -1;
     return (int64_t)written;
 }

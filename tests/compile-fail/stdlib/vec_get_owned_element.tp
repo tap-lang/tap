@@ -1,6 +1,6 @@
 // `Vec.get` 按值返回元素，所以要求 `T: Copy`。
 //
-// owned 类型（Vec / ByteVec / File / Socket ...）拷一份出来就是两位主人握着同一块
+// owned 类型（Vec / Bytes / File / Socket ...）拷一份出来就是两位主人握着同一块
 // 资源，各自离开作用域时各 free 一次 —— 运行时 double free。要读 owned 元素就把
 // 引用拿出来用（get_ref）。
 import std.vec as vec;

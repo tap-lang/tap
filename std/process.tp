@@ -47,6 +47,7 @@ import std.vec as vec;
 import std.vec.Vec;
 import std.string_builder as sb;
 import std.string_builder.StringBuilder;
+import std.bytes.{self as bytes, Bytes};
 
 // 捕获模式：stdout / stderr 走管道回来；继承模式：子进程直接用父进程的标准流。
 const MODE_CAPTURE: i32 = 0;
@@ -57,6 +58,10 @@ extern fn __tap_process_run(program: String, arguments: String, env: String,
 extern fn __tap_process_status(result: *i8): i32;
 extern fn __tap_process_stdout(result: *i8): String;
 extern fn __tap_process_stderr(result: *i8): String;
+extern fn __tap_process_stdout_length(result: *i8): uint;
+extern fn __tap_process_stderr_length(result: *i8): uint;
+extern fn __tap_process_stdout_into(result: *i8, buffer: *u8, capacity: uint): uint;
+extern fn __tap_process_stderr_into(result: *i8, buffer: *u8, capacity: uint): uint;
 extern fn __tap_process_free(result: *i8): i32;
 
 // 一次子进程调用的描述：程序名 + 参数表 + 环境变量 + 工作目录。构造后逐项追加，
@@ -74,6 +79,14 @@ pub struct Output {
     status: i32,
     stdout: String,
     stderr: String,
+}
+
+// output_bytes() 的捕获结果：退出码和两路分开的原始字节。
+// 和 Output 的区别是 stdout / stderr 是 Bytes，含 NUL 或非法 UTF-8 都不会丢数据。
+pub struct OutputBytes {
+    status: i32,
+    stdout: Bytes,
+    stderr: Bytes,
 }
 
 // 构造。program 按 PATH 查找（execvp 语义）；空字符串表示继承父进程当前目录。
@@ -165,6 +178,53 @@ pub fn output(command: Command): Result<Output, String> {
         status: code,
         stdout: out_text,
         stderr: err_text,
+    });
+}
+
+// 把捕获到的 stdout / stderr 复制成 Bytes；长度先查后拷，只分配一次。
+fn capture_stdout_bytes(result: *i8): Bytes {
+    let length: uint = __tap_process_stdout_length(result);
+    let data: Bytes = bytes.with_capacity(length);
+    if (length == 0) {
+        return data;
+    }
+    let copied: uint = __tap_process_stdout_into(result, bytes.spare_ptr(&mut data), length);
+    bytes.commit(&mut data, copied);
+    return data;
+}
+
+fn capture_stderr_bytes(result: *i8): Bytes {
+    let length: uint = __tap_process_stderr_length(result);
+    let data: Bytes = bytes.with_capacity(length);
+    if (length == 0) {
+        return data;
+    }
+    let copied: uint = __tap_process_stderr_into(result, bytes.spare_ptr(&mut data), length);
+    bytes.commit(&mut data, copied);
+    return data;
+}
+
+// 执行并等待，把 stdout / stderr 作为原始字节捕获回来。
+//
+// 和 output() 的区别只在输出类型：这里不经过字符串转换，子进程输出含 NUL 或非法
+// UTF-8 时不会丢数据，也不会被 C 字符串截断。语义（退出码、命令不存在返回 127、
+// 无法建立进程返回 Err）和 output() 完全一致。
+pub fn output_bytes(command: Command): Result<OutputBytes, String> {
+    let arguments: String = join_arguments(&command.args);
+    let environment: String = join_env(&command.env_keys, &command.env_values);
+    let result: *i8 = __tap_process_run(command.program, arguments, environment,
+                                        command.working_dir, MODE_CAPTURE);
+    if (result == null) {
+        return Result<OutputBytes, String>.Err("cannot start '" + command.program + "'");
+    }
+    let out_bytes: Bytes = capture_stdout_bytes(result);
+    let err_bytes: Bytes = capture_stderr_bytes(result);
+    let code: i32 = __tap_process_status(result);
+    __tap_process_free(result);
+    return Result<OutputBytes, String>.Ok(OutputBytes {
+        status: code,
+        stdout: out_bytes,
+        stderr: err_bytes,
     });
 }
 

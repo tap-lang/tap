@@ -1,25 +1,31 @@
 import std.memory as memory;
 import std.io.printf;
 
-// ByteVec 与 String 之间批量复制所需的内部 Runtime ABI。
+// Bytes 与 String 之间批量复制所需的内部 Runtime ABI。
 extern fn __tap_bytes_to_string(data: *u8, length: uint): String;
 extern fn __tap_string_copy_bytes(value: String, destination: *u8, length: uint): i32;
 
-// 使用堆内存保存可变长度字节；len 是有效长度，cap 是已分配容量。
+// 拥有型可变字节缓冲区：任意二进制数据（文件、管道、Socket、图像、协议报文）。
 //
-// 和 `std.vec.Vec` 一样：读操作接收 `&ByteVec`，写操作接收 `&mut ByteVec`。
-pub struct ByteVec {
+// 和 `String` 的分工：`String` 是只读的 UTF-8 文本，带字符 / 码点方法；`Bytes` 不
+// 假设内容是文本，没有 `char_at` / `is_valid_utf8` 这类方法。需要当文本用时显式转换：
+// `to_string()`（不校验）或 `to_string_validated()`（校验 UTF-8，非法返回 Err）。
+//
+// 和 `std.vec.Vec` 一样是引用接口：读操作接收 `&Bytes`，写操作接收 `&mut Bytes`，
+// 写完不用再赋回变量。`free` 仍然按值收 —— 它把内部缓冲区交还给分配器，之后这个
+// 缓冲区不该再被使用。不写 free 也不会漏：`impl Drop` 会在离开作用域时归还。
+pub struct Bytes {
     data: *u8,
     len: uint,
     cap: uint,
 }
 
-// 创建至少具有一个字节容量的空缓冲区。
-pub fn with_capacity(capacity: uint): ByteVec {
+// 使用指定初始容量创建空缓冲区（0 会提升到 1）。
+pub fn with_capacity(capacity: uint): Bytes {
     if (capacity == 0) {
         capacity = 1;
     }
-    return ByteVec {
+    return Bytes {
         data: memory.malloc(capacity),
         len: 0,
         cap: capacity,
@@ -27,90 +33,131 @@ pub fn with_capacity(capacity: uint): ByteVec {
 }
 
 // 使用默认容量 16 创建空缓冲区。
-pub fn new(): ByteVec {
+pub fn new(): Bytes {
     return with_capacity(16);
 }
 
+// 复制一份文本的 UTF-8 字节，得到独立缓冲区。
+pub fn from_string(value: String): Bytes {
+    let result: Bytes = with_capacity(value.len());
+    extend(&mut result, value);
+    return result;
+}
+
 // 返回当前有效字节数。
-pub fn len(vec: &ByteVec): uint {
-    return vec.len;
+pub fn len(bytes: &Bytes): uint {
+    return bytes.len;
 }
 
 // 返回无需重新分配即可容纳的字节数。
-pub fn capacity(vec: &ByteVec): uint {
-    return vec.cap;
+pub fn capacity(bytes: &Bytes): uint {
+    return bytes.cap;
+}
+
+// 返回缓冲区里还能直接写入的字节数（capacity - len）。
+pub fn spare_capacity(bytes: &Bytes): uint {
+    return bytes.cap - bytes.len;
 }
 
 // 确保容量不小于 minimum；需要扩容时按 2 倍增长。
-pub fn reserve(vec: &mut ByteVec, minimum: uint) {
-    if (minimum <= vec.cap) {
+pub fn reserve(bytes: &mut Bytes, minimum: uint) {
+    if (minimum <= bytes.cap) {
         return;
     }
 
-    let next_capacity: uint = vec.cap;
+    let next_capacity: uint = bytes.cap;
     for (; next_capacity < minimum;) {
         next_capacity = next_capacity * 2;
     }
-    vec.data = memory.realloc(vec.data, next_capacity);
-    vec.cap = next_capacity;
+    bytes.data = memory.realloc(bytes.data, next_capacity);
+    bytes.cap = next_capacity;
 }
 
 // 在末尾追加一个字节。
-pub fn push(vec: &mut ByteVec, value: u8) {
-    if (vec.len == vec.cap) {
-        reserve(vec, vec.cap * 2);
+pub fn push(bytes: &mut Bytes, value: u8) {
+    if (bytes.len == bytes.cap) {
+        reserve(bytes, bytes.cap * 2);
     }
-    vec.data[vec.len] = value;
-    vec.len++;
+    bytes.data[bytes.len] = value;
+    bytes.len++;
 }
 
 // 在末尾批量追加 String 的 UTF-8 原始字节。
-pub fn extend(vec: &mut ByteVec, value: String) {
+pub fn extend(bytes: &mut Bytes, value: String) {
     let value_length: uint = value.len();
-    reserve(vec, vec.len + value_length);
+    reserve(bytes, bytes.len + value_length);
     if (value_length > 0) {
-        __tap_string_copy_bytes(value, &vec.data[vec.len], value_length);
-        vec.len = vec.len + value_length;
+        __tap_string_copy_bytes(value, &bytes.data[bytes.len], value_length);
+        bytes.len = bytes.len + value_length;
     }
 }
 
 // 读取指定字节；越界时输出错误并返回 0。
-pub fn get(vec: &ByteVec, index: uint): u8 {
-    if (index >= vec.len) {
-        printf("ByteVec index out of bounds: index=%llu, length=%llu\n", index, vec.len);
+pub fn get(bytes: &Bytes, index: uint): u8 {
+    if (index >= bytes.len) {
+        printf("Bytes index out of bounds: index=%llu, length=%llu\n", index, bytes.len);
         return 0;
     }
-    return vec.data[index];
+    return bytes.data[index];
 }
 
 // 修改指定字节；越界时输出错误并保持内容不变。
-pub fn set(vec: &mut ByteVec, index: uint, value: u8) {
-    if (index >= vec.len) {
-        printf("ByteVec index out of bounds: index=%llu, length=%llu\n", index, vec.len);
+pub fn set(bytes: &mut Bytes, index: uint, value: u8) {
+    if (index >= bytes.len) {
+        printf("Bytes index out of bounds: index=%llu, length=%llu\n", index, bytes.len);
         return;
     }
-    vec.data[index] = value;
+    bytes.data[index] = value;
 }
 
 // 清空有效内容但保留已分配容量，方便后续复用。
-pub fn clear(vec: &mut ByteVec) {
-    vec.len = 0;
+pub fn clear(bytes: &mut Bytes) {
+    bytes.len = 0;
 }
 
-// 按 len 复制有效字节并返回独立字符串；允许内容包含 NUL。
-pub fn to_string(vec: &ByteVec): String {
-    return __tap_bytes_to_string(vec.data, vec.len);
+// 指向有效内容末尾的指针：外部（如 socket recv）往这里写，再用 commit 计入长度。
+// 只在 spare_capacity > 0 时有效；下一次扩容或修改后失效。
+pub fn spare_ptr(bytes: &mut Bytes): *u8 {
+    return &bytes.data[bytes.len];
 }
 
-// 释放内部缓冲区；调用后不能继续使用这个 ByteVec。
-pub fn free(vec: ByteVec): i32 {
-    return memory.free(vec.data);
+// 把外部已写入 spare_ptr 的 count 个字节计入有效长度；越界时不做任何修改。
+pub fn commit(bytes: &mut Bytes, count: uint) {
+    if (count > bytes.cap - bytes.len) {
+        return;
+    }
+    bytes.len = bytes.len + count;
 }
 
-// 析构：`ByteVec` 离开作用域时由编译器调用，做的事和 `free` 一样。
+// 指向有效内容开头的指针，给需要裸缓冲区的 C API 用（例如 socket send）。
+// 指针在下一次扩容或修改后失效。
+pub fn as_ptr(bytes: &Bytes): *u8 {
+    return bytes.data;
+}
+
+// 按 len 复制有效字节并返回独立字符串；不做 UTF-8 校验，允许内容包含 NUL。
+pub fn to_string(bytes: &Bytes): String {
+    return __tap_bytes_to_string(bytes.data, bytes.len);
+}
+
+// 按 len 复制有效字节并校验 UTF-8；遇到非法字节序列返回 Err，不交出半成品字符串。
+pub fn to_string_validated(bytes: &Bytes): Result<String, String> {
+    let text: String = to_string(bytes);
+    if (text.is_valid_utf8()) {
+        return Result<String, String>.Ok(text);
+    }
+    return Result<String, String>.Err("invalid UTF-8");
+}
+
+// 释放内部缓冲区；调用后不能继续使用这个 Bytes。
+pub fn free(bytes: Bytes): i32 {
+    return memory.free(bytes.data);
+}
+
+// 析构：`Bytes` 离开作用域时由编译器调用，做的事和 `free` 一样。
 //
 // 和 Vec 同因：free 按值收，`&mut self` 交不出所有权，就地归还缓冲区即可。
-impl Drop for ByteVec {
+impl Drop for Bytes {
     fn drop(&mut self) {
         memory.free(self.data);
         self.len = 0;

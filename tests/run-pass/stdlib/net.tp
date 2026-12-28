@@ -4,6 +4,8 @@
 // 服务器绑端口 0，由内核分配，再用 local_port 取回来——这样测试并行跑也不会抢端口。
 import std.net as net;
 import std.net.Socket;
+import std.bytes as bytes;
+import std.bytes.Bytes;
 import std.io.printf;
 
 fn main(): i32 {
@@ -56,17 +58,18 @@ fn main(): i32 {
     printf("reply_body=%c%c%c%c\n", back[0], back[1], back[2], back[3]);
 
     // 3b. 裸字节收发：含 NUL 的二进制内容也要能原样过去，不经字符串转换。
-    let binary: [u8; 5] = [0; 5];
-    binary[0] = 97;     // 'a'
-    binary[1] = 0;      // NUL
-    binary[2] = 98;     // 'b'
-    binary[3] = 255;
-    binary[4] = 99;     // 'c'
-    printf("bin_sent=%lld\n", net.send_bytes(&client, &binary[0], 5));
-    let echo: [u8; 64] = [0; 64];
-    let echo_count: i64 = net.receive(&peer, &echo[0], 64);
+    //     发送走 Bytes，接收用 receive_into 追加进 Bytes（不再需要定长数组）。
+    let binary: Bytes = bytes.new();
+    binary.push(97);     // 'a'
+    binary.push(0);      // NUL
+    binary.push(98);     // 'b'
+    binary.push(255);
+    binary.push(99);     // 'c'
+    printf("bin_sent=%lld\n", net.send_bytes(&client, &binary));
+    let echo: Bytes = bytes.new();
+    let echo_count: i64 = net.receive_into(&peer, &mut echo);
     printf("bin_received=%lld\n", echo_count);
-    printf("bin_bytes=%d %d %d %d %d\n", echo[0], echo[1], echo[2], echo[3], echo[4]);
+    printf("bin_bytes=%d %d %d %d %d\n", echo.get(0), echo.get(1), echo.get(2), echo.get(3), echo.get(4));
 
     // 4. 关闭：原地把 fd 置成 -1，之后 is_open / receive 都安全地返回失败。
     net.close_socket(&mut client);

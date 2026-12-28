@@ -670,6 +670,37 @@ void __tap_process_stderr(String *out, void *handle) {
     *out = tap_allocate_string_copy(result->err_data, result->err_length);
 }
 
+// 捕获到的 stdout / stderr 的字节数；句柄无效返回 0。
+uint64_t __tap_process_stdout_length(void *handle) {
+    TapProcessResult *result = (TapProcessResult *)handle;
+    return result ? result->out_length : 0;
+}
+
+uint64_t __tap_process_stderr_length(void *handle) {
+    TapProcessResult *result = (TapProcessResult *)handle;
+    return result ? result->err_length : 0;
+}
+
+// 把捕获到的 stdout / stderr 复制进调用方缓冲区，返回实际复制的字节数。
+// 和 __tap_process_stdout 的区别是不分配字符串、不要求 NUL 结尾，适合二进制输出。
+uint64_t __tap_process_stdout_into(void *handle, uint8_t *buffer, uint64_t capacity) {
+    TapProcessResult *result = (TapProcessResult *)handle;
+    if (!result || !buffer) return 0;
+    uint64_t length = result->out_length;
+    if (length > capacity) length = capacity;
+    if (length > 0) memcpy(buffer, result->out_data, (size_t)length);
+    return length;
+}
+
+uint64_t __tap_process_stderr_into(void *handle, uint8_t *buffer, uint64_t capacity) {
+    TapProcessResult *result = (TapProcessResult *)handle;
+    if (!result || !buffer) return 0;
+    uint64_t length = result->err_length;
+    if (length > capacity) length = capacity;
+    if (length > 0) memcpy(buffer, result->err_data, (size_t)length);
+    return length;
+}
+
 int32_t __tap_process_free(void *handle) {
     TapProcessResult *result = (TapProcessResult *)handle;
     if (!result) return -1;

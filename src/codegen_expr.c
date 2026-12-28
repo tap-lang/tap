@@ -2599,7 +2599,7 @@ LLVMValueRef generate_string_comparison(
     return LLVMBuildICmp(
         context->builder, predicate, result, zero, "string_compare_result");
 }
-// 生成字符串拼接。结果由 Runtime 统一持有，和 String.slice / ByteVec.to_string 一样，
+// 生成字符串拼接。结果由 Runtime 统一持有，和 String.slice / Bytes.to_string 一样，
 // 不需要 tap 侧手动释放。
 LLVMValueRef generate_string_concat(
     CodeGenContext *context, BinaryOpNode *binary) {

@@ -37,7 +37,7 @@ pub fn __tap_drop_ptr<T>(data: *T, index: uint) {
 
 // 当前仍然存活的堆块数量。
 //
-// 只统计本模块分配的内存（Vec / ByteVec / StringBuilder 的缓冲区），Runtime 内部
+// 只统计本模块分配的内存（Vec / Bytes / StringBuilder 的缓冲区），Runtime 内部
 // 的临时缓冲区不算。主要给测试用：泄漏要跑很久才在 RSS 上显现，计数器能让
 // 「作用域结束回到基线」这件事当场断言。
 pub fn live_alloc_count(): uint {

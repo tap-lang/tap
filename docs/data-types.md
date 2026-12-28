@@ -1053,7 +1053,7 @@ impl Drop for Conn {
 
 - **这是唯一的所有权声明**：没有 `struct T owned` 那样的第二个关键字，写了 `impl Drop`
   就等于 owned。没写 `impl Drop` 的结构体也不会漏——它的字段里只要有一个 String 或
-  另一个 owned 类型，编译器照样会递归析构（`StringBuilder { buffer: ByteVec }` 就是靠
+  另一个 owned 类型，编译器照样会递归析构（`StringBuilder { buffer: Bytes }` 就是靠
   字段这一层释放的）。只有「字段全是标量/指针、自己握着 malloc 出来的内存」的类型才
   必须显式实现 `Drop`。
 - **泛型同理**：`impl Drop for Box<T>` 会被单态化成 `drop$Box$i32`（和 `Box$i32` 共用后缀），
@@ -1101,8 +1101,9 @@ fn main(): i32 {
 
 ### 动态字节与字符串构建
 
-`std.byte_vec.ByteVec` 提供可扩容的字节缓冲区，支持追加字符串或单个 `u8`、按下标读写、
-清空并复用容量，以及复制为 `String`。`String.len()` 返回 UTF-8 原始字节长度，
+`std.bytes.Bytes` 提供拥有型可变字节缓冲区，用于任意二进制数据（文件、管道、Socket、
+图像、协议报文），支持追加字符串或单个 `u8`、按下标读写、清空并复用容量，以及复制为
+`String`（`to_string_validated()` 会校验 UTF-8）。`String.len()` 返回 UTF-8 原始字节长度，
 `String.char_count()` 返回 Unicode 码点数量。`std.string_builder.StringBuilder` 在它之上提供面向
 字符串构建的 `append()` 和 `append_byte()`。两个容器都持有堆内存，使用结束后应调用
-`free()`；详细 API 和示例见[标准库文档](std.md)。
+`free()`（或交给 `Drop` 自动回收）；详细 API 和示例见[标准库文档](std.md)。

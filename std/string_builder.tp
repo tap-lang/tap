@@ -1,12 +1,12 @@
-import std.byte_vec.{self as bytes, ByteVec};
+import std.bytes.{self as bytes, Bytes};
 
-// 基于 ByteVec 的增量字符串构建器。
+// 基于 Bytes 的增量字符串构建器。
 //
-// 和 `Vec` / `ByteVec` 一样是引用接口：读操作收 `&StringBuilder`，写操作收
+// 和 `Vec` / `Bytes` 一样是引用接口：读操作收 `&StringBuilder`，写操作收
 // `&mut StringBuilder`，写完不用再赋回变量。`free` 仍然按值收 —— 它把内部缓冲区
 // 交还给分配器，之后这个构建器不该再被使用。
 pub struct StringBuilder {
-    buffer: ByteVec,
+    buffer: Bytes,
 }
 
 // 使用指定初始容量创建空构建器。

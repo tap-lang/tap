@@ -2733,7 +2733,7 @@ static void remove_struct_templates(ProgramNode *program) {
 // 在 LLVM 代码生成前实例化所有被调用的泛型函数。
 // owned 结构体的析构函数名，按优先级尝试。
 //
-// 三个名字都是 std 里既有的约定：Vec / ByteVec / StringBuilder 用 `free`（按值收，
+// 三个名字都是 std 里既有的约定：Vec / Bytes / StringBuilder 用 `free`（按值收，
 // 调用即代表用完了），File / Dir / Socket 用 `close`（`&mut` 收，关完把句柄置空，
 // 重复关闭安全）。`drop` 是留给新写的 owned 类型的推荐名。
 static const char *const owned_drop_names[] = {"drop", "free", "close"};

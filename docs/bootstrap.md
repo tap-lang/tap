@@ -51,7 +51,7 @@
 | 分派表 / visitor | ✅ `*fn(...)` 函数指针，含参数、返回值、null 比较 |
 | 模块加载 | ✅ `std.fs.read_dir` / `open_dir` / `is_dir` / `make_dir`（`p08`） |
 | 文本生成与工具调用 | ✅ `StringBuilder`、文件 IO、`format_i64`、`system` / `capture`（`p10` / `p11`） |
-| 其余基础件 | ✅ 字符串与 `Vec` / `ByteVec`、泛型与 trait、`Result` / `?`、位运算、任何 C ABI 的 `extern fn` |
+| 其余基础件 | ✅ 字符串与 `Vec` / `Bytes`、泛型与 trait、`Result` / `?`、位运算、任何 C ABI 的 `extern fn` |
 
 另有两处语法限制，都有直接写法可替：函数前向声明 `fn f(...);` 不支持（后定义的函数
 可直接调用，互递归不受影响）；函数名不能叫 `f32` / `f64`（类型关键字）。

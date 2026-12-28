@@ -1,0 +1,76 @@
+// std.fs 的字节接口：write_bytes / read_bytes / read_into / read_all_bytes
+// 以及路径级的 read_binary / write_binary / append_binary。
+//
+// 测试内容刻意含 NUL 和 0xFF，不是合法 UTF-8 —— 走 String 会丢信息或校验失败。
+import std.fs as fs;
+import std.fs.File;
+import std.bytes as bytes;
+import std.bytes.Bytes;
+import std.io.printf;
+
+fn main(): i32 {
+    let path: String = "std_fs_bytes_test.tmp";
+
+    // 二进制内容：'a' NUL 'b' 0xFF 'c'
+    let payload: Bytes = bytes.new();
+    payload.push(97);
+    payload.push(0);
+    payload.push(98);
+    payload.push(255);
+    payload.push(99);
+
+    printf("write_binary=%lld\n", fs.write_binary(path, &payload));
+
+    let loaded: Result<Bytes, String> = fs.read_binary(path);
+    match (loaded) {
+        Result.Ok(data) => {
+            printf("loaded=%llu\n", data.len());
+            printf("bytes=%d %d %d %d %d\n",
+                data.get(0), data.get(1), data.get(2), data.get(3), data.get(4));
+            let text: Result<String, String> = bytes.to_string_validated(&data);
+            printf("valid_utf8=%d\n", is_ok(text));
+        }
+        Result.Err(reason) => { printf("err=%s\n", reason); }
+    }
+
+    // 流式：read_into 受剩余容量限制，read_bytes 按数量读，read_all_bytes 读到底。
+    let file: File = fs.open(path, "rb");
+    let first: Bytes = bytes.with_capacity(2);
+    printf("into1=%lld\n", fs.read_into(&file, &mut first));
+    printf("first_len=%llu first0=%d\n", first.len(), first.get(0));
+
+    let chunk: Bytes = fs.read_bytes(&file, 2);
+    printf("chunk=%llu %d %d\n", chunk.len(), chunk.get(0), chunk.get(1));
+
+    let rest: Bytes = fs.read_all_bytes(&file);
+    printf("rest=%llu last=%d\n", rest.len(), rest.get(rest.len() - 1));
+    fs.close(&mut file);
+
+    // 追加后再读，长度应当翻倍。
+    printf("append_binary=%lld\n", fs.append_binary(path, &payload));
+    let again: Result<Bytes, String> = fs.read_binary(path);
+    match (again) {
+        Result.Ok(data) => { printf("appended_len=%llu\n", data.len()); }
+        Result.Err(reason) => { printf("err=%s\n", reason); }
+    }
+
+    printf("remove=%d\n", fs.remove(path));
+    return 0;
+}
+
+/** -- test
+- .stdout
+write_binary=5
+loaded=5
+bytes=97 0 98 255 99
+valid_utf8=0
+into1=2
+first_len=2 first0=97
+chunk=2 98 255
+rest=1 last=99
+append_binary=5
+appended_len=10
+remove=0
+- .exit
+0
+-- */

@@ -396,7 +396,7 @@ fn main(): i32 {
 
 字符串字面量的数据在 LLVM IR 中生成为以空字节结尾的全局字节数组，`String` 值表示为
 `{ i8* data, i64 length }`。尾部 NUL 只用于兼容 C API，不计入 `length`；字符串可以通过
-`ByteVec.to_string()` 保存内嵌 NUL。字符串变量和数组元素保存这个二字段值，因此：
+`Bytes.to_string()` 保存内嵌 NUL。字符串变量和数组元素保存这个二字段值，因此：
 
 - 字符串字面量的生命周期覆盖整个程序运行期。
 - 给字符串变量或数组元素赋值会替换数据指针和长度，不会修改原字符串内容。
@@ -465,7 +465,7 @@ let length: uint = strlen(text);
 - Unicode 空白识别和码点分类（`trim` 只认 ASCII 空白）。
 - Unicode 大小写映射（只有 `to_upper_ascii` / `to_lower_ascii`）。
 - 用户感知字符（grapheme cluster）级别的下标和反转。
-- 可变字符串；替换需要 `ByteVec` 或 `StringBuilder`。
+- 可变字符串；替换需要 `Bytes` 或 `StringBuilder`。
 - 手动的字符串释放或 `drop` API：释放由引用计数自动完成，见上一节。
 - 可恢复的越界处理：`byte_at` / `slice` / `char_at` / `char_slice` 越界都会终止进程。
 

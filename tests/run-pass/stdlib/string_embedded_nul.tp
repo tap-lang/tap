@@ -1,9 +1,9 @@
-import std.byte_vec as bytes;
-import std.byte_vec.ByteVec;
+import std.bytes as bytes;
+import std.bytes.Bytes;
 import std.io.printf;
 
 fn main(): i32 {
-    let buffer: ByteVec = bytes.new();
+    let buffer: Bytes = bytes.new();
     buffer.push(97);
     buffer.push(0);
     buffer.push(98);

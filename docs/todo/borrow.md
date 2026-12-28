@@ -5,7 +5,7 @@
 2026-11-06 用 `build/tap` 实测过，不是推测。
 
 已经落地的还有**移动语义（2026-11-28）**：实现了 `Drop` 的结构体按值使用等于搬走，
-搬走之后再用就报 `use of moved value`；`Vec` / `ByteVec` / `StringBuilder` /
+搬走之后再用就报 `use of moved value`；`Vec` / `Bytes` / `StringBuilder` /
 `File` / `Dir` / `Socket` 都已实现 `Drop`，标准库的句柄接口跟着改成 `&T` / `&mut T`。
 同一天接上了**自动析构**：这类类型离开作用域自动调用 `drop`（老写法按 `free` /
 `close` 名字找），搬走的值不再析构，`match` 搬走载荷后被匹配变量只放 String 引用。
@@ -26,7 +26,7 @@
 
 已经落地的：L0（`&T` / `&mut T` + 词法作用域检查）、L1（跨函数借用签名）、
 `&self` / `&mut self` 接收者、`&mut T → &T` 收窄、语句内临时借用互斥、
-`std.vec` / `std.byte_vec` 的 `&` / `&mut` 接口、**1c（返回结构体字面量时逐字段检查
+`std.vec` / `std.bytes` 的 `&` / `&mut` 接口、**1c（返回结构体字面量时逐字段检查
 借用是否指向本帧）**、**2（NLL：借用到最后一次使用为止）**、**8/9/10（见下表下方）**、
 **4（`Vec<&T>` / `Vec<&mut T>` 的类型推断）**、**12（自由函数返回借用时调用点登记来源）**、
 **5（嵌套引用 `&&T` 与脱掉裸指针的 `&*p`）**、**13（「值里藏着本帧借用」的变量状态：
@@ -419,7 +419,7 @@ fn pick(left: &i32, right: &i32): &i32 {
 > `builder.append(...)` 是一次真实的独占借用，`tests/compile-fail/borrow/builder_append_while_shared.tp`
 > 守着「手上还攥着 `&StringBuilder` 时不能追加」这条。
 
-P2 把 `Vec` / `ByteVec` 改成了 `&` / `&mut`，但 `StringBuilder` 没动：
+P2 把 `Vec` / `Bytes` 改成了 `&` / `&mut`，但 `StringBuilder` 没动：
 
 ```text
 pub fn append<T>(builder: StringBuilder, value: T): StringBuilder {
@@ -447,7 +447,7 @@ pub fn free(builder: StringBuilder): i32 { ... }   // 保持按值，同 Vec
 
 ### 收益
 
-- 少一次结构体拷贝（`StringBuilder` 只有一个 `ByteVec` 字段，拷贝本身便宜，但写回是
+- 少一次结构体拷贝（`StringBuilder` 只有一个 `Bytes` 字段，拷贝本身便宜，但写回是
   每个字符一次）；
 - 借用检查能拦住「拿着 builder 的借用再 append」（现在按值接收者只在**调用**那一刻
   要求没被借走，写回之后新结构体是另一份）。

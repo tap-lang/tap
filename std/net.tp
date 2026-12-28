@@ -17,8 +17,10 @@
 // 典型用法（服务器）：
 //     let server: Socket = unwrap(net.listen_on("127.0.0.1", 8080, 8));
 //     let client: Socket = unwrap(net.accept_from(server));
-//     let buffer: [u8; 1024] = [0; 1024];
-//     let count: i64 = net.receive(client, &buffer[0], 1024);
+//     let buffer: Bytes = bytes.new();
+//     let count: i64 = net.receive_into(&client, &mut buffer);
+
+import std.bytes.{self as bytes, Bytes};
 
 // 套接字原语的 Runtime ABI。句柄是 i64，负值表示无效。
 // 名字统一以 __tap_ 开头，不会像直接用 socket / bind / listen 那样占住通用全局名。
@@ -231,6 +233,29 @@ pub fn receive(socket: &Socket, buffer: *u8, capacity: uint): i64 {
     return __tap_socket_recv(socket.fd, buffer, capacity);
 }
 
+// 收数据并**追加**到 buffer 末尾：按需扩容后把收到的字节接在已有内容之后。
+//
+// 返回值语义和 receive 一致：> 0 是实际收到的字节数；0 表示对端已经正常关闭；
+// -1 表示句柄无效或出错。区别是调用方不用自己准备定长数组，也不用处理「后半段
+// 指针」；内容里含 NUL 同样安全，逐字节用 Bytes.get 读即可。
+//
+// 每次调用最多读满当前剩余容量，不会自己循环到「对端关闭」——需要「读到结束」
+// 的调用方自己在外层循环，看到 0 就停。
+pub fn receive_into(socket: &Socket, buffer: &mut Bytes): i64 {
+    if (!is_open(socket)) {
+        return -1;
+    }
+    if (bytes.len(buffer) == bytes.capacity(buffer)) {
+        bytes.reserve(buffer, bytes.capacity(buffer) * 2 + 1);
+    }
+    let spare: uint = bytes.capacity(buffer) - bytes.len(buffer);
+    let received: i64 = __tap_socket_recv(socket.fd, bytes.spare_ptr(buffer), spare);
+    if (received > 0) {
+        bytes.commit(buffer, received as uint);
+    }
+    return received;
+}
+
 // 发送字符串的全部字节，返回**实际发出的字节数**；句柄无效或出错返回 -1。
 //
 // 一次 send 不保证把数据发完，返回小于 data.len() 时调用方要自己接着发剩下的部分
@@ -242,15 +267,17 @@ pub fn send_text(socket: &Socket, data: String): i64 {
     return __tap_socket_send_text(socket.fd, data);
 }
 
-// 发送缓冲区里的 length 个字节，返回**实际发出的字节数**；句柄无效或出错返回 -1。
+// 发送 Bytes 里的全部字节，返回**实际发出的字节数**；句柄无效或出错返回 -1。
 //
-// 和 receive 配对：收到的是裸字节，直接丢回 send_bytes 就能原样回显，内容里含 NUL
-// 也没问题——send_text 只收字符串，发不出这种数据。
-pub fn send_bytes(socket: &Socket, buffer: *u8, length: uint): i64 {
+// 和 receive_into 配对：收到的是裸字节，直接丢回 send_bytes 就能原样回显，内容里含
+// NUL 也没问题 —— send_text 只收字符串，发不出这种数据。一次 send 不保证把数据发完，
+// 返回值小于 data.len() 时调用方要自己接着发剩下的部分（tap 还没有指针算术，切不出
+// 「后半段」）。
+pub fn send_bytes(socket: &Socket, data: &Bytes): i64 {
     if (!is_open(socket)) {
         return -1;
     }
-    return __tap_socket_send(socket.fd, buffer, length);
+    return __tap_socket_send(socket.fd, bytes.as_ptr(data), bytes.len(data));
 }
 
 // 关闭套接字，成功返回 0；对已经关闭的句柄重复调用是安全的。

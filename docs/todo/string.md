@@ -13,7 +13,7 @@ UTF-8 文本，不是可以保存任意字节的二进制字符串。
 - `.slice(start, end)`：按字节偏移复制左闭右开区间。
 - `==`、`!=`、`<`、`<=`、`>`、`>=` 内容比较。
 - `+` 字符串拼接。
-- `std.byte_vec.ByteVec` 和 `std.string_builder.StringBuilder`。
+- `std.bytes.Bytes` 和 `std.string_builder.StringBuilder`。
 - `std.parse` 中的整数/浮点解析和格式化。
 - `std.json` 中的 JSON 字符串转义和反转义。
 - 文件、环境变量、进程管道和 TCP 接口中的文本传递。
@@ -22,7 +22,7 @@ UTF-8 文本，不是可以保存任意字节的二进制字符串。
 
 - [字符串类型说明](../data-type-string.md)
 - [Runtime 字符串 ABI](../runtime.md)
-- [ByteVec](../../std/byte_vec.tp)
+- [Bytes](../../std/bytes.tp)
 - [StringBuilder](../../std/string_builder.tp)
 
 ## 主要缺口
@@ -39,17 +39,20 @@ String = { data: *u8, length: i64 }
 仍保留尾部 NUL，让 `String` 可以在 C ABI 参数位置隐式借出 `c_string`。已经解决：
 
 - `String` 可以保存嵌入的 `\\0` 字节。
-- `ByteVec.to_string()` 按长度复制，允许 NUL。
+- `Bytes.to_string()` 按长度复制，允许 NUL。
 - `.len()` 为 O(1)，比较、拼接、切片和文件写入按保存的长度处理。
 
 仍然存在：
 
 - `printf("%s")` 和路径、环境变量、shell 命令等 C API 仍受 NUL 结尾约定限制。
-- 文件、管道当前仍返回 `String`，还没有独立的二进制 `Bytes` 类型。
+- 文件与管道都已提供 `Bytes` 接口（`fs.read_binary` / `write_binary` / `read_into` /
+  `write_bytes`、`process.output_bytes`）；文本接口仍返回 `String`。
 - `c_string as String` 会把 NULL 映射为空串，但裸 `c_string` 本身仍没有可空性类型检查。
 - 拼接、切片、格式化等 Runtime 字符串会一直保留到进程退出，缺少单个字符串释放能力。 ✅ 已完成（2026-11-28 引用计数）
 
-下一步可以增加独立的 `Bytes` 类型，用于文件、管道、Socket 和任意二进制数据。
+`Bytes` 类型已落地（`std.bytes`，原 `ByteVec` 正名）：拥有型可变字节缓冲区，带
+`to_string_validated()` 做 UTF-8 校验、`spare_ptr()` / `commit()` / `as_ptr()` 给外部
+写入和 C API 用。Socket 收发、文件读写和子进程输出都已切到 `Bytes`；剩下零拷贝的借用视图。
 
 ### 2. Unicode 和 UTF-8
 
@@ -91,7 +94,7 @@ String = { data: *u8, length: i64 }
 仍然没有：
 
 - 字符串索引语法：只有 `.byte_at()` / `.char_at()`，没有 `text[index]`。
-- 可变字节替换：只能通过 `ByteVec` 或 `StringBuilder` 间接完成。
+- 可变字节替换：只能通过 `Bytes` 或 `StringBuilder` 间接完成。
 
 新增一个内建方法现在只需要改三处：`src/string_methods.c` 的表、Runtime 里对应的
 `__tap_string_*` 实现、`runtime/include/tap_runtime.h` 的声明 —— Parser 的降级和 Codegen
@@ -178,14 +181,14 @@ String = { data: *u8, length: i64 }
 ### 第三阶段：支持二进制和长期运行
 
 1. 引入长度携带的 `String` 表示。 ✅ 已完成
-2. 引入 `Bytes`，让二进制 I/O 不再借用文本类型。
-3. 让文件、管道和 Socket 的字节 API 不再依赖 NUL 结尾。
+2. 引入 `Bytes`，让二进制 I/O 不再借用文本类型。 ✅ 已完成（2026-12-29：`std.bytes` 落地，Socket、文件、管道均已提供 `Bytes` 接口）
+3. 让文件、管道和 Socket 的字节 API 不再依赖 NUL 结尾。 ✅ 已完成（2026-12-29：Socket、文件、管道都有 `Bytes` 接口）
 4. 设计明确的字符串所有权、借用和释放规则。 ✅ 已完成（2026-11-28 引用计数）
 5. 在 ABI 稳定后优化分配和拼接性能。
 
 ## 建议补充的测试
 
-- 含 `\\0` 的字节串和 `ByteVec` 转换行为。
+- 含 `\\0` 的字节串和 `Bytes` 转换行为。
 - 非法 UTF-8、四字节 UTF-8、代理项和码点边界。
 - `slice()` 切在多字节字符中间时的行为。
 - 空字符串、极长字符串、拼接溢出和容量扩展。

@@ -304,10 +304,13 @@ fn main(): i32 {
 | `std.vec` | `new<T>()/with_capacity<T>(capacity)` | 创建空动态数组 |
 | `std.vec` | `len/capacity/reserve/push/get/set/clear` | 容量管理、追加、读写和清空元素（`set` / `clear` 会析构旧元素） |
 | `std.vec` | `free<T>(vec): i32` | 逐个析构元素后释放内部缓冲区 |
-| `std.byte_vec` | `ByteVec` | 可扩容的 `u8` 字节容器 |
-| `std.byte_vec` | `new()/with_capacity(capacity)` | 创建字节容器 |
-| `std.byte_vec` | `push/extend/get/set/clear` | 追加、读写和清空字节 |
-| `std.byte_vec` | `to_string(): String` | 复制有效字节为 Runtime 管理的字符串 |
+| `std.bytes` | `Bytes` | 拥有型可变字节缓冲区，任意二进制数据（文件、管道、Socket、图像、协议） |
+| `std.bytes` | `new()/with_capacity(capacity)` | 创建字节缓冲区 |
+| `std.bytes` | `push/extend/get/set/clear` | 追加、读写和清空字节 |
+| `std.bytes` | `from_string(value): Bytes` | 复制文本为独立字节缓冲区 |
+| `std.bytes` | `to_string(): String` | 复制有效字节为 Runtime 管理的字符串（不校验 UTF-8） |
+| `std.bytes` | `to_string_validated(): Result<String, String>` | 转成字符串并校验 UTF-8，非法字节返回 `Err` |
+| `std.bytes` | `spare_capacity/spare_ptr/commit/as_ptr` | 外部写入（如 socket recv）和 C API 需要的指针与长度管理 |
 | `String` | `len()` | 返回 UTF-8 原始字节长度 |
 | `String` | `byte_at(index)` / `slice(start, end)` | 按字节读取和切片（`find` / `rfind` 也返回字节偏移） |
 | `String` | `char_count()` | 返回 UTF-8 字符（Unicode 码点）数量 |
@@ -320,7 +323,7 @@ fn main(): i32 {
 | `String` | `to_upper_ascii()` / `to_lower_ascii()` | ASCII 大小写转换，其他字节原样保留 |
 | `std.string` | `split(text, separator): Vec<String>` / `split_whitespace(text): Vec<String>` / `lines(text): Vec<String>` | 文本切分：保留空段的按分隔符切分、按空白切分、按行切分（支持 CRLF） |
 | `std.string` | `join(parts: &Vec<String>, separator: String): String` | 把若干段用分隔符拼回一个字符串 |
-| `std.string_builder` | `StringBuilder` | 基于 `ByteVec` 的可增量字符串构建器 |
+| `std.string_builder` | `StringBuilder` | 基于 `Bytes` 的可增量字符串构建器 |
 | `std.string_builder` | `append<T>/append_byte/clear(builder: &mut StringBuilder, ...)` | 追加字符串或可转换为字符串的值并复用容量 |
 | `std.string_builder` | `to_string(builder: &StringBuilder): String` / `len(builder: &StringBuilder): uint` | 获取与后续 Builder 修改无关的字符串快照、已写字节数 |
 | `std.parse` | `parse_i64(text: String): Result<i64, String>` | 解析十进制整数，失败返回 `Err` |
@@ -341,7 +344,11 @@ fn main(): i32 {
 | `std.fs` | `is_open(file: &File): bool` | 句柄是否有效；已关闭或打开失败时返回 `false` |
 | `std.fs` | `read(file: &File, count): String` | 读取最多 `count` 个字节；到末尾或失败返回空字符串 |
 | `std.fs` | `write(file: &File, data): i64` | 写入 `data` 的全部字节，返回写入数；失败返回 `-1` |
+| `std.fs` | `read_bytes(file: &File, count): Bytes` | 读取最多 `count` 个字节，返回新 `Bytes`；到末尾或失败返回空缓冲区 |
+| `std.fs` | `read_into(file: &File, buffer: &mut Bytes): i64` | 读取并**追加**到 `Bytes` 末尾，容量满时按倍数扩容；`0` 表示到末尾或失败，`-1` 句柄无效 |
+| `std.fs` | `write_bytes(file: &File, data: &Bytes): i64` | 写入 `Bytes` 的全部字节，返回写入数；失败返回 `-1` |
 | `std.fs` | `read_all(file: &File): String` | 读到末尾，把剩余内容拼成一个字符串 |
+| `std.fs` | `read_all_bytes(file: &File): Bytes` | 读到末尾，把剩余内容收进一个 `Bytes` |
 | `std.fs` | `eof(file: &File): bool` | 是否已经读到文件末尾 |
 | `std.fs` | `close(file: &mut File): i32` | 关闭文件并把句柄置空，成功返回 `0` |
 | `std.fs` | `remove(path): i32` | 删除文件，成功返回 `0` |
@@ -357,6 +364,9 @@ fn main(): i32 {
 | `std.fs` | `make_writable(path): i32` | 去掉只读属性；递归删目录树前用（Git for Windows 把 `.git/objects` 设成只读） |
 | `std.fs` | `write_text(path, data): i64` | 覆盖写入，返回写入字节数；打不开返回 `-1` |
 | `std.fs` | `append_text(path, data): i64` | 追加到末尾，返回写入字节数；打不开返回 `-1` |
+| `std.fs` | `read_binary(path): Result<Bytes, String>` | 整个文件读成 `Bytes`，打不开返回 `Err` |
+| `std.fs` | `write_binary(path, data: &Bytes): i64` | 覆盖写入 `Bytes`，返回写入字节数；打不开返回 `-1` |
+| `std.fs` | `append_binary(path, data: &Bytes): i64` | 追加 `Bytes` 到末尾，返回写入字节数；打不开返回 `-1` |
 | `std.fs` | `exists(path): bool` | 能否以只读方式打开；不存在或无权限返回 `false` |
 | `std.io` | `printf(format, ...): i32` | 格式化输出到标准输出，格式串语义同 libc `printf`；返回写出的字符数 |
 | `std.io` | `sprintf(format, ...): String` | 格式化到字符串并返回，格式串语义同 `printf`；结果不输出 |
@@ -371,9 +381,10 @@ fn main(): i32 {
 | `std.net` | `connect_to(host, port): Result<Socket, String>` | 阻塞连接服务器，失败返回 `Err` |
 | `std.net` | `accept_from(server): Result<Socket, String>` | 取一个已完成握手的连接，阻塞等待 |
 | `std.net` | `local_port(socket): u16` | 返回实际绑定的端口；句柄无效或查询失败返回 `0` |
-| `std.net` | `receive(socket, buffer, capacity): i64` | 收数据写入缓冲区；`0` 表示对端关闭，`-1` 出错 |
+| `std.net` | `receive(socket, buffer, capacity): i64` | 收数据写入调用方的缓冲区；`0` 表示对端关闭，`-1` 出错 |
+| `std.net` | `receive_into(socket, buffer: &mut Bytes): i64` | 收数据并**追加**到 `Bytes` 末尾，按需扩容；返回值语义同 `receive` |
 | `std.net` | `send_text(socket, data): i64` | 发送字符串，返回实际发出的字节数 |
-| `std.net` | `send_bytes(socket, buffer, length): i64` | 发送缓冲区里的裸字节；和 `receive` 配对 |
+| `std.net` | `send_bytes(socket, data: &Bytes): i64` | 发送 `Bytes` 里的全部字节；和 `receive_into` 配对 |
 | `std.net` | `close_socket(socket: &mut Socket): i32` | 关闭并把 `fd` 置成 `-1`，成功返回 `0` |
 | `std.net` | `drop(socket: &mut Socket): i32` | `Socket` 的析构入口，离开作用域时由编译器调用（转发 `close_socket`） |
 | `std.net` | `live_socket_count(): uint` | 诊断用：Runtime 里还开着的套接字数量 |
@@ -388,12 +399,13 @@ fn main(): i32 {
 | `std.sys` | `is_open(stream): bool` | 判断管道句柄是否为非空指针 |
 | `std.sys` | `capture(command): String` | 执行命令并捕获标准输出；单次最多读取 1 MiB |
 | `std.sys` | `is_windows(): bool` | 当前平台是不是 Windows（tap 没有条件编译，平台分支只能运行时判断） |
-| `std.process` | `Command` / `Output` | 子进程描述符（程序名、参数表、环境变量、工作目录）与捕获结果（`status` / `stdout` / `stderr`） |
+| `std.process` | `Command` / `Output` / `OutputBytes` | 子进程描述符（程序名、参数表、环境变量、工作目录）与捕获结果（`status` / `stdout` / `stderr`；`OutputBytes` 的输出是 `Bytes`） |
 | `std.process` | `new(program): Command` | 构造；`program` 按 `PATH` 查找（execvp 语义），不经过 shell |
 | `std.process` | `arg(cmd, value)` / `args(cmd, values)` | 追加一个参数 / 一组参数（`Vec<String>`），逐项传给系统 API |
 | `std.process` | `env(cmd, key, value)` | 设置环境变量（覆盖已有值，父进程其余变量保留） |
 | `std.process` | `current_dir(cmd, path)` | 子进程的工作目录；相对路径按当前目录解析，两平台一致 |
 | `std.process` | `output(cmd): Result<Output, String>` | 执行并等待，分别捕获 stdout / stderr；命令不存在返回 `Ok` 且 `status` 为 `127` |
+| `std.process` | `output_bytes(cmd): Result<OutputBytes, String>` | 同 `output`，但 stdout / stderr 是原始 `Bytes`（含 NUL 或非法 UTF-8 不丢数据） |
 | `std.process` | `status_inherit(cmd): Result<i32, String>` | 执行并等待，继承标准流以实时显示子进程输出，返回退出码 |
 | `std.process` | `status(cmd): Result<i32, String>` | 执行并等待，丢弃输出，只返回退出码 |
 
@@ -552,14 +564,14 @@ fn main(): i32 {
 （比如 `vec.free(v)`）等于把缓冲区交出去，之后 `v` 不能再用 —— 编译器会拦住「两份都
 free」这种 double free。`free` 只还缓冲区，不会清空原结构体字段。
 
-`std.byte_vec` 示例：
+`std.bytes` 示例：
 
 ```text
-import std.byte_vec as bytes;
-import std.byte_vec.ByteVec;
+import std.bytes as bytes;
+import std.bytes.Bytes;
 
 fn main(): i32 {
-    let buffer: ByteVec = bytes.with_capacity(4);
+    let buffer: Bytes = bytes.with_capacity(4);
     buffer.extend("hello");
     buffer.push(33);
     print("{}\n", buffer.to_string());
@@ -567,10 +579,15 @@ fn main(): i32 {
 }
 ```
 
-`ByteVec` 容量不足时按倍数扩容。`clear()` 只将长度置零并保留容量；
+`Bytes` 容量不足时按倍数扩容。`clear()` 只将长度置零并保留容量；
 `free()` 后不能继续访问容器。`to_string()` 会复制当前字节，因此之后清空或修改
-`ByteVec` 不会改变已返回的字符串。`to_string()` 按 `ByteVec.len` 复制内容，所以包含 `0`
+`Bytes` 不会改变已返回的字符串。`to_string()` 按 `Bytes.len` 复制内容，所以包含 `0`
 字节的缓冲区也能转换；但用 C 风格 `%s` 输出时仍会在第一个 NUL 处停止。
+
+`Bytes` 不假设内容是文本：它没有 `char_at` / `is_valid_utf8` 这类字符方法。需要当文本
+用时显式转换，`to_string_validated()` 会校验 UTF-8 并在非法时返回 `Err`。外部写入
+（如 `net.receive_into`）走 `spare_capacity()` / `spare_ptr()` / `commit()`，给 C API
+的裸缓冲区走 `as_ptr()`。
 
 `std.string_builder` 示例：
 
@@ -588,7 +605,7 @@ fn main(): i32 {
 }
 ```
 
-`StringBuilder` 内部使用 `ByteVec`，接口和 `Vec` / `ByteVec` 一样分读写：
+`StringBuilder` 内部使用 `Bytes`，接口和 `Vec` / `Bytes` 一样分读写：
 `append()` / `append_byte()` / `clear()` 收 `&mut StringBuilder`，**写完不用再赋回变量**；
 `len()` / `to_string()` 收 `&StringBuilder`。泛型 `append<T>()` 会把整数、浮点数和 bool
 转成文本后追加，`to_string()` 返回独立快照。`free()` 仍然按值收 —— 它把内部缓冲区交还给
@@ -739,6 +756,12 @@ let loaded: Result<String, String> = fs.read_text("notes.txt");
 let notes: String = unwrap_or(loaded, "");
 ```
 
+处理任意二进制数据（图片、压缩包、协议报文）用 `Bytes` 版本：`read_binary` / `write_binary` /
+`append_binary` 是路径级接口，`read_into` / `read_bytes` / `read_all_bytes` / `write_bytes`
+是流式接口。它们直接读写裸字节，不经过字符串转换，所以内容里含 NUL 或非法 UTF-8 都没问题；
+需要当文本用时再显式 `bytes.to_string_validated()`。`read_text` / `write_text` 保持原样，
+不校验 UTF-8。
+
 模块导入、别名、递归加载和错误规则见 [module.md](module.md)。
 
 `std.io` 示例（标准输出、标准错误和终端控制）：
@@ -789,6 +812,8 @@ fn main(): i32 {
 ```text
 import std.net as net;
 import std.net.Socket;
+import std.bytes as bytes;
+import std.bytes.Bytes;
 
 fn main(): i32 {
     // 端口 0 交给内核挑一个空闲的，再用 local_port 取回来。
@@ -799,8 +824,8 @@ fn main(): i32 {
     let peer: Socket = unwrap(net.accept_from(&server));
 
     net.send_text(&client, "ping");
-    let buffer: [u8; 64] = [0; 64];
-    let count: i64 = net.receive(&peer, &buffer[0], 64);
+    let buffer: Bytes = bytes.new();
+    let count: i64 = net.receive_into(&peer, &mut buffer);
     print("got {} bytes\n", count);
 
     // 关闭是原地写回：fd 变成 -1，之后 is_open 立刻返回 false。
@@ -821,22 +846,25 @@ Windows 走 winsock（要先 `WSAStartup`、句柄是 64 位 `SOCKET`、关闭�
 
 - **`Socket` 实现了 `Drop`**：按值传参等于把句柄交出去，原变量之后不能再使用（编译器
   会拦）。所以读取类函数（`is_open` / `local_port` / `accept_from` / `receive` /
-  `send_text` / `send_bytes`）统一收 `&Socket`；`close_socket` 收 `&mut Socket` 并把
+  `receive_into` / `send_text` / `send_bytes`）统一收 `&Socket`；`close_socket` 收 `&mut Socket` 并把
   `fd` 置成 `-1`，关闭之后 `is_open` 立刻返回 false，重复关闭也安全。不写显式 close 也
   不会漏 fd：`Socket` 离开作用域时编译器会调用 `drop`（转发到 `close_socket`）。
   `net.live_socket_count()` 是配套的诊断接口，测试里用它断言句柄回到基线。
 - **全程阻塞，没有超时**。`accept_from` / `connect_to` / `receive` 都会一直等下去，
   需要超时得自己配非阻塞模式，本模块还没做。
 - **只认 IPv4 字面量，没有 DNS**。`"localhost"` 之类的域名会直接返回 `Err`。
-- **公开 API 用 `listen_on` / `accept_from` / `connect_to` / `receive` / `send_text` /
-  `close_socket`，刻意避开 `listen` / `accept` / `connect` / `recv` / `send` / `close`
-  这些通用名**，用户自己的代码仍能自由使用这些名字。
+- **公开 API 用 `listen_on` / `accept_from` / `connect_to` / `receive` / `receive_into` /
+  `send_text` / `close_socket`，刻意避开 `listen` / `accept` / `connect` / `recv` / `send` /
+  `close` 这些通用名**，用户自己的代码仍能自由使用这些名字。
 
 `receive` 收到的是裸字节，直接写进调用方给的缓冲区，不经过 Runtime 的「字节转字符串」，
 所以内容里含 NUL 也不会终止程序；配 `send_bytes` 就能把收到的内容原样回显或转发。要发
 字符串用 `send_text`。两者都不保证把数据一次发完，返回值小于请求长度时调用方要自己接着发
 剩下的部分（`send_bytes` 目前没有提供自动重发的 `send_all`，调用方可以用指针算术
 `buf + sent` 切出后半段继续发）。
+
+`receive_into` 是 `Bytes` 版本：收到的字节追加到缓冲区末尾，容量不够自动扩容，调用方
+不用自己准备定长数组。`send_bytes` 收 `&Bytes`，和 `receive_into` 配对即可原样回显。
 
 `std.process` 示例（不带 shell 起子进程，分别捕获 stdout / stderr）：
 
@@ -1039,9 +1067,9 @@ Parser 的降级和「忘了写括号」的诊断都从那张表取，不用再�
 - `format_f64` 通过 Runtime 调用 C 库的十进制转换（`__tap_format_f64`），是 `std.parse`
   里唯一不纯 tap 的函数：精确的十进制展开需要大整数算法。
 - 内建数组是固定长度类型，没有动态数组字面量；需要可变长度容器请用 `std.vec`（泛型）
-  或 `std.byte_vec`。字符串数组用 `Vec<String>`，`std.env.args()` / `vars()` 就返回它。
+  或 `std.bytes`。字符串数组用 `Vec<String>`，`std.env.args()` / `vars()` 就返回它。
 - 拥有资源的类型（`impl Drop`）离开作用域会自动析构（按 `drop` / `free` / `close` 找析构函数），
-  `Vec` / `ByteVec` / `File` / `Dir` / `Socket` 都实现了 `Drop`，不必手写 `free`。
+  `Vec` / `Bytes` / `File` / `Dir` / `Socket` 都实现了 `Drop`，不必手写 `free`。
   `Vec.free` 会逐个析构元素，`Vec<String>` / `Vec<Vec<T>>` 不会留下内层缓冲区。
 - `std.net` 只有 TCP over IPv4，且全程阻塞、没有超时；域名解析、UDP、非阻塞模式和
   `send_all` 都还没有。

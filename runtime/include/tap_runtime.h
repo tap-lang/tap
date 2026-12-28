@@ -154,8 +154,13 @@ TAP_RUNTIME_API void *__tap_file_open(const String *path, const String *mode);
 TAP_RUNTIME_API int32_t __tap_file_is_open(void *handle);
 // 读取最多 count 个字节；返回 Runtime 管理的字符串，末尾或失败时为空串。
 TAP_RUNTIME_API void __tap_file_read(String *out, void *handle, uint64_t count);
+// 读取最多 count 个字节写进调用方缓冲区（不经过字符串分配）；
+// 返回实际读到的字节数，已到末尾或读取失败返回 0，句柄无效返回 -1。
+TAP_RUNTIME_API int64_t __tap_file_read_into(void *handle, uint8_t *buffer, uint64_t count);
 // 写入字符串的全部字节；返回实际写入的字节数，失败返回 -1。
 TAP_RUNTIME_API int64_t __tap_file_write(void *handle, const String *data);
+// 写入裸字节缓冲区（不要求 NUL 结尾）；返回实际写入的字节数，失败返回 -1。
+TAP_RUNTIME_API int64_t __tap_file_write_bytes(void *handle, const uint8_t *data, uint64_t length);
 // 关闭文件；成功返回 0。
 TAP_RUNTIME_API int32_t __tap_file_close(void *handle);
 // 是否已读到文件末尾；句柄无效时返回 0。
@@ -268,6 +273,12 @@ TAP_RUNTIME_API int32_t __tap_process_status(void *handle);
 // 捕获到的 stdout / stderr；继承模式或句柄无效时返回空串。
 TAP_RUNTIME_API void __tap_process_stdout(String *out, void *handle);
 TAP_RUNTIME_API void __tap_process_stderr(String *out, void *handle);
+// 捕获到的 stdout / stderr 的字节数；句柄无效返回 0。
+TAP_RUNTIME_API uint64_t __tap_process_stdout_length(void *handle);
+TAP_RUNTIME_API uint64_t __tap_process_stderr_length(void *handle);
+// 把捕获到的 stdout / stderr 复制进调用方缓冲区，返回实际复制的字节数。
+TAP_RUNTIME_API uint64_t __tap_process_stdout_into(void *handle, uint8_t *buffer, uint64_t capacity);
+TAP_RUNTIME_API uint64_t __tap_process_stderr_into(void *handle, uint8_t *buffer, uint64_t capacity);
 // 释放整份结果；句柄随即可失效。成功返回 0。
 TAP_RUNTIME_API int32_t __tap_process_free(void *handle);
 

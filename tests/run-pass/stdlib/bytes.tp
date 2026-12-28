@@ -1,9 +1,9 @@
-import std.byte_vec as bytes;
-import std.byte_vec.ByteVec;
+import std.bytes as bytes;
+import std.bytes.Bytes;
 import std.io.printf;
 
 fn main(): i32 {
-    let buffer: ByteVec = bytes.with_capacity(1);
+    let buffer: Bytes = bytes.with_capacity(1);
     buffer.extend("hello");
     buffer.push(32);
     buffer.extend("tap");
@@ -18,6 +18,37 @@ fn main(): i32 {
 
     buffer.extend("reset");
     printf("%s\n", buffer.to_string());
+
+    // from_string：复制文本为独立缓冲区。
+    let copied: Bytes = bytes.from_string("tap");
+    printf("copy=%llu %s\n", copied.len(), copied.to_string());
+
+    // to_string_validated：合法 UTF-8 通过，非法字节返回 Err。
+    let valid: Result<String, String> = bytes.to_string_validated(&copied);
+    match (valid) {
+        Result.Ok(text) => { printf("valid=1 %s\n", text); }
+        Result.Err(reason) => { printf("valid=0 %s\n", reason); }
+    }
+
+    let bad: Bytes = bytes.new();
+    bad.push(255);
+    let invalid: Result<String, String> = bytes.to_string_validated(&bad);
+    match (invalid) {
+        Result.Ok(text) => { printf("invalid=0\n"); }
+        Result.Err(reason) => { printf("invalid=1 %s\n", reason); }
+    }
+
+    // spare_ptr + commit：外部写入的字节计入长度。
+    let room: Bytes = bytes.with_capacity(8);
+    printf("spare=%llu\n", bytes.spare_capacity(&room));
+    let p: *u8 = bytes.spare_ptr(&mut room);
+    p[0] = 65;
+    p[1] = 66;
+    bytes.commit(&mut room, 2);
+    printf("committed=%llu %s\n", room.len(), room.to_string());
+
+    // as_ptr：给 C API 用的裸缓冲区指针。
+    printf("ptr_ok=%d\n", bytes.as_ptr(&room) != null);
     return buffer.free();
 }
 
@@ -27,6 +58,12 @@ fn main(): i32 {
 72 32 Hello tap
 0 16 Hello tap
 reset
+copy=3 tap
+valid=1 tap
+invalid=1 invalid UTF-8
+spare=8
+committed=2 AB
+ptr_ok=1
 - .exit
 0
 -- */

@@ -224,7 +224,7 @@ static void emit_drop_enum_payloads(CodeGenContext *context, LLVMValueRef addres
 // 释放一个槽位持有的全部资源：String 引用计数、owned 结构体的析构、聚合的递归。
 //
 // owned 结构体只要找到了自己的析构函数就整体交给它，不再往下递归 —— 否则
-// `StringBuilder { buffer: ByteVec }` 会先被字段释放一次、再被 `free` 释放一次。
+// `StringBuilder { buffer: Bytes }` 会先被字段释放一次、再被 `free` 释放一次。
 void emit_drop_slot_ex(CodeGenContext *context, LLVMValueRef address,
                               const VarTypeNode *type, int skip_owned,
                               const unsigned char *moved_fields) {

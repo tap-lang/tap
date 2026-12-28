@@ -1,0 +1,43 @@
+// std.process：output_bytes() 捕获原始字节；含 NUL 和 0xFF 的输出不会丢数据。
+import std.process as proc;
+import std.process.Command;
+import std.process.OutputBytes;
+import std.vec as vec;
+import std.vec.Vec;
+import std.io.printf;
+
+fn main(): i32 {
+    let values: Vec<String> = vec.new<String>();
+    values.push("-c");
+    // sh 的 printf 按八进制展开：\141=a \000=NUL \377=0xFF \143=c
+    values.push("printf '\\141\\000\\377\\143'");
+
+    let command: Command = proc.new("sh");
+    command = proc.args(command, values);
+
+    let result: Result<OutputBytes, String> = proc.output_bytes(command);
+    match (result) {
+        Result.Ok(value) => {
+            printf("status=%d\n", value.status);
+            printf("len=%llu\n", value.stdout.len());
+            printf("bytes=%d %d %d %d\n",
+                value.stdout.get(0), value.stdout.get(1),
+                value.stdout.get(2), value.stdout.get(3));
+            printf("stderr_len=%llu\n", value.stderr.len());
+        }
+        Result.Err(reason) => {
+            printf("error=%s\n", reason);
+        }
+    }
+    return 0;
+}
+
+/** -- test
+- .stdout
+status=0
+len=4
+bytes=97 0 255 99
+stderr_len=0
+- .exit
+0
+-- */
