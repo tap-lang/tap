@@ -1410,15 +1410,16 @@ LLVMValueRef generate_index_address(
     // 切片下标单独走：`&[T]` / `&mut [T]` 是胖指针 `{ptr, len}`，既不是定长数组
     // （长度是常量）也不是裸指针（不做检查），长度要在运行时从结构体里读。
     if (index_expression->array) {
-        VarTypeNode *base_type =
-            expression_full_type(context, index_expression->array);
+        // expression_full_type 会把结果顺手缓存进节点的 resolved_type，返回值是
+        // 调用方拥有的克隆。这里只借缓存那份：element_type_out 借出去的是切片类型
+        // 里的 element_type，如果指向刚释放的克隆，调用方随后读它就会踩到悬垂指针
+        // （表现为下标结果被读成别的宽度，IR 校验报 add 两边类型不一致）。
+        free_ast((ASTNode *)expression_full_type(context, index_expression->array));
+        const VarTypeNode *base_type = index_expression->array->resolved_type;
         if (base_type && base_type->is_slice) {
-            LLVMValueRef address = generate_slice_index_address(
+            return generate_slice_index_address(
                 context, index_expression, base_type, element_type_out);
-            free_ast((ASTNode *)base_type);
-            return address;
         }
-        free_ast((ASTNode *)base_type);
     }
 
     LLVMValueRef array_address = NULL;
