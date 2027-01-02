@@ -2271,6 +2271,257 @@ static int is_pointer_builtin_value_method(const char *name) {
            strcmp(name, "atomic_compare_exchange") == 0;
 }
 
+// 拆 `Type.method` / `mod.Type.method` 调用名：类型限定里的模块前缀（含结尾 '.'）、
+// 类型名段、方法名。没有点号或某段为空返回 0。
+static int split_associated_call_name(const char *name,
+                                      const char **qualifier,
+                                      size_t *qualifier_length,
+                                      const char **type_name,
+                                      size_t *type_length,
+                                      const char **method_name,
+                                      size_t *method_length) {
+    if (!name) return 0;
+    const char *last_dot = strrchr(name, '.');
+    if (!last_dot || last_dot == name || !last_dot[1]) return 0;
+    const char *type_begin = name;
+    for (const char *p = name; p < last_dot; p++) {
+        if (*p == '.') type_begin = p + 1;
+    }
+    if (type_begin >= last_dot) return 0;
+    *qualifier = name;
+    *qualifier_length = (size_t)(type_begin - name);
+    *type_name = type_begin;
+    *type_length = (size_t)(last_dot - type_begin);
+    *method_name = last_dot + 1;
+    *method_length = strlen(last_dot + 1);
+    return 1;
+}
+
+// 关联函数在**这个调用点**是否可见：和 Codegen 的 method_visible_at 同一套规则
+// （impl 方法脱糖成顶层函数，不走模块导出表，pub 只能在这里自己核对）。
+static int associated_visible_at(const FunctionNode *function,
+                                 const FunctionCallNode *call) {
+    if (!function || !call) return 1;
+    if (function->is_pub) return 1;
+    if (!function->filename || !call->filename) return 1;
+    return strcmp(function->filename, call->filename) == 0;
+}
+
+// 这个函数是不是某个 impl 块里定义的方法（含关联函数）。
+//
+// 只看名字里的 `$类型` 形状不够：泛型自由函数实例化后也叫 `name$类型实参`
+// （`identity$Point`），会和 `方法名$目标类型` 撞形状。impl 表里有引用才算数。
+static int function_belongs_to_impl(ProgramNode *program,
+                                    const FunctionNode *function) {
+    for (ASTNode *node = program ? program->impls : NULL; node; node = node->next) {
+        ImplNode *impl_node = (ImplNode *)node;
+        for (ImplMethodLink *link = impl_node->methods; link; link = link->next) {
+            if (link->function == function) return 1;
+        }
+    }
+    return 0;
+}
+
+// 找 `Type.method(...)` 对应的关联函数：impl 里没有 self 的函数，脱糖名为
+// `method$Type`（泛型 impl 的模板再带 type_params）。
+//
+// 带 self 的实例方法不在此列；类型限定既可能是裸类型名（`Point.origin`），也可能是
+// 模块限定后的类型段（`__tap_module_0.Vec.new`）。函数名和调用名的模块前缀必须一致，
+// 免得两个模块里的同名类型的关联函数互相串台。
+static FunctionNode *find_associated_function_symbol(
+    GenericContext *context, const FunctionCallNode *call, int include_private) {
+    if (!context || !context->program || call->receiver) return NULL;
+    const char *qualifier = NULL;
+    const char *type_name = NULL;
+    const char *method_name = NULL;
+    size_t qualifier_length = 0;
+    size_t type_length = 0;
+    size_t method_length = 0;
+    if (!split_associated_call_name(call->name, &qualifier, &qualifier_length,
+                                    &type_name, &type_length,
+                                    &method_name, &method_length)) {
+        return NULL;
+    }
+
+    unsigned argument_count = 0;
+    for (ASTNode *argument = call->arguments; argument; argument = argument->next) {
+        argument_count++;
+    }
+    FunctionNode *generic_fallback = NULL;
+    for (ASTNode *node = context->program->functions; node; node = node->next) {
+        if (node->type != NODE_FUNCTION) continue;
+        FunctionNode *function = (FunctionNode *)node;
+        if (!function->name) continue;
+        if (!function_belongs_to_impl(context->program, function)) continue;
+        if (!include_private && !associated_visible_at(function, call)) continue;
+        // 带 self 的是实例方法，不能按无接收者的关联函数调用。
+        if (function->params &&
+            strcmp(((IdentifierNode *)function->params)->name, "self") == 0) {
+            continue;
+        }
+        const char *dot = strrchr(function->name, '.');
+        size_t name_qualifier_length = dot ? (size_t)(dot + 1 - function->name) : 0;
+        if (name_qualifier_length != qualifier_length) continue;
+        if (qualifier_length > 0 &&
+            strncmp(function->name, qualifier, qualifier_length) != 0) {
+            continue;
+        }
+        const char *base = dot ? dot + 1 : function->name;
+        if (strncmp(base, method_name, method_length) != 0 ||
+            base[method_length] != '$') {
+            continue;
+        }
+        const char *impl_type = base + method_length + 1;
+        if (strncmp(impl_type, type_name, type_length) != 0) continue;
+        // 模板名 / 非泛型关联函数名都以类型名结尾：带 `$` 后缀的是已经单态化的实例。
+        if (impl_type[type_length] != '\0') continue;
+
+        unsigned parameter_count = 0;
+        for (ASTNode *parameter = function->param_types; parameter;
+             parameter = parameter->next) {
+            parameter_count++;
+        }
+        if (function->type_params) {
+            // 泛型模板的实参/实参个数在特化时核对，先记下来。
+            if (!generic_fallback) generic_fallback = function;
+            continue;
+        }
+        if (parameter_count == argument_count) return function;
+    }
+    return generic_fallback;
+}
+
+// 特化泛型关联函数调用（`Vec.new<i64>()` / `let v: Vec<i64> = Vec.new()`）：
+// 绑定逻辑和自由泛型函数的 specialize_call 同一套，只是没有接收者，实参从第一个
+// 形参开始对。调用名改写成单态化后的真实函数名（`__tap_module_0.new$Vec$i64`），
+// Codegen 直接按名字就能找到。
+static FunctionNode *specialize_associated_call(GenericContext *context,
+                                                FunctionCallNode *call,
+                                                FunctionNode *template,
+                                                const VarTypeNode *expected) {
+    const char *display = tap_strip_module_prefix(call->name);
+    unsigned type_param_count = node_count(template->type_params);
+    unsigned explicit_count = node_count(call->type_arguments);
+    if (explicit_count > 0 && explicit_count != type_param_count) {
+        generic_call_error(call,
+            "generic function type argument count mismatch for '%s'", display);
+    }
+    unsigned argument_count = 0;
+    for (ASTNode *argument = call->arguments; argument; argument = argument->next) {
+        argument_count++;
+    }
+    unsigned parameter_count = 0;
+    for (ASTNode *parameter = template->param_types; parameter;
+         parameter = parameter->next) {
+        parameter_count++;
+    }
+    if (argument_count != parameter_count) {
+        generic_call_error(call,
+            "generic function argument count mismatch for '%s'", display);
+    }
+
+    TypeBinding *bindings = NULL;
+    ASTNode *type_param = template->type_params;
+    ASTNode *type_argument = call->type_arguments;
+    while (type_param && type_argument) {
+        if (!bind_type(&bindings, ((IdentifierNode *)type_param)->name,
+                       (VarTypeNode *)type_argument)) {
+            generic_call_error(call,
+                "conflicting generic type arguments for '%s'", display);
+        }
+        type_param = type_param->next;
+        type_argument = type_argument->next;
+    }
+
+    ASTNode *argument = call->arguments;
+    ASTNode *parameter_type = template->param_types;
+    while (argument && parameter_type) {
+        VarTypeNode *actual = process_expression(context, argument, NULL);
+        if (!actual || !unify_type(template, (VarTypeNode *)parameter_type,
+                                   actual, &bindings, 0)) {
+            free_ast((ASTNode *)actual);
+            generic_call_error(call,
+                "cannot infer compatible generic arguments for '%s'", display);
+        }
+        free_ast((ASTNode *)actual);
+        argument = argument->next;
+        parameter_type = parameter_type->next;
+    }
+
+    if (expected && template->return_type) {
+        unify_type(template, template->return_type, expected, &bindings, 1);
+    }
+    for (ASTNode *node = template->type_params; node; node = node->next) {
+        const char *name = ((IdentifierNode *)node)->name;
+        if (!find_binding(bindings, name)) {
+            generic_call_error(call,
+                "cannot infer generic type parameter '%s'", name);
+        }
+    }
+    check_type_bounds(context, call, template, bindings);
+
+    char *name = specialized_name(template, bindings);
+    FunctionNode *specialized = tap_find_function(context->program, name);
+    if (!specialized) {
+        specialized = instantiate_function(template, bindings, name);
+        materialize_function(context, specialized);
+        add_function(context->program, specialized);
+    }
+    free(call->name);
+    call->name = strdup(name);
+    free(name);
+    free_ast(call->type_arguments);
+    call->type_arguments = NULL;
+    free_bindings(bindings);
+    return specialized;
+}
+
+// 关联函数调用没命中时给出可读诊断：
+//   * 存在同名的私有关联函数 → 提示加 pub（和实例方法的私有诊断口径一致）；
+//   * 类型是结构体但确实没有这个关联函数 → 「类型没有关联函数」，别让调用一路落到
+//     Codegen 变成含糊的 struct expression type mismatch。
+// 枚举的 `E.Variant(...)` 构造不在这里报：类型名在 tap_find_struct 里查不到。
+static void report_unresolved_associated(GenericContext *context,
+                                         const FunctionCallNode *call) {
+    const char *qualifier = NULL;
+    const char *type_name = NULL;
+    const char *method_name = NULL;
+    size_t qualifier_length = 0;
+    size_t type_length = 0;
+    size_t method_length = 0;
+    if (!split_associated_call_name(call->name, &qualifier, &qualifier_length,
+                                    &type_name, &type_length,
+                                    &method_name, &method_length)) {
+        return;
+    }
+    FunctionNode *hidden = find_associated_function_symbol(context, call, 1);
+    if (hidden) {
+        report_error_at(call->filename, call->line, call->column,
+                        "associated function '%.*s' of type '%.*s' is private; "
+                        "add 'pub' to its declaration",
+                        (int)method_length, method_name,
+                        (int)type_length, type_name);
+    }
+
+    // 完整类型符号 = 调用名去掉最后一段（`__tap_module_0.Vec` / `Point`）。
+    size_t full_length = (size_t)(type_name - call->name) + type_length;
+    char *full_name = (char *)malloc(full_length + 1);
+    if (!full_name) return;
+    memcpy(full_name, call->name, full_length);
+    full_name[full_length] = '\0';
+    // 预置的枚举类型（Result / Option）也在 program->structs 里登记了一份壳，
+    // 必须把枚举排除掉，否则 `Result.Ok(x)` 这类变体构造会被误报成缺少关联函数。
+    int is_struct = tap_find_struct(context->program, full_name) != NULL &&
+                    tap_find_enum(context->program, full_name) == NULL;
+    free(full_name);
+    if (is_struct) {
+        report_error_at(call->filename, call->line, call->column,
+                        "type '%.*s' has no associated function '%.*s'",
+                        (int)type_length, type_name,
+                        (int)method_length, method_name);
+    }
+}
+
 static VarTypeNode *process_call(GenericContext *context,
                                  FunctionCallNode *call,
                                  const VarTypeNode *expected) {
@@ -2296,6 +2547,23 @@ static VarTypeNode *process_call(GenericContext *context,
         function = specialize_method_call(context, call, expected);
         if (function) return tap_type_clone(function->return_type);
         function = find_non_generic_method(context, call);
+        if (!function) {
+            FunctionNode *associated =
+                find_associated_function_symbol(context, call, 0);
+            if (associated && associated->type_params) {
+                function = specialize_associated_call(context, call, associated, expected);
+                return tap_type_clone(function->return_type);
+            }
+            if (associated) {
+                // 非泛型关联函数（`Counter.zero()` → `zero$Counter`）：把调用名改成
+                // 脱糖后的真实函数名，实参处理和返回类型推断走普通函数路径。
+                free(call->name);
+                call->name = strdup(associated->name);
+                function = associated;
+            } else if (!call->receiver) {
+                report_unresolved_associated(context, call);
+            }
+        }
     }
     if (call->type_arguments) {
         // `a < b > (c)` 的 token 序列和泛型调用 `a<b>(c)` 相同，会被 Parser 的前瞻

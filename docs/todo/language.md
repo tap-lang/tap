@@ -46,8 +46,10 @@
 [`tests/compile-fail/traits/inherent_method_is_not_a_trait.tp`](../../tests/compile-fail/traits/inherent_method_is_not_a_trait.tp)。
 语法说明见 [`../data-types.md`](../data-types.md#固有-impl没有-trait-的-impl)。
 
-**没跟着解决的**：没有接收者的关联函数（`fn new(): Point`）仍然不能通过 `Point.new()` 调用
-—— 缺的是调用语法，和 impl 有没有 trait 无关。
+**关联函数（没接收者的 `fn new(): Point`）**：已支持 `Point.new()` 调用（2027-01-02），
+含泛型 impl 的关联函数（`Vec.new<i32>()`）。实现分布在单态化（`generics.c` 按「类型名 +
+方法名」找 `方法名$类型名` 模板并特化、改写调用名）与 Codegen（非泛型关联调用的兜底查找、
+私有/缺失诊断），语法说明见 [`../data-types.md`](../data-types.md#固有-impl没有-trait-的-impl)。
 
 ### 当初什么表现
 

@@ -1,0 +1,24 @@
+// 类型上没有这个关联函数：直接报「type ... has no associated function」，
+// 不要落到后面变成含糊的 struct expression type mismatch。
+struct Counter {
+    value: i32,
+}
+
+impl Counter {
+    fn zero(): Counter {
+        return Counter { value: 0 };
+    }
+}
+
+fn main(): i32 {
+    let c: Counter = Counter.nope();
+    return 0;
+}
+
+/** -- test
+- .stderr
+error: type 'Counter' has no associated function 'nope'
+--> tests/compile-fail/types/associated_function_missing.tp:14:22
+- .exit
+1
+-- */

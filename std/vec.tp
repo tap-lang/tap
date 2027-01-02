@@ -26,6 +26,14 @@ pub fn with_capacity<T>(capacity: uint): Vec<T> {
     };
 }
 
+// 关联函数形态的构造器：`Vec.new<i32>()` / `let v: Vec<i32> = Vec.new()`，
+// 和自由函数 `vec.new<T>()` 等价（泛型 impl 的关联函数由单态化阶段按调用点特化）。
+impl Vec<T> {
+    pub fn new(): Vec<T> {
+        return with_capacity<T>(8);
+    }
+}
+
 // 返回当前保存的元素数量。
 pub fn len<T>(vec: &Vec<T>): uint {
     return vec.len;

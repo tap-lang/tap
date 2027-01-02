@@ -12,9 +12,11 @@ struct Buffer {
     len: uint,
 }
 
-// 没有接收者的关联函数还不能用 `Buffer.make()` 调用（缺调用语法），所以用自由函数。
-fn make_buffer(len: uint): Buffer {
-    return Buffer { data: memory.malloc<i32>(sizeof(i32) * len), len: len };
+// 关联函数形态的构造器（`Buffer.make(8)`），不需要隐式接收者。
+impl Buffer {
+    fn make(len: uint): Buffer {
+        return Buffer { data: memory.malloc<i32>(sizeof(i32) * len), len: len };
+    }
 }
 
 impl Drop for Buffer {
@@ -28,7 +30,7 @@ impl Drop for Buffer {
 fn main(): i32 {
     let base: uint = memory.live_alloc_count();
     for (let i: i32 = 0; i < 10; i++) {
-        let buffer: Buffer = make_buffer(8);
+        let buffer: Buffer = Buffer.make(8);
     }
     printf("leaked=%lld\n", memory.live_alloc_count() as i64 - base as i64);
     return 0;
