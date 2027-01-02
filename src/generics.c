@@ -508,6 +508,10 @@ static ASTNode *clone_expression(ASTNode *source, FunctionNode *template,
                 add_type_argument(copy, substitute_type(
                     template, (VarTypeNode *)type, bindings));
             }
+            for (ASTNode *type = call->enum_type_arguments; type; type = type->next) {
+                append_type_argument(&copy->enum_type_arguments, substitute_type(
+                    template, (VarTypeNode *)type, bindings));
+            }
             copy->arguments = clone_expression_list(
                 call->arguments, template, bindings);
             copy->forwards_variadic = call->forwards_variadic;
@@ -2401,7 +2405,18 @@ static FunctionNode *specialize_associated_call(GenericContext *context,
                                                 const VarTypeNode *expected) {
     const char *display = tap_strip_module_prefix(call->name);
     unsigned type_param_count = node_count(template->type_params);
-    unsigned explicit_count = node_count(call->type_arguments);
+    if (call->type_arguments && call->enum_type_arguments) {
+        generic_call_error(call,
+            "cannot specify generic type arguments on both the type and function '%s'",
+            display);
+    }
+    // 显式类型实参两种写法：
+    //   * `Vec.new<i64>()` → call->type_arguments
+    //   * `Vec<i64>.new()` → Parser 把它存进 call->enum_type_arguments（原本给
+    //     `Enum<T>.Variant` 用），这里按 impl 类型实参消费，不能静默丢掉。
+    ASTNode *explicit_arguments = call->enum_type_arguments
+        ? call->enum_type_arguments : call->type_arguments;
+    unsigned explicit_count = node_count(explicit_arguments);
     if (explicit_count > 0 && explicit_count != type_param_count) {
         generic_call_error(call,
             "generic function type argument count mismatch for '%s'", display);
@@ -2422,7 +2437,7 @@ static FunctionNode *specialize_associated_call(GenericContext *context,
 
     TypeBinding *bindings = NULL;
     ASTNode *type_param = template->type_params;
-    ASTNode *type_argument = call->type_arguments;
+    ASTNode *type_argument = explicit_arguments;
     while (type_param && type_argument) {
         if (!bind_type(&bindings, ((IdentifierNode *)type_param)->name,
                        (VarTypeNode *)type_argument)) {
@@ -2472,6 +2487,8 @@ static FunctionNode *specialize_associated_call(GenericContext *context,
     free(name);
     free_ast(call->type_arguments);
     call->type_arguments = NULL;
+    free_ast(call->enum_type_arguments);
+    call->enum_type_arguments = NULL;
     free_bindings(bindings);
     return specialized;
 }
@@ -2557,6 +2574,11 @@ static VarTypeNode *process_call(GenericContext *context,
             if (associated) {
                 // 非泛型关联函数（`Counter.zero()` → `zero$Counter`）：把调用名改成
                 // 脱糖后的真实函数名，实参处理和返回类型推断走普通函数路径。
+                if (call->enum_type_arguments) {
+                    generic_call_error(call,
+                        "associated function '%s' is not generic",
+                        tap_strip_module_prefix(call->name));
+                }
                 free(call->name);
                 call->name = strdup(associated->name);
                 function = associated;

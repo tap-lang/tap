@@ -1,0 +1,23 @@
+// 非泛型关联函数不能写类型实参：`Counter<i32>.zero()` 应报错，不能静默忽略。
+struct Counter {
+    value: i32,
+}
+
+impl Counter {
+    fn zero(): Counter {
+        return Counter { value: 0 };
+    }
+}
+
+fn main(): i32 {
+    let c: Counter = Counter<i32>.zero();
+    return c.value;
+}
+
+/** -- test
+- .stderr
+error: associated function 'Counter.zero' is not generic
+--> tests/compile-fail/types/associated_function_type_args.tp:13:22
+- .exit
+1
+-- */

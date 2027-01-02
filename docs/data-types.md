@@ -1025,7 +1025,8 @@ let b: Point = Point.at(3, 4);
   （没有 self 可传）；跨模块同样受 `pub` 可见性约束。
 - 类型名可以带模块限定（`http.Response.new()`），取最后一段和 impl 的目标类型比较。
 - 泛型 impl 的关联函数同样支持（`impl Vec<T> { pub fn new(): Vec<T> }`）：调用点按
-  显式泛型实参（`Vec.new<i32>()`）或期望类型 / 实参推断 `T`，单态化成 `new$Vec$i32`。
+  显式泛型实参（`Vec.new<i32>()` 或 `Vec<i32>.new()`）或期望类型 / 实参推断 `T`，
+  单态化成 `new$Vec$i32`。两种显式写法不能同时出现。
   标准库的 `Vec` 提供关联函数形态的 `Vec.new<T>()`，和自由函数 `vec.new<T>()` 等价。
   约束与普通泛型函数一致（推断不出 `T` 时报 `cannot infer generic type parameter`）。
 

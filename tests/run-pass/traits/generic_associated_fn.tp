@@ -31,7 +31,19 @@ fn main(): i32 {
     vec.push(&mut flags, true);
     printf("%d %d %d\n", vec.len(&numbers), numbers.get(0), numbers.get(1));
     printf("%d\n", vec.len(&flags));
+
+    // 类型名上的显式泛型实参 `Vec<i64>.new()`：不再被静默丢弃，能直接推出 T。
+    let typed = Vec<i64>.new();
+    typed.push(5);
+    printf("%d %d\n", typed.len(), typed.get(0));
+    printf("%d\n", build_numbers<i32>().get(0));
     return 0;
+}
+
+fn build_numbers<T>(): Vec<i64> {
+    let v: Vec<i64> = Vec<i64>.new();
+    v.push(9);
+    return v;
 }
 
 /** -- test
@@ -39,6 +51,8 @@ fn main(): i32 {
 7 hi
 2 10 20
 1
+1 5
+9
 - .exit
 0
 -- */
