@@ -1,0 +1,63 @@
+// std.fs 的递归目录操作：make_dir_all 逐级建目录、remove_dir_all 连内容一起删。
+//
+// 两个平台都跑：路径一律写 '/'（Win32 API 同样认），不需要按平台分叉。
+import std.fs as fs;
+import std.io.printf;
+
+fn main(): i32 {
+    let root: String = "std_fs_tree.tmp";
+    // 上一轮中断留下的残骸先清掉（不存在返回 -1，忽略）。
+    fs.remove_dir_all(root);
+
+    // 中间几级都不存在，一次建出来。
+    let nested: String = root + "/a/b/c";
+    printf("make_all=%d\n", fs.make_dir_all(nested));
+    printf("a=%d b=%d c=%d\n", fs.is_dir(root + "/a"),
+           fs.is_dir(root + "/a/b"), fs.is_dir(nested));
+    // 已经存在：再建一次仍然算成功。
+    printf("again=%d\n", fs.make_dir_all(nested));
+    // 末尾带分隔符也认。
+    printf("trailing=%d\n", fs.make_dir_all(root + "/a/b/"));
+
+    // 建出来的每一级都能正常写文件。
+    printf("write=%lld\n", fs.write_text(nested + "/file.txt", "hi"));
+    printf("write2=%lld\n", fs.write_text(root + "/top.txt", "yo"));
+
+    // 路径是普通文件时不能当成目录：make_dir 和 make_dir_all 都得说失败。
+    printf("make_on_file=%d\n", fs.make_dir(root + "/top.txt"));
+    printf("make_all_on_file=%d\n", fs.make_dir_all(root + "/top.txt"));
+
+    // 路径是普通文件时 remove_dir_all 只删这个文件，不动所在目录。
+    printf("remove_file=%d\n", fs.remove_dir_all(root + "/top.txt"));
+    printf("file_gone=%d\n", fs.exists(root + "/top.txt"));
+    printf("still_dir=%d\n", fs.is_dir(root));
+
+    // 递归删除：剩下的文件和各级目录一起清掉。
+    printf("remove_all=%d\n", fs.remove_dir_all(root));
+    printf("gone=%d\n", fs.exists(root));
+    printf("is_dir=%d\n", fs.is_dir(root));
+    // 已经不在的路径返回 -1（和 remove / remove_entry 一致）。
+    printf("remove_again=%d\n", fs.remove_dir_all(root));
+    return 0;
+}
+
+/** -- test
+- .stdout
+make_all=0
+a=1 b=1 c=1
+again=0
+trailing=0
+write=2
+write2=2
+make_on_file=-1
+make_all_on_file=-1
+remove_file=0
+file_gone=0
+still_dir=1
+remove_all=0
+gone=0
+is_dir=0
+remove_again=-1
+- .exit
+0
+-- */

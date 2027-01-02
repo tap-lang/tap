@@ -1,5 +1,6 @@
 #include "run_internal.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -598,11 +599,39 @@ static int find_msvc_lld_link(char *linker_path, size_t linker_path_size,
 }
 #endif
 
+// 输出文件打不开写权限？最常见的两种原因：Windows 上 exe 正在运行（映像被锁住、
+// 不允许覆盖），或者文件是只读的。链接器只会丢一句 cannot open output file，
+// 这里补一条能照着做的提示。返回 1 表示打印了提示。
+static int report_locked_output_file(const char *path) {
+    if (!path || !path[0]) return 0;
+    FILE *probe = fopen(path, "r+b");
+    if (probe) {
+        fclose(probe);
+        return 0;
+    }
+#ifdef _WIN32
+    int locked = errno == EACCES;
+#else
+    // Windows 不允许覆盖运行中的 exe；POSIX 一般允许替换正在运行的可执行文件，
+    // 写一个被映射为可执行映像的文件会得到 ETXTBSY。
+    int locked = errno == EACCES || errno == ETXTBSY;
+#endif
+    if (!locked) return 0;
+    fprintf(stderr,
+        "note: output file '%s' cannot be written; it may be in use by a running process\n",
+        path); // 中文：输出文件写不进去，可能正被运行中的进程占用
+    fprintf(stderr,
+        "note: close the program using it (or check its permissions) and build again\n");
+    return 1;
+}
+
 // 链接失败时补一句能照着做的提示。链接器自己只会说 `cannot find -lsqlite3`，
 // 不会告诉你下一步该干什么。
-static void report_link_failure(int status, const LinkOptions *link_options) {
+static void report_link_failure(int status, const LinkOptions *link_options,
+                                const char *exe_file) {
     fprintf(stderr, "link failed with linker exit code: %d\n", status); // 中文：链接失败，链接器退出码
 
+    if (report_locked_output_file(exe_file)) return;
     if (link_options_is_empty(link_options)) return;
 
     int has_library = 0;
@@ -934,7 +963,8 @@ static void push_link_options_cygwin(LinkArgv *argv, const LinkOptions *options,
 #endif
 
 // 参数拼完之后统一回显、执行、报错。Linux 直连分支和驱动分支共用这一段。
-static int finish_link(LinkArgv *argv, const LinkOptions *link_options) {
+static int finish_link(LinkArgv *argv, const LinkOptions *link_options,
+                       const char *exe_file) {
     int failed = argv->failed;
     int link_status = 1;
     if (!failed) {
@@ -944,7 +974,7 @@ static int finish_link(LinkArgv *argv, const LinkOptions *link_options) {
     link_argv_free(argv);
     if (failed) return 1;
     if (link_status != 0) {
-        report_link_failure(link_status, link_options);
+        report_link_failure(link_status, link_options, exe_file);
         return 1;
     }
     return 0;
@@ -1173,7 +1203,7 @@ int link_object_file(const char *object_file, const char *exe_file, int static_l
         // 驱动写法：`-Wl,` 必须保留前缀，不能按直连那样拆成裸参数。
         push_link_options_driver(&argv, link_options);
         link_argv_push(&argv, "-lm");
-        return finish_link(&argv, link_options);
+        return finish_link(&argv, link_options, exe_file);
     }
     // 直连路径：CRT 启动文件、PT_INTERP、libgcc / libc 的搜索路径都由
     // find_linux_link_tools() 探测后显式给出。
@@ -1233,7 +1263,7 @@ int link_object_file(const char *object_file, const char *exe_file, int static_l
     }
     if (tools.gcc_dir[0]) link_argv_push_path(&argv, tools.gcc_dir, "crtend.o");
     link_argv_push_path(&argv, tools.crt_dir, "crtn.o");
-    return finish_link(&argv, link_options);
+    return finish_link(&argv, link_options, exe_file);
 #elif defined(__CYGWIN__)
     // Cygwin：优先直接调 ld.lld（Cygwin 打包的 LLD 自带 COFF 模式），找不到时回退 cc。
     //
@@ -1328,7 +1358,7 @@ int link_object_file(const char *object_file, const char *exe_file, int static_l
 #endif
 #endif
 
-    return finish_link(&argv, link_options);
+    return finish_link(&argv, link_options, exe_file);
 }
 
-// 先写出临时目标文件，再链接为指定可执行文件。
+// 先写出临时目标文件，再链接为指定可执行文件。

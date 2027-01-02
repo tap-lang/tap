@@ -145,6 +145,24 @@ note: requested libraries: -lnosuchlib
 note: check that the library is installed and that -L points at the directory containing it
 ```
 
+输出文件本身写不进去时走另一条提示。Windows 上目标 exe 正在运行就锁住了映像，
+POSIX 上类似的是 `ETXTBSY`（文件正被当作可执行映像映射），或者文件/目录没有写权限；
+链接器对此只会说 `cannot open output file`。tap 在报链接失败之前先 `fopen(path, "r+b")`
+探一下写权限，失败且 `errno` 是 `EACCES` / `ETXTBSY` 时补：
+
+```
+failed to generate executable: build/app
+link failed with linker exit code: 1
+note: output file 'build/app' cannot be written; it may be in use by a running process
+note: close the program using it (or check its permissions) and build again
+```
+
+两条 `note:` 只在「输出文件确实不可写」时出现，其他链接失败（找不到库、符号未定义）
+不会误报。前面那行 `failed to generate executable: <路径>` 由 `run.c` 打，以前只有一句
+不带路径的 `failed to generate executable`，多目标构建时分不清是哪个产物没生成。
+探写权限只是尽力而为：文件在探测和真正链接之间被别的进程抢走，提示会缺失，但链接器
+自己的报错仍然在。
+
 ### 2.5 不支持链接的几种模式
 
 `-emit-llvm-ir` / `-emit-obj` / `-emit-wasm` / `-run-lli` 都不链接，`-l` / `-L` / `-Wl,` 被
@@ -250,15 +268,15 @@ fn main(): i32 {
 
 **已知限制**
 
-1. **调用点只认标识符**：`handler.run(7)`、`table[0](3)` 都调不了。
-   原因是语法上 `name(...)` 只接受标识符，`a.b(...)` 一律当「类型 a 的方法 b」。
-   前者报 `'handler.run' is a function pointer field; read it into a variable first`，
-   后者是 `expected token ')'`。绕法都是先取临时变量：
+1. **数组元素里的函数指针不能就地调用**：`table[0](3)` 调不了，因为 `name(...)`
+   只接受标识符，`a[i](...)` 是 `expected token ')'`；先取到变量再调：
    ```tap
-   let run: *fn(i32): i32 = handler.run;
-   run(7);
+   let run: *fn(i32): i32 = table[0];
+   run(3);
    ```
-   字段和数组元素本身**能**存函数指针，只是不能就地调用。
+   结构体字段里的函数指针已经可以就地调用：`handler.run(7)`、多级字段链
+   `wrap.inner.run(5)`（接收者可以是变量、字段链或函数返回值），走 `codegen_expr.c`
+   的 `try_generate_field_pointer_call`，参数检查 / 空指针守卫与变量间接调用相同。
 2. **不做 String 的指针化 lowering**：回调签名里出现 `String` 时不保证和 C 的 ABI
    一致（extern 边界那套 `const String *` 只对直接调用生效）。要传字符串就在 C 侧包一层。
 3. **不能解引用 / 下标**：函数指针不是数据指针，`*fp`、`fp[0]` 都报错。

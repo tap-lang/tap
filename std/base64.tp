@@ -1,0 +1,143 @@
+// Base64 编解码（RFC 4648 标准字母表：A-Z a-z 0-9 + /，带 '=' 填充）。
+//
+// 编码输出是规范的：每 3 字节变 4 个字符，不足的用 '=' 补齐，不折行。
+//
+// 解码刻意宽松，方便直接吃 HTTP 头、data URL、折了行的 MIME 正文：
+//   - 忽略 ASCII 空白（空格 / \t / \r / \n）
+//   - 末尾的 '=' 可以省略（"QQ" 和 "QQ==" 都是 "A"）
+//   - 末尾多出来的填充位不校验（非规范编码也照收）
+// 但严格拒绝：字母表外的字符、'=' 出现在中间、填充数量和有效字符对不上、
+// 落单的 1 个字符（6 位凑不满一个字节）。
+//
+// 解码结果走 Bytes：任意二进制都可能，要当文本用再自己 to_string_validated。
+import std.bytes.{self as bytes, Bytes};
+import std.string_builder.{self as sb, StringBuilder};
+
+// 标准字母表：下标就是 6 位值，0..63。
+const ALPHABET: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// 一个 Base64 字符的 6 位值；不是字母表里的字符返回 -1。
+fn digit_value(byte: u8): i32 {
+    if (byte >= 65 && byte <= 90) {           // 'A'..'Z'
+        return byte as i32 - 65;
+    }
+    if (byte >= 97 && byte <= 122) {          // 'a'..'z'
+        return byte as i32 - 97 + 26;
+    }
+    if (byte >= 48 && byte <= 57) {           // '0'..'9'
+        return byte as i32 - 48 + 52;
+    }
+    if (byte == 43) {                         // '+'
+        return 62;
+    }
+    if (byte == 47) {                         // '/'
+        return 63;
+    }
+    return -1;
+}
+
+fn is_ascii_space(byte: u8): bool {
+    return byte == 32 || byte == 9 || byte == 10 || byte == 13;
+}
+
+// 把字节缓冲区编码成 Base64 文本；空缓冲区编码成空串（不是 "" 的编码）。
+pub fn encode(data: &Bytes): String {
+    let total: uint = bytes.len(data);
+    if (total == 0) {
+        return "";
+    }
+    // 大写的常量名会被当成命名空间（ALPHABET.byte_at 解析成模块访问），先拷到局部变量。
+    let letters: String = ALPHABET;
+    // 4 字节 / 3 字节原字节，向上取整：每个 3 字节组正好 4 个字符。
+    let output: StringBuilder = sb.with_capacity((total / 3 + 1) * 4);
+    let index: uint = 0;
+    while (index < total) {
+        let b0: u32 = bytes.get(data, index) as u32;
+        let b1: u32 = 0;
+        let b2: u32 = 0;
+        if (index + 1 < total) {
+            b1 = bytes.get(data, index + 1) as u32;
+        }
+        if (index + 2 < total) {
+            b2 = bytes.get(data, index + 2) as u32;
+        }
+        let group: u32 = (b0 << 16) | (b1 << 8) | b2;
+        sb.append_byte(&mut output, letters.byte_at(((group >> 18) & 63) as i64));
+        sb.append_byte(&mut output, letters.byte_at(((group >> 12) & 63) as i64));
+        if (index + 1 < total) {
+            sb.append_byte(&mut output, letters.byte_at(((group >> 6) & 63) as i64));
+        } else {
+            sb.append_byte(&mut output, 61);        // '='
+        }
+        if (index + 2 < total) {
+            sb.append_byte(&mut output, letters.byte_at((group & 63) as i64));
+        } else {
+            sb.append_byte(&mut output, 61);        // '='
+        }
+        index = index + 3;
+    }
+    return sb.to_string(&output);
+}
+
+// 把文本按 UTF-8 字节编码成 Base64 文本。
+pub fn encode_text(text: String): String {
+    let data: Bytes = bytes.from_string(text);
+    let encoded: String = encode(&data);
+    bytes.free(data);
+    return encoded;
+}
+
+// 解码 Base64 文本。失败时返回 Err，reason 是下面三种之一：
+//   "invalid base64 character" / "invalid base64 padding" /
+//   "truncated base64 input"
+// 返回的 Bytes 由调用方负责回收（或靠作用域自动析构）。
+pub fn decode(text: String): Result<Bytes, String> {
+    let result: Bytes = bytes.new();
+    let total: i64 = text.len() as i64;
+    let accumulator: u32 = 0;
+    let bits: i32 = 0;
+    let padding: i32 = 0;
+    let index: i64 = 0;
+    while (index < total) {
+        let byte: u8 = text.byte_at(index);
+        index = index + 1;
+        if (is_ascii_space(byte)) {
+            continue;
+        }
+        if (byte == 61) {                       // '='
+            if (padding >= 2) {
+                return Result<Bytes, String>.Err("invalid base64 padding");
+            }
+            padding = padding + 1;
+            continue;
+        }
+        if (padding > 0) {
+            // 填充只能出现在末尾：见过 '=' 之后不能再有有效字符。
+            return Result<Bytes, String>.Err("invalid base64 padding");
+        }
+        let value: i32 = digit_value(byte);
+        if (value < 0) {
+            return Result<Bytes, String>.Err("invalid base64 character");
+        }
+        accumulator = (accumulator << 6) | (value as u32);
+        bits = bits + 6;
+        if (bits >= 8) {
+            bits = bits - 8;
+            bytes.push(&mut result, ((accumulator >> bits) & 255) as u8);
+        }
+    }
+    // 一个完整的 4 字符组攒成 24 位 = 3 字节，`bits` 回到 0；末尾不足 4 字符时
+    // 依次剩 6 / 4 / 2 位。剩 6 位说明只有 1 个字符，连一个字节都凑不出来。
+    if (bits == 6) {
+        return Result<Bytes, String>.Err("truncated base64 input");
+    }
+    // 填充数量必须和剩下的位数一致：2 个 '=' 对应剩 4 位（2 个字符），
+    // 1 个 '=' 对应剩 2 位（3 个字符）。
+    if (padding == 2 && bits != 4) {
+        return Result<Bytes, String>.Err("invalid base64 padding");
+    }
+    if (padding == 1 && bits != 2) {
+        return Result<Bytes, String>.Err("invalid base64 padding");
+    }
+    return Result<Bytes, String>.Ok(result);
+}

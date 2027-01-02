@@ -1,0 +1,444 @@
+// UTC 日期时间：当前时间、Unix 时间戳与日历字段互转、常见文本格式的格式化与解析。
+//
+// 全部按 UTC 计算，不做本地时区转换：tap 的标准库不读 TZ 环境变量，也不带时区数据库。
+// 需要本地时间时由调用方或上层服务自行加减偏移。
+//
+// 时间戳统一用 Unix 时间戳（i64，自 1970-01-01 00:00:00 UTC 起的秒数，可为负），
+// 毫秒版本单位是毫秒。日历字段用 DateTime（i32 字段）。
+//
+// 纯 tap 实现，只有「现在几点」和「单调时钟」走 Runtime ABI：
+// 日期换算用 Howard Hinnant 的 civil-from-days / days-from-civil 算法，对 1970 年前的
+// 负时间戳和闰年、世纪年（1900 不是闰年、2000 是闰年）都成立。
+import std.string_builder.{self as sb, StringBuilder};
+import std.parse as parse;
+
+extern fn __tap_time_now_millis(): i64;
+extern fn __tap_monotonic_millis(): i64;
+
+// 拆开的 UTC 日历时间。字段含义：
+//   year     公历年份（如 2027；parse 接受 0000-9999 四位年份）
+//   month    1-12
+//   day      1-31，按当月实际天数（闰年 2 月 29 日）
+//   hour     0-23
+//   minute   0-59
+//   second   0-59（不表示闰秒 60）
+//   weekday  ISO 8601：1 = 周一 … 7 = 周日
+//   yearday  1-366，1 月 1 日为 1
+pub struct DateTime {
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+    weekday: i32,
+    yearday: i32,
+}
+
+// 向下取整除法（C/tap 的 `/` 对负数是向零截断，这里要的是数学上的 floor）。
+fn floor_div(left: i64, right: i64): i64 {
+    let quotient: i64 = left / right;
+    if ((left % right != 0) && ((left < 0) != (right < 0))) {
+        return quotient - 1;
+    }
+    return quotient;
+}
+
+// 向下取整取模：结果符号跟随除数（right 保证为正）。
+fn floor_mod(left: i64, right: i64): i64 {
+    return left - floor_div(left, right) * right;
+}
+
+// 公历闰年规则：能被 4 整除但不能被 100 整除，或能被 400 整除。
+pub fn is_leap_year(year: i32): bool {
+    if (year % 400 == 0) {
+        return true;
+    }
+    if (year % 100 == 0) {
+        return false;
+    }
+    return year % 4 == 0;
+}
+
+// 指定年月的天数；month 不在 1-12 时返回 0。
+pub fn days_in_month(year: i32, month: i32): i32 {
+    if (month == 2) {
+        if (is_leap_year(year)) {
+            return 29;
+        }
+        return 28;
+    }
+    if (month == 4 || month == 6 || month == 9 || month == 11) {
+        return 30;
+    }
+    if (month >= 1 && month <= 12) {
+        return 31;
+    }
+    return 0;
+}
+
+// 公历年月日 → 距 1970-01-01 的天数（1970-01-01 是 0，之前的日期为负）。
+fn days_from_civil(year: i64, month: i64, day: i64): i64 {
+    let y: i64 = year;
+    if (month <= 2) {
+        y = y - 1;
+    }
+    let era: i64 = 0;
+    if (y >= 0) {
+        era = y / 400;
+    } else {
+        // 等价于 floor(y / 400)：先减 399 再向零截断。
+        era = (y - 399) / 400;
+    }
+    let yoe: i64 = y - era * 400;                    // [0, 399]
+    let shifted_month: i64 = month - 3;
+    if (month <= 2) {
+        shifted_month = month + 9;
+    }
+    let doy: i64 = (153 * shifted_month + 2) / 5 + day - 1;   // [0, 365]
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;     // [0, 146096]
+    return era * 146097 + doe - 719468;
+}
+
+// 当前 Unix 时间戳（秒，UTC）。时钟取不到时 Runtime 返回 -1，这里也直接透传 -1。
+pub fn now(): i64 {
+    return floor_div(__tap_time_now_millis(), 1000);
+}
+
+// 当前 Unix 时间戳（毫秒，UTC）。
+pub fn now_millis(): i64 {
+    return __tap_time_now_millis();
+}
+
+// 单调时钟毫秒数：起点未指定、只保证不回退，用来测耗时（不要当日期用）。
+// 系统时钟可能被校时或夏令时调整，测时段请用这个；失败返回 -1。
+pub fn monotonic_millis(): i64 {
+    return __tap_monotonic_millis();
+}
+
+// Unix 时间戳（秒）→ UTC 日历字段。
+pub fn from_unix(seconds: i64): DateTime {
+    let days: i64 = floor_div(seconds, 86400);
+    let second_of_day: i64 = seconds - days * 86400;   // [0, 86399]
+    let hour: i64 = second_of_day / 3600;
+    let minute: i64 = (second_of_day % 3600) / 60;
+    let second: i64 = second_of_day % 60;
+
+    // days → 公历年月日（civil_from_days）。
+    let shifted: i64 = days + 719468;
+    let era: i64 = floor_div(shifted, 146097);
+    let doe: i64 = shifted - era * 146097;            // [0, 146096]
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;  // [0, 399]
+    let year: i64 = yoe + era * 400;
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100);               // [0, 365]
+    let mp: i64 = (5 * doy + 2) / 153;                // [0, 11]
+    let day: i64 = doy - (153 * mp + 2) / 5 + 1;      // [1, 31]
+    let month: i64 = mp - 9;
+    if (mp < 10) {
+        month = mp + 3;
+    }
+    if (month <= 2) {
+        year = year + 1;
+    }
+
+    // 1970-01-01 是周四（ISO 4）：days=0 → (0+3)%7+1 = 4。
+    let weekday: i64 = floor_mod(days + 3, 7) + 1;
+    let year_start: i64 = days_from_civil(year, 1, 1);
+    let yearday: i64 = days - year_start + 1;
+
+    return DateTime {
+        year: year as i32,
+        month: month as i32,
+        day: day as i32,
+        hour: hour as i32,
+        minute: minute as i32,
+        second: second as i32,
+        weekday: weekday as i32,
+        yearday: yearday as i32,
+    };
+}
+
+// UTC 日历字段 → Unix 时间戳（秒）。weekday / yearday 不参与计算，以年月日时分秒为准。
+pub fn to_unix(dt: DateTime): i64 {
+    let days: i64 = days_from_civil(dt.year as i64, dt.month as i64, dt.day as i64);
+    return days * 86400
+        + (dt.hour as i64) * 3600
+        + (dt.minute as i64) * 60
+        + (dt.second as i64);
+}
+
+// 十进制左补零到固定宽度；日期字段都是非负数。
+fn pad(value: i64, digits: i32): String {
+    let text: String = parse.format_i64(value);
+    let missing: i64 = (digits as i64) - (text.len() as i64);
+    let builder: StringBuilder = sb.new();
+    let index: i64 = 0;
+    while (index < missing) {
+        builder.append("0");
+        index = index + 1;
+    }
+    builder.append(text);
+    return sb.to_string(&builder);
+}
+
+// 格式化成 "YYYY-MM-DD HH:MM:SS"（UTC，与 MySQL DATETIME 文本一致）。
+pub fn format(seconds: i64): String {
+    let dt: DateTime = from_unix(seconds);
+    let builder: StringBuilder = sb.new();
+    builder.append(pad(dt.year as i64, 4));
+    builder.append("-");
+    builder.append(pad(dt.month as i64, 2));
+    builder.append("-");
+    builder.append(pad(dt.day as i64, 2));
+    builder.append(" ");
+    builder.append(pad(dt.hour as i64, 2));
+    builder.append(":");
+    builder.append(pad(dt.minute as i64, 2));
+    builder.append(":");
+    builder.append(pad(dt.second as i64, 2));
+    return sb.to_string(&builder);
+}
+
+// 格式化成 RFC 3339 的 "YYYY-MM-DDTHH:MM:SSZ"（UTC）。
+pub fn format_iso(seconds: i64): String {
+    let dt: DateTime = from_unix(seconds);
+    let builder: StringBuilder = sb.new();
+    builder.append(pad(dt.year as i64, 4));
+    builder.append("-");
+    builder.append(pad(dt.month as i64, 2));
+    builder.append("-");
+    builder.append(pad(dt.day as i64, 2));
+    builder.append("T");
+    builder.append(pad(dt.hour as i64, 2));
+    builder.append(":");
+    builder.append(pad(dt.minute as i64, 2));
+    builder.append(":");
+    builder.append(pad(dt.second as i64, 2));
+    builder.append("Z");
+    return sb.to_string(&builder);
+}
+
+// 毫秒时间戳格式化成 "YYYY-MM-DD HH:MM:SS.mmm"（UTC）；负时间戳按向下取整拆秒和毫秒。
+pub fn format_millis(millis_value: i64): String {
+    let seconds: i64 = floor_div(millis_value, 1000);
+    let part: i64 = millis_value - seconds * 1000;   // [0, 999]
+    return format(seconds) + "." + pad(part, 3);
+}
+
+// 取 text 中 index 处的十进制数字；越界或非数字返回 -1。
+fn digit_at(text: String, index: uint): i32 {
+    if (index >= text.len()) {
+        return -1;
+    }
+    let value: u8 = text.byte_at(index);
+    if (value < 48 || value > 57) {
+        return -1;
+    }
+    return (value - 48) as i32;
+}
+
+// 从 start 起连续读 count 个十进制数字；任何一位不是数字返回 -1。
+fn read_digits(text: String, start: uint, count: uint): i32 {
+    let value: i32 = 0;
+    let index: uint = 0;
+    while (index < count) {
+        let digit: i32 = digit_at(text, start + index);
+        if (digit < 0) {
+            return -1;
+        }
+        value = value * 10 + digit;
+        index = index + 1;
+    }
+    return value;
+}
+
+// 解析中间结果：避开多返回值，用 ok 标记成败，失败时 error 给原因。
+struct ParsedTime {
+    ok: bool,
+    seconds: i64,
+    millis: i64,
+    error: String,
+}
+
+fn failed(reason: String): ParsedTime {
+    return ParsedTime { ok: false, seconds: 0, millis: 0, error: reason };
+}
+
+// 解析 ISO 8601 风格文本：
+//   YYYY-MM-DD
+//   YYYY-MM-DD[Tt ]HH:MM:SS[.fraction][Z|z|±HH:MM|±HHMM]
+// 首尾的 ASCII 空白会被忽略。没有时区标记时按 UTC 处理；小数秒按毫秒截断（第 4 位起忽略）。
+fn parse_text(input: String): ParsedTime {
+    let text: String = input.trim();
+    let total: uint = text.len();
+    if (total == 0) {
+        return failed("empty date time");
+    }
+    if (total < 10) {
+        return failed("date time is too short");
+    }
+
+    let year: i32 = read_digits(text, 0, 4);
+    if (year < 0) {
+        return failed("invalid year");
+    }
+    if (text.byte_at(4) != 45) {
+        return failed("expected '-' after year");
+    }
+    let month: i32 = read_digits(text, 5, 2);
+    if (month < 0) {
+        return failed("invalid month");
+    }
+    if (text.byte_at(7) != 45) {
+        return failed("expected '-' after month");
+    }
+    let day: i32 = read_digits(text, 8, 2);
+    if (day < 0) {
+        return failed("invalid day");
+    }
+
+    let hour: i32 = 0;
+    let minute: i32 = 0;
+    let second: i32 = 0;
+    let millis: i64 = 0;
+    let offset_seconds: i64 = 0;
+    let index: uint = 10;
+
+    if (index < total) {
+        let separator: u8 = text.byte_at(index);
+        if (separator != 84 && separator != 116 && separator != 32) {   // 'T' 't' ' '
+            return failed("expected 'T' or space between date and time");
+        }
+        index = index + 1;
+        if (total - index < 8) {
+            return failed("time is too short");
+        }
+        hour = read_digits(text, index, 2);
+        if (hour < 0) {
+            return failed("invalid hour");
+        }
+        if (text.byte_at(index + 2) != 58) {
+            return failed("expected ':' after hour");
+        }
+        minute = read_digits(text, index + 3, 2);
+        if (minute < 0) {
+            return failed("invalid minute");
+        }
+        if (text.byte_at(index + 5) != 58) {
+            return failed("expected ':' after minute");
+        }
+        second = read_digits(text, index + 6, 2);
+        if (second < 0) {
+            return failed("invalid second");
+        }
+        index = index + 8;
+
+        // 可选小数秒：`.` 后至少一位数字，只取前三位作为毫秒。
+        if (index < total && text.byte_at(index) == 46) {
+            index = index + 1;
+            let digits: uint = 0;
+            let fraction: i64 = 0;
+            while (index < total) {
+                let digit: i32 = digit_at(text, index);
+                if (digit < 0) {
+                    break;
+                }
+                if (digits < 3) {
+                    fraction = fraction * 10 + (digit as i64);
+                }
+                digits = digits + 1;
+                index = index + 1;
+            }
+            if (digits == 0) {
+                return failed("fractional seconds need at least one digit");
+            }
+            while (digits < 3) {
+                fraction = fraction * 10;
+                digits = digits + 1;
+            }
+            millis = fraction;
+        }
+
+        // 可选时区：Z / z / +HH:MM / +HHMM / -HH:MM / -HHMM。
+        if (index < total) {
+            let zone: u8 = text.byte_at(index);
+            if (zone == 90 || zone == 122) {          // 'Z' / 'z'
+                index = index + 1;
+                if (index != total) {
+                    return failed("unexpected characters after 'Z'");
+                }
+            } elseif (zone == 43 || zone == 45) {     // '+' / '-'
+                let sign: i64 = 1;
+                if (zone == 45) {
+                    sign = -1;
+                }
+                index = index + 1;
+                let zone_hour: i32 = read_digits(text, index, 2);
+                if (zone_hour < 0) {
+                    return failed("invalid timezone offset");
+                }
+                index = index + 2;
+                if (index < total && text.byte_at(index) == 58) {
+                    index = index + 1;
+                }
+                let zone_minute: i32 = read_digits(text, index, 2);
+                if (zone_minute < 0) {
+                    return failed("invalid timezone offset");
+                }
+                index = index + 2;
+                if (zone_hour > 23 || zone_minute > 59) {
+                    return failed("invalid timezone offset");
+                }
+                offset_seconds = sign * ((zone_hour as i64) * 3600 + (zone_minute as i64) * 60);
+                if (index != total) {
+                    return failed("unexpected characters in timezone offset");
+                }
+            } else {
+                return failed("invalid timezone designator");
+            }
+        }
+    }
+
+    if (month < 1 || month > 12) {
+        return failed("invalid month");
+    }
+    if (day < 1 || day > days_in_month(year, month)) {
+        return failed("invalid day");
+    }
+    if (hour > 23) {
+        return failed("invalid hour");
+    }
+    if (minute > 59) {
+        return failed("invalid minute");
+    }
+    if (second > 59) {
+        return failed("invalid second");
+    }
+
+    let days: i64 = days_from_civil(year as i64, month as i64, day as i64);
+    let local: i64 = days * 86400
+        + (hour as i64) * 3600
+        + (minute as i64) * 60
+        + (second as i64);
+    let utc: i64 = local - offset_seconds;
+    return ParsedTime { ok: true, seconds: utc, millis: millis, error: "" };
+}
+
+// 把文本解析成 Unix 时间戳（秒）。小数秒会被截断（不计入秒数）。
+// 失败返回 Err，原因形如 "invalid month"、"invalid day"、"invalid timezone offset"。
+pub fn parse(text: String): Result<i64, String> {
+    let parsed: ParsedTime = parse_text(text);
+    if (!parsed.ok) {
+        return Result<i64, String>.Err(parsed.error);
+    }
+    return Result<i64, String>.Ok(parsed.seconds);
+}
+
+// 把文本解析成 Unix 时间戳（毫秒，含小数秒的前三位）。
+pub fn parse_millis(text: String): Result<i64, String> {
+    let parsed: ParsedTime = parse_text(text);
+    if (!parsed.ok) {
+        return Result<i64, String>.Err(parsed.error);
+    }
+    return Result<i64, String>.Ok(parsed.seconds * 1000 + parsed.millis);
+}

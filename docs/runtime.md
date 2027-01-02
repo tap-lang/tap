@@ -16,6 +16,11 @@ extern fn __tap_sleep_ms(milliseconds: i32): i32;
 | `sleep_ms(milliseconds: i32): i32` | 休眠指定毫秒；成功返回 `0`，负数或系统错误返回 `-1`；现由 `std.thread` 提供，需显式导入 |
 | `clear_screen(): i32` | 清空终端并将光标移到左上角；成功返回 `0`；现由 `std.io` 提供，需显式导入 |
 | `random(maximum: i32): i32` | `maximum > 0` 时返回 `[0, maximum)`，否则返回 `0`；现由 `std.random` 提供，需显式导入 |
+| `secure_bytes(count: uint): Bytes` | 用操作系统密码学随机源填 `count` 个字节；取不到随机源时 assert 终止；现由 `std.random` 提供，需显式导入 |
+| `secure_hex(count: uint): String` | `count` 字节安全随机数据的十六进制串；现由 `std.random` 提供，需显式导入 |
+| `secure_u64(): u64` | 安全随机的 64 位无符号整数；现由 `std.random` 提供，需显式导入 |
+| `now(): i64` / `now_millis(): i64` | 当前 Unix 时间戳（UTC，秒 / 毫秒）；现由 `std.time` 提供，需显式导入 |
+| `monotonic_millis(): i64` | 单调时钟毫秒数，只保证不回退；现由 `std.time` 提供，需显式导入 |
 | `argc(): i32` | 返回命令行参数数量，包含程序路径自身 |
 | `arg(index: i32): String` | 返回指定命令行参数；越界时返回空字符串 |
 | `args(): Vec<String>` | 返回全部命令行参数；`Vec` 来自 `std.vec` |
@@ -83,6 +88,7 @@ void __tap_string_concat(String *out, const String *left, const String *right);
 | `__tap_string_char_slice(out, value, start, end): void` | 按码点下标复制区间；越界时终止程序 |
 | `__tap_string_contains/starts_with/ends_with(value, needle): i32` | 按字节判断子串关系 |
 | `__tap_string_find/rfind(value, needle): i64` | 子串首次 / 末次出现的字节偏移，找不到返回 `-1` |
+| `__tap_string_find_from(value, needle, offset): i64` | 从 `offset` 开始向后查找的绝对字节偏移；负偏移或越界返回 `-1` |
 | `__tap_string_trim(out, value, mode): void` | 去掉 ASCII 空白：`0` 两侧、`1` 开头、`2` 结尾 |
 | `__tap_string_replace(out, value, from, to): void` | 把所有 `from` 替换为 `to`；`from` 为空串时返回副本 |
 | `__tap_string_repeat(out, value, count): void` | 重复 `count` 次；`count <= 0` 时返回空串 |
@@ -211,6 +217,7 @@ MinGW 下链接不再经过 gcc 驱动，也就没有 libgcc 了。LLVM 后端�
 | `__tap_dir_is_open(handle): i32` | 句柄是否有效 |
 | `__tap_dir_close(handle): i32` | 关闭句柄 |
 | `__tap_path_is_directory(path): i32` | 路径是不是目录 |
+| `__tap_path_is_symlink(path): i32` | 路径是不是符号链接（Windows 上含目录联接），不跟随链接；不存在返回 `0` |
 
 **打开时就排序**：`readdir` 的顺序是未定义的，排序后调用方拿到的结果才稳定——
 包管理这类工具要靠它做可复现的输出。
@@ -231,10 +238,17 @@ Windows 走 `FindFirstFileW`，其余平台走 `opendir` / `readdir`。
 
 | C ABI | 行为 |
 |---|---|
-| `__tap_make_directory(path): i32` | 建目录；已存在也算成功 |
+| `__tap_make_directory(path): i32` | 建目录；已存在且确实是目录也算成功，同名路径是普通文件时返回 `-1` |
 | `__tap_symlink(target, link_path): i32` | 建符号链接；Windows 需要开发者模式 |
 | `__tap_remove_entry(path): i32` | 删除文件或空目录 |
 | `__tap_make_writable(path): i32` | 去掉只读属性；路径不存在返回 `-1` |
+
+`__tap_make_directory` 的 `EEXIST` 不能直接当成功：同名路径可能是普通文件，再 `stat`
+一次确认是目录才算成功，否则 `make_dir_all` 会在「被文件挡住」的地方假装建好了。
+
+`__tap_path_is_symlink` 是给递归删除用的：`is_dir` 走 `stat`、会跟随链接，删目录树时若不
+先问一句，一个指向别处的链接就会把链接目标里的文件全删掉。POSIX 侧是 `lstat` +
+`S_ISLNK`，Windows 侧看 `FILE_ATTRIBUTE_REPARSE_POINT`（目录联接也算）。
 
 `__tap_make_writable` 是为「递归删除目录树」准备的：Git for Windows 会把
 `.git/objects` 里的松散对象设成只读，不先清属性，删到一半就会「拒绝访问」。
@@ -363,6 +377,20 @@ Runtime 的地方。
 Windows 下 `ws2_32.lib` 必须参与链接：CMake 给静态 Runtime 声明了 `PUBLIC ws2_32`（依赖会
 传给最终链接方）、给共享 Runtime 直接链进去；编译器 `run` 模式调用的 `clang-cl` 也会显式
 带上 `ws2_32.lib`。
+
+## 时间 ABI
+
+| C ABI（tap 侧签名） | 行为 |
+|---|---|
+| `__tap_time_now_millis(): i64` | 当前 Unix 时间戳的毫秒数（UTC）；POSIX 用 `clock_gettime(CLOCK_REALTIME)`，Windows 用 `GetSystemTimeAsFileTime`（FILETIME 的 100ns 刻度减去 1601→1970 的差值） |
+| `__tap_monotonic_millis(): i64` | 单调时钟毫秒数，只保证不回退；POSIX 用 `CLOCK_MONOTONIC`，Windows 用 `QueryPerformanceCounter`。用来测耗时，不是日历时间 |
+
+## 随机数 ABI
+
+| C ABI（tap 侧签名） | 行为 |
+|---|---|
+| `__tap_random(maximum: i32): i32` | xorshift32 伪随机，返回 `[0, maximum)`；种子来自时钟，可预测（`std.random.random`） |
+| `__tap_secure_random(buffer: *u8, length: uint): i32` | 用操作系统密码学随机源填满 `length` 字节，成功返回 `0`，取不到随机源返回 `-1`；Windows 动态加载 `bcrypt!BCryptGenRandom`（不新增链接库），POSIX 读 `/dev/urandom` |
 
 ## 底层内存 ABI
 

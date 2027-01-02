@@ -44,6 +44,15 @@ TAP_RUNTIME_API int32_t __tap_clear_screen(void);
 
 TAP_RUNTIME_API int32_t __tap_random(int32_t maximum);
 
+// 操作系统密码学随机数：填满 buffer 的 length 个字节；成功返回 0，取不到随机源返回 -1。
+TAP_RUNTIME_API int32_t __tap_secure_random(uint8_t *buffer, size_t length);
+
+// 当前 Unix 时间戳（UTC，自 1970-01-01 起的毫秒数）；取不到时钟时返回 -1。
+TAP_RUNTIME_API int64_t __tap_time_now_millis(void);
+
+// 单调时钟毫秒数：起点未指定，只保证不回退；用于测量耗时。
+TAP_RUNTIME_API int64_t __tap_monotonic_millis(void);
+
 // 把 Windows 控制台切到 UTF-8 代码页，避免 UTF-8 输出被按 GBK 解释成乱码。
 // 其他平台是空操作。由生成的入口 main 在最开始调用。
 // TAP_RUNTIME_API void __tap_init_console(void);
@@ -101,6 +110,10 @@ TAP_RUNTIME_API int64_t __tap_string_find(
     const String *value, const String *needle);
 TAP_RUNTIME_API int64_t __tap_string_rfind(
     const String *value, const String *needle);
+// 从给定字节偏移开始查找 needle 第一次出现的位置；负偏移或超过长度返回 -1，
+// 空 needle 在 offset <= length 时返回 offset。
+TAP_RUNTIME_API int64_t __tap_string_find_from(
+    const String *value, const String *needle, int64_t offset);
 // 重复 count 次；count <= 0 时返回空串。
 TAP_RUNTIME_API void __tap_string_repeat(
     String *out, const String *value, int64_t count);
@@ -203,12 +216,16 @@ TAP_RUNTIME_API int32_t __tap_dir_close(void *handle);
 // path 是不是目录；不存在或不是目录都返回 0。
 TAP_RUNTIME_API int32_t __tap_path_is_directory(const String *path);
 
+// path 是不是符号链接（Windows 上包括目录联接），不跟随链接本身；不存在返回 0。
+// 递归删除目录树之前先问它：is_dir 跟随链接，不查会把链接目标里的文件删掉。
+TAP_RUNTIME_API int32_t __tap_path_is_symlink(const String *path);
+
 // 建符号链接 link_path -> target；成功返回 0。
 // Windows 需要管理员权限或开发者模式，失败时调用方应回退到复制。
 TAP_RUNTIME_API int32_t __tap_symlink(
     const String *target, const String *link_path);
 
-// 建目录（已存在算成功）；成功返回 0。
+// 建目录；已存在且确实是目录也算成功。同名路径是普通文件时返回 -1。
 TAP_RUNTIME_API int32_t __tap_make_directory(const String *path);
 
 // 删除文件或空目录；成功返回 0。

@@ -1,0 +1,64 @@
+// remove_dir_all 不跟符号链接：链接指向的目录树不归它管，删掉链接本身就行。
+//
+// is_dir 走 stat 会跟随链接（指向目录的链接也算目录），照着它递归下去会把链接目标
+// 里的文件全删光，所以删除路径上必须先问 is_symlink。
+// Windows 上建符号链接要管理员权限或开发者模式，整条在 Windows 跳过。
+import std.fs as fs;
+import std.io.printf;
+
+fn main(): i32 {
+    let outside: String = "std_fs_link_target.tmp";
+    let tree: String = "std_fs_link_tree.tmp";
+    fs.remove_dir_all(tree);
+    fs.remove_dir_all(outside);
+
+    fs.make_dir_all(outside + "/deep");
+    fs.write_text(outside + "/deep/keep.txt", "keep");
+    fs.make_dir_all(tree);
+
+    // tree/escape -> ../std_fs_link_target.tmp，指向树外面的目录。
+    // 链接目标按链接所在目录解释，所以外面那层 ".." 不能省。
+    printf("symlink=%d\n", fs.symlink("../" + outside, tree + "/escape"));
+    printf("is_dir=%d\n", fs.is_dir(tree + "/escape"));
+    printf("is_link=%d\n", fs.is_symlink(tree + "/escape"));
+
+    // 直接把链接交给 remove_dir_all：只删链接，目标原封不动。
+    printf("remove_link=%d\n", fs.remove_dir_all(tree + "/escape"));
+    printf("link_gone=%d\n", fs.exists(tree + "/escape"));
+    printf("target_dir=%d\n", fs.is_dir(outside));
+
+    // 链接留在树里时递归删除：同样是删链接，不会钻进去。
+    printf("symlink=%d\n", fs.symlink("../" + outside, tree + "/escape"));
+    printf("remove_tree=%d\n", fs.remove_dir_all(tree));
+    printf("tree_gone=%d\n", fs.is_dir(tree));
+    printf("target_dir=%d\n", fs.is_dir(outside));
+
+    let kept: Result<String, String> = fs.read_text(outside + "/deep/keep.txt");
+    let text: String = match (kept) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => "MISSING",
+    };
+    printf("kept=%s\n", text);
+    printf("cleanup=%d\n", fs.remove_dir_all(outside));
+    return 0;
+}
+
+/** -- test
+- .skip-on
+windows
+- .stdout
+symlink=0
+is_dir=1
+is_link=1
+remove_link=0
+link_gone=0
+target_dir=1
+symlink=0
+remove_tree=0
+tree_gone=0
+target_dir=1
+kept=keep
+cleanup=0
+- .exit
+0
+-- */

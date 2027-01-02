@@ -1,14 +1,20 @@
-// JSON 字符串转义。全部用 tap 实现，不依赖额外的 Runtime ABI。
+// JSON 编解码：字符串转义 / 反转义、只读文档解析、流式构建器。全部用 tap 实现，
+// 不依赖额外的 Runtime ABI。
 //
-// 覆盖 RFC 8259 对字符串字面量的要求：
+// 字符串转义覆盖 RFC 8259 对字符串字面量的要求：
 //   - 输出侧：`"` `\` 以及所有小于 0x20 的字符都必须转义。`\b` `\f` `\n` `\r` `\t` 用短形式，
 //     其余控制字符写成 `\u00XX`。
 //   - 输入侧：识别 `\"` `\\` `\/` `\b` `\f` `\n` `\r` `\t` 和 `\uXXXX`；相邻的
 //     高/低代理对会合成一个码点再按 UTF-8 编码，孤立代理视为非法。
 //
-// 本模块只处理字符串内容，不含两侧引号——引号由 append_quoted / escape_quoted 补上。
+// 转义函数只处理字符串内容，不含两侧引号——引号由 append_quoted / escape_quoted 补上。
 // 非 ASCII 字节原样透传（JSON 允许直接出现 UTF-8 字节）。
+//
+// 解析器（Document / parse）把整段文本读成一棵扁平节点表，见下方「文档」一节；
+// 构建器（Builder / builder）按调用顺序写出文本，自动补逗号和转义，见「构建器」一节。
 import std.string_builder.{self as sb, StringBuilder};
+import std.vec.{self as vec, Vec};
+import std.parse as num;
 
 // 读取 4 位十六进制的结果。
 struct Hex4 {
@@ -245,4 +251,748 @@ pub fn unescape(text: String): Result<String, String> {
     }
 
     return Result<String, String>.Ok(finish(builder));
+}
+
+// ===========================================================================
+// 文档：只读 DOM
+// ===========================================================================
+//
+// 三个不显然的设计点：
+//   - 节点放在一张扁平表（Document.nodes）里，数组元素、对象成员也各是一张表，
+//     彼此用 i64 下标引用。tap 没有递归类型，而节点本身只是整数和 bool，
+//     可以直接从 Vec 里按值取出来。
+//   - 字符串解码后、数字保留原文，都拷进 texts 表。数字不转成浮点：`1.0` 不会变成
+//     `1`，超长数字也不会在解析阶段丢精度；要数值时用 as_i64 / as_f64 现取。
+//   - 解析器是递归下降，游标、深度、出错原因折在 Reader 里一路带下去（结构体是值
+//     类型，穿 `&mut` 传才不会每层各拷一份表）。
+//
+// 错误信息格式固定为 "<原因> at offset <字节偏移>"，偏移是出错字符在输入里的下标。
+
+// 节点种类，kind() 的返回值。
+pub const KIND_NULL: i32 = 0;
+pub const KIND_BOOL: i32 = 1;
+pub const KIND_NUMBER: i32 = 2;
+pub const KIND_STRING: i32 = 3;
+pub const KIND_ARRAY: i32 = 4;
+pub const KIND_OBJECT: i32 = 5;
+
+// 最大嵌套层数。超过就报错：递归下降的调用栈深度跟着嵌套走，不设上限时
+// 几 KB 的 `[[[[...` 就能把栈撑爆。
+pub const MAX_DEPTH: i32 = 128;
+
+// 一个 JSON 值。数组 / 对象的孩子存在 Document.elements / members 里，
+// 用 (start, count) 定位。
+struct Node {
+    kind: i32,
+    flag: bool,    // bool 值的真值；其他种类无意义
+    start: uint,   // 数组：elements 的起始下标；对象：members 的起始下标
+    count: uint,   // 数组元素个数 / 对象成员个数
+    text: i64,     // texts 下标：字符串内容或数字原文；没有则 -1
+}
+
+// 对象的一个键值对。
+struct Member {
+    key: i64,      // texts 下标
+    value: i64,    // nodes 下标
+}
+
+// 解析结果。root 是根节点下标（解析成功后一定 >= 0）；其余字段是内部存储，
+// 访问请走本模块的函数。
+pub struct Document {
+    nodes: Vec<Node>,
+    members: Vec<Member>,
+    elements: Vec<i64>,
+    texts: Vec<String>,
+    root: i64,
+}
+
+// 解析游标：在递归下降的各函数之间传递位置、深度和出错原因。
+struct Reader {
+    doc: Document,
+    pos: uint,
+    depth: i32,
+    reason: String,
+}
+
+fn is_space_byte(byte: u8): bool {
+    return byte == 32 || byte == 9 || byte == 10 || byte == 13;
+}
+
+fn is_digit_byte(byte: u8): bool {
+    return byte >= 48 && byte <= 57;
+}
+
+// 跳过 RFC 8259 允许的四种空白：空格、\t、\n、\r。别的「空白」（全角空格、
+// 垂直制表、换页符）在 JSON 里都是非法字符。
+fn skip_spaces(text: String, pos: uint): uint {
+    let p: uint = pos;
+    let n: uint = text.len();
+    while (p < n && is_space_byte(text.byte_at(p))) {
+        p = p + 1;
+    }
+    return p;
+}
+
+// 记下错误原因并返回 -1（所有 parse_* 都用 -1 表示失败）。
+fn fail(reader: &mut Reader, reason: String, offset: uint): i64 {
+    let message: String = reason + " at offset " + num.format_i64(offset as i64);
+    reader.reason = message;
+    return -1;
+}
+
+fn add_node(reader: &mut Reader, kind: i32, flag: bool, start: uint, count: uint, text: i64): i64 {
+    let node: Node = Node { kind: kind, flag: flag, start: start, count: count, text: text };
+    let index: i64 = vec.len(&reader.doc.nodes) as i64;
+    vec.push(&mut reader.doc.nodes, node);
+    return index;
+}
+
+fn add_text(reader: &mut Reader, value: String): i64 {
+    let index: i64 = vec.len(&reader.doc.texts) as i64;
+    vec.push(&mut reader.doc.texts, value);
+    return index;
+}
+
+// 解析一个 JSON 文本，返回文档或 '<原因> at offset <偏移>' 形式的错误。
+//
+// 严格按 RFC 8259 校验：不接受注释、尾随逗号、单引号字符串、NaN / Infinity、
+// 前导零（`01`）或前导 `+`。顶层只允许一个值，前后可以有空白；不接受 UTF-8 BOM。
+pub fn parse(text: String): Result<Document, String> {
+    let reader: Reader = Reader {
+        doc: Document {
+            nodes: vec.new<Node>(),
+            members: vec.new<Member>(),
+            elements: vec.new<i64>(),
+            texts: vec.new<String>(),
+            root: -1,
+        },
+        pos: skip_spaces(text, 0),
+        depth: 0,
+        reason: "",
+    };
+    let root: i64 = parse_value(&mut reader, text);
+    if (root < 0) {
+        return Result<Document, String>.Err(reader.reason);
+    }
+    let after: uint = skip_spaces(text, reader.pos);
+    if (after < text.len()) {
+        let shown: String = text.slice(after, after + 1);
+        let message: String = "unexpected trailing content '" + shown + "' at offset "
+            + num.format_i64(after as i64);
+        return Result<Document, String>.Err(message);
+    }
+    // 把表从 reader 里搬出来。只搬字段不整体赋值：reader 随后离开作用域，
+    // 剩下的空壳不该再去析构已经交出去的缓冲区。
+    let doc: Document = Document {
+        nodes: reader.doc.nodes,
+        members: reader.doc.members,
+        elements: reader.doc.elements,
+        texts: reader.doc.texts,
+        root: root,
+    };
+    return Result<Document, String>.Ok(doc);
+}
+
+fn parse_value(reader: &mut Reader, text: String): i64 {
+    let n: uint = text.len();
+    if (reader.pos >= n) {
+        return fail(reader, "unexpected end of input", reader.pos);
+    }
+    let byte: u8 = text.byte_at(reader.pos);
+    if (byte == 123) {                        // '{'
+        return parse_object(reader, text);
+    }
+    if (byte == 91) {                         // '['
+        return parse_array(reader, text);
+    }
+    if (byte == 34) {                         // '"'
+        return parse_string(reader, text);
+    }
+    if (byte == 116) {                        // 't'
+        return parse_literal(reader, text, "true", KIND_BOOL, true);
+    }
+    if (byte == 102) {                        // 'f'
+        return parse_literal(reader, text, "false", KIND_BOOL, false);
+    }
+    if (byte == 110) {                        // 'n'
+        return parse_literal(reader, text, "null", KIND_NULL, false);
+    }
+    if (byte == 45 || is_digit_byte(byte)) {  // '-' 或数字
+        return parse_number(reader, text);
+    }
+    // 只截一个字节做提示：不猜测多字节字符边界，也不把整段输入贴进错误信息。
+    let shown: String = text.slice(reader.pos, reader.pos + 1);
+    return fail(reader, "unexpected character '" + shown + "'", reader.pos);
+}
+
+// true / false / null 三个字面量。
+fn parse_literal(reader: &mut Reader, text: String, word: String, kind: i32, flag: bool): i64 {
+    let start: uint = reader.pos;
+    if (start + word.len() > text.len() || text.slice(start, start + word.len()) != word) {
+        return fail(reader, "invalid literal, expected " + word, start);
+    }
+    reader.pos = start + word.len();
+    return add_node(reader, kind, flag, 0, 0, -1);
+}
+
+// 数字：`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`。
+// 原文整段留在 texts 表里，数值转换交给 as_i64 / as_f64。
+fn parse_number(reader: &mut Reader, text: String): i64 {
+    let n: uint = text.len();
+    let start: uint = reader.pos;
+    let p: uint = start;
+    if (p < n && text.byte_at(p) == 45) {
+        p = p + 1;
+    }
+    // 整数部分：只允许单个 0，或者不以 0 开头的数字串。
+    if (p >= n) {
+        return fail(reader, "invalid number", start);
+    }
+    let first: u8 = text.byte_at(p);
+    if (first == 48) {
+        p = p + 1;
+        if (p < n && is_digit_byte(text.byte_at(p))) {
+            return fail(reader, "invalid number", start);
+        }
+    } elseif (first >= 49 && first <= 57) {
+        p = p + 1;
+        while (p < n && is_digit_byte(text.byte_at(p))) {
+            p = p + 1;
+        }
+    } else {
+        return fail(reader, "invalid number", start);
+    }
+    // 小数部分：小数点后至少要有一位数字。
+    if (p < n && text.byte_at(p) == 46) {
+        p = p + 1;
+        if (p >= n || !is_digit_byte(text.byte_at(p))) {
+            return fail(reader, "invalid number", start);
+        }
+        while (p < n && is_digit_byte(text.byte_at(p))) {
+            p = p + 1;
+        }
+    }
+    // 指数部分：e/E、可选正负号、至少一位数字。
+    if (p < n && (text.byte_at(p) == 101 || text.byte_at(p) == 69)) {
+        p = p + 1;
+        if (p < n && (text.byte_at(p) == 43 || text.byte_at(p) == 45)) {
+            p = p + 1;
+        }
+        if (p >= n || !is_digit_byte(text.byte_at(p))) {
+            return fail(reader, "invalid number", start);
+        }
+        while (p < n && is_digit_byte(text.byte_at(p))) {
+            p = p + 1;
+        }
+    }
+    let raw: String = text.slice(start, p);
+    let text_index: i64 = add_text(reader, raw);
+    reader.pos = p;
+    return add_node(reader, KIND_NUMBER, false, 0, 0, text_index);
+}
+
+// 字符串：先扫出引号之间的原文，再交给 unescape 解码。
+fn parse_string(reader: &mut Reader, text: String): i64 {
+    let n: uint = text.len();
+    let start: uint = reader.pos;
+    let content_start: uint = start + 1;
+    let p: uint = content_start;
+    let closed: bool = false;
+    while (p < n) {
+        let byte: u8 = text.byte_at(p);
+        if (byte == 34) {                     // '"'
+            closed = true;
+            break;
+        }
+        if (byte == 92) {                     // '\'
+            // 被转义的字节不用逐个认：\" 不会结束字符串，\uXXXX 的十六进制里也没有引号。
+            p = p + 2;
+            continue;
+        }
+        if (byte < 32) {
+            // RFC 8259：0x00-0x1F 必须写成转义形式，裸控制字符非法。
+            return fail(reader, "unescaped control character in string", p);
+        }
+        p = p + 1;
+    }
+    if (!closed) {
+        return fail(reader, "unterminated string", start);
+    }
+    let raw: String = text.slice(content_start, p);
+    let decoded: Result<String, String> = unescape(raw);
+    match (decoded) {
+        Result.Ok(value) => {
+            let text_index: i64 = add_text(reader, value);
+            reader.pos = p + 1;
+            return add_node(reader, KIND_STRING, false, 0, 0, text_index);
+        }
+        Result.Err(reason) => {
+            return fail(reader, "invalid string escape: " + reason, start);
+        }
+    }
+}
+
+fn parse_array(reader: &mut Reader, text: String): i64 {
+    let open: uint = reader.pos;
+    reader.depth = reader.depth + 1;
+    if (reader.depth > MAX_DEPTH) {
+        return fail(reader, "nesting too deep", open);
+    }
+    let p: uint = skip_spaces(text, open + 1);
+    if (p >= text.len()) {
+        return fail(reader, "unterminated array", open);
+    }
+    if (text.byte_at(p) == 93) {              // ']'：空数组
+        reader.depth = reader.depth - 1;
+        reader.pos = p + 1;
+        let empty_start: uint = vec.len(&reader.doc.elements);
+        return add_node(reader, KIND_ARRAY, false, empty_start, 0, -1);
+    }
+    // 子元素先攒在局部 Vec 里，整组解析完再一次性搬进文档的表。
+    //
+    // 不能边解析边往文档的表里追加：子数组解析时也会往同一张表里追加，父数组的
+    // 元素下标就会被隔开，(start, count) 圈出来的区间也就不再是自己的元素了。
+    let children: Vec<i64> = vec.new<i64>();
+    let running: bool = true;
+    while (running) {
+        reader.pos = skip_spaces(text, p);
+        let element: i64 = parse_value(reader, text);
+        if (element < 0) {
+            return -1;
+        }
+        vec.push(&mut children, element);
+        p = skip_spaces(text, reader.pos);
+        if (p >= text.len()) {
+            return fail(reader, "unterminated array", open);
+        }
+        let byte: u8 = text.byte_at(p);
+        if (byte == 44) {                     // ','
+            p = skip_spaces(text, p + 1);
+            if (p >= text.len()) {
+                return fail(reader, "unterminated array", open);
+            }
+            if (text.byte_at(p) == 93) {
+                return fail(reader, "trailing comma in array", p);
+            }
+        } elseif (byte == 93) {               // ']'
+            running = false;
+        } else {
+            return fail(reader, "expected ',' or ']' in array", p);
+        }
+    }
+    reader.depth = reader.depth - 1;
+    reader.pos = p + 1;
+    let count: uint = vec.len(&children);
+    let start: uint = vec.len(&reader.doc.elements);
+    let index: uint = 0;
+    while (index < count) {
+        vec.push(&mut reader.doc.elements, vec.get(&children, index));
+        index = index + 1;
+    }
+    return add_node(reader, KIND_ARRAY, false, start, count, -1);
+}
+
+fn parse_object(reader: &mut Reader, text: String): i64 {
+    let open: uint = reader.pos;
+    reader.depth = reader.depth + 1;
+    if (reader.depth > MAX_DEPTH) {
+        return fail(reader, "nesting too deep", open);
+    }
+    let p: uint = skip_spaces(text, open + 1);
+    if (p >= text.len()) {
+        return fail(reader, "unterminated object", open);
+    }
+    if (text.byte_at(p) == 125) {             // '}'：空对象
+        reader.depth = reader.depth - 1;
+        reader.pos = p + 1;
+        let empty_start: uint = vec.len(&reader.doc.members);
+        return add_node(reader, KIND_OBJECT, false, empty_start, 0, -1);
+    }
+    // 成员同样先攒在局部 Vec 里，理由见 parse_array 里的注释。
+    let collected: Vec<Member> = vec.new<Member>();
+    let running: bool = true;
+    while (running) {
+        p = skip_spaces(text, p);
+        if (p >= text.len()) {
+            return fail(reader, "unterminated object", open);
+        }
+        if (text.byte_at(p) != 34) {
+            return fail(reader, "expected string key in object", p);
+        }
+        reader.pos = p;
+        let key_node: i64 = parse_string(reader, text);
+        if (key_node < 0) {
+            return -1;
+        }
+        let key_entry: Node = vec.get(&reader.doc.nodes, key_node as uint);
+        p = skip_spaces(text, reader.pos);
+        if (p >= text.len() || text.byte_at(p) != 58) {   // ':'
+            return fail(reader, "expected ':' after object key", p);
+        }
+        reader.pos = skip_spaces(text, p + 1);
+        let value: i64 = parse_value(reader, text);
+        if (value < 0) {
+            return -1;
+        }
+        vec.push(&mut collected, Member { key: key_entry.text, value: value });
+        p = skip_spaces(text, reader.pos);
+        if (p >= text.len()) {
+            return fail(reader, "unterminated object", open);
+        }
+        let byte: u8 = text.byte_at(p);
+        if (byte == 44) {                     // ','
+            p = skip_spaces(text, p + 1);
+            if (p >= text.len()) {
+                return fail(reader, "unterminated object", open);
+            }
+            if (text.byte_at(p) == 125) {
+                return fail(reader, "trailing comma in object", p);
+            }
+        } elseif (byte == 125) {              // '}'
+            running = false;
+        } else {
+            return fail(reader, "expected ',' or '}' in object", p);
+        }
+    }
+    reader.depth = reader.depth - 1;
+    reader.pos = p + 1;
+    let count: uint = vec.len(&collected);
+    let start: uint = vec.len(&reader.doc.members);
+    let index: uint = 0;
+    while (index < count) {
+        vec.push(&mut reader.doc.members, vec.get(&collected, index));
+        index = index + 1;
+    }
+    return add_node(reader, KIND_OBJECT, false, start, count, -1);
+}
+
+// ---------------------------------------------------------------------------
+// 访问
+// ---------------------------------------------------------------------------
+
+fn kind_name(kind: i32): String {
+    if (kind == KIND_NULL) {
+        return "null";
+    }
+    if (kind == KIND_BOOL) {
+        return "boolean";
+    }
+    if (kind == KIND_NUMBER) {
+        return "number";
+    }
+    if (kind == KIND_STRING) {
+        return "string";
+    }
+    if (kind == KIND_ARRAY) {
+        return "array";
+    }
+    if (kind == KIND_OBJECT) {
+        return "object";
+    }
+    return "no node";
+}
+
+// 越界或负的下标返回 kind = -1 的空节点，后面所有访问函数都按「没有这个节点」处理。
+fn node_at(doc: &Document, node: i64): Node {
+    if (node < 0 || node as uint >= vec.len(&doc.nodes)) {
+        return Node { kind: -1, flag: false, start: 0, count: 0, text: -1 };
+    }
+    return vec.get(&doc.nodes, node as uint);
+}
+
+fn text_at(doc: &Document, index: i64): String {
+    let stored: &String = vec.get_ref(&doc.texts, index as uint);
+    return *stored;
+}
+
+fn mismatch(expected: String, actual: i32): String {
+    return "expected " + expected + ", found " + kind_name(actual);
+}
+
+// 节点种类（KIND_* 之一）；下标无效时返回 -1。
+pub fn kind(doc: &Document, node: i64): i32 {
+    let entry: Node = node_at(doc, node);
+    return entry.kind;
+}
+
+// 是不是 JSON null。
+pub fn is_null(doc: &Document, node: i64): bool {
+    return kind(doc, node) == KIND_NULL;
+}
+
+pub fn as_bool(doc: &Document, node: i64): Result<bool, String> {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind != KIND_BOOL) {
+        return Result<bool, String>.Err(mismatch("boolean", entry.kind));
+    }
+    return Result<bool, String>.Ok(entry.flag);
+}
+
+pub fn as_string(doc: &Document, node: i64): Result<String, String> {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind != KIND_STRING) {
+        return Result<String, String>.Err(mismatch("string", entry.kind));
+    }
+    return Result<String, String>.Ok(text_at(doc, entry.text));
+}
+
+// 把数字按整数取出来。数字原文里带小数点或指数（`1.0`、`1e3`）时不接受，
+// 需要这种写法请走 as_f64；超出 i64 范围也返回 Err。
+pub fn as_i64(doc: &Document, node: i64): Result<i64, String> {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind != KIND_NUMBER) {
+        return Result<i64, String>.Err(mismatch("number", entry.kind));
+    }
+    let raw: String = text_at(doc, entry.text);
+    let parsed: Result<i64, String> = num.parse_i64(raw);
+    match (parsed) {
+        Result.Ok(value) => {
+            return Result<i64, String>.Ok(value);
+        }
+        Result.Err(reason) => {
+            return Result<i64, String>.Err("number is not an i64: " + reason);
+        }
+    }
+}
+
+pub fn as_f64(doc: &Document, node: i64): Result<f64, String> {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind != KIND_NUMBER) {
+        return Result<f64, String>.Err(mismatch("number", entry.kind));
+    }
+    let raw: String = text_at(doc, entry.text);
+    let parsed: Result<f64, String> = num.parse_f64(raw);
+    match (parsed) {
+        Result.Ok(value) => {
+            return Result<f64, String>.Ok(value);
+        }
+        Result.Err(reason) => {
+            return Result<f64, String>.Err("number is not an f64: " + reason);
+        }
+    }
+}
+
+// 数组元素个数或对象成员个数；其他种类（含无效下标）返回 0。
+pub fn len(doc: &Document, node: i64): uint {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind == KIND_ARRAY || entry.kind == KIND_OBJECT) {
+        return entry.count;
+    }
+    return 0;
+}
+
+// 数组第 index 个元素的下标；不是数组或越界时返回 -1。
+pub fn at(doc: &Document, node: i64, index: uint): i64 {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind != KIND_ARRAY || index >= entry.count) {
+        return -1;
+    }
+    return vec.get(&doc.elements, entry.start + index);
+}
+
+// 对象第 index 个成员的值的下标（按输入顺序数）；不是对象或越界时返回 -1。
+pub fn member_value(doc: &Document, node: i64, index: uint): i64 {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind != KIND_OBJECT || index >= entry.count) {
+        return -1;
+    }
+    let member: Member = vec.get(&doc.members, entry.start + index);
+    return member.value;
+}
+
+// 对象第 index 个成员的键；不是对象或越界时返回空串。
+pub fn key_at(doc: &Document, node: i64, index: uint): String {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind != KIND_OBJECT || index >= entry.count) {
+        return "";
+    }
+    let member: Member = vec.get(&doc.members, entry.start + index);
+    return text_at(doc, member.key);
+}
+
+// 按 key 找对象成员，返回值的下标；没有这个键（或节点不是对象）时返回 -1。
+//
+// 重复键全部保留在成员表里（len / key_at / member_value 能看到每一个），
+// 查找时取**最后一个** —— 和常见 JSON 实现「后者覆盖前者」的读法一致。
+pub fn get(doc: &Document, node: i64, key: String): i64 {
+    let entry: Node = node_at(doc, node);
+    if (entry.kind != KIND_OBJECT) {
+        return -1;
+    }
+    let index: uint = entry.count;
+    while (index > 0) {
+        index = index - 1;
+        let member: Member = vec.get(&doc.members, entry.start + index);
+        if (text_at(doc, member.key) == key) {
+            return member.value;
+        }
+    }
+    return -1;
+}
+
+// 显式释放四张表。不调用也会在文档离开作用域时由 Vec 的析构自动还掉。
+pub fn free(doc: Document): i32 {
+    let nodes: Vec<Node> = doc.nodes;
+    let members: Vec<Member> = doc.members;
+    let elements: Vec<i64> = doc.elements;
+    let texts: Vec<String> = doc.texts;
+    vec.free(nodes);
+    vec.free(members);
+    vec.free(elements);
+    return vec.free(texts);
+}
+
+// ===========================================================================
+// 构建器：流式写出 JSON 文本
+// ===========================================================================
+//
+// 手拼 JSON 最容易错的就是逗号、引号和转义，这三件事都交给构建器：
+//
+//     let b: Builder = json.builder();
+//     b.begin_object();
+//     b.key("name"); b.string("tap");
+//     b.key("tags"); b.begin_array(); b.string("a"); b.string("b"); b.end_array();
+//     b.end_object();
+//     let text: String = json.to_string(&b);
+//
+// 调用顺序不对（对象里连着两个 key、数组里调 key、容器没关就 to_string）会直接
+// assert 终止：这些是调用方的编码错误，不是可以恢复的输入错误。
+
+// 一层容器的状态。
+struct Frame {
+    object: bool,  // true：对象（在等 key / value）；false：数组
+    count: uint,   // 已经写完的值个数（对象里是成员数），决定要不要先补逗号
+    pending: bool, // 对象里写完 key、还没写值
+}
+
+pub struct Builder {
+    out: StringBuilder,
+    frames: Vec<Frame>,
+    wrote: bool,   // 顶层值是否已经写过：顶层只允许一个值
+}
+
+// 创建一个空构建器，默认缓冲区 64 字节。
+pub fn builder(): Builder {
+    return Builder { out: sb.with_capacity(64), frames: vec.new<Frame>(), wrote: false };
+}
+
+// 写一个值之前调用：在父容器里补逗号，并把父容器的计数推进一格。
+//
+// 对象 / 数组本身也是父容器里的一个值，所以 begin_object / begin_array 也要先调它；
+// 这样容器结束时不用再通知父容器，父容器的逗号逻辑就齐了。
+fn begin_value(b: &mut Builder) {
+    let level: uint = vec.len(&b.frames);
+    if (level == 0) {
+        assert(!b.wrote, "JSON builder accepts only one top-level value");
+        b.wrote = true;
+        return;
+    }
+    let top: Frame = vec.get(&b.frames, level - 1);
+    if (top.object) {
+        assert(top.pending, "object value written without a key");
+        let next: Frame = Frame { object: true, count: top.count + 1, pending: false };
+        vec.set(&mut b.frames, level - 1, next);
+        return;
+    }
+    if (top.count > 0) {
+        b.out.append(",");
+    }
+    let next: Frame = Frame { object: false, count: top.count + 1, pending: false };
+    vec.set(&mut b.frames, level - 1, next);
+}
+
+// 弹掉一层已经写完的容器；顺便检查 begin / end 是否配对。
+//
+// Vec 没有 pop，直接把 len 退一格：Frame 里没有需要析构的东西，退格就等于丢弃。
+fn pop_frame(b: &mut Builder, object: bool) {
+    let level: uint = vec.len(&b.frames);
+    assert(level > 0, "end called without a matching begin");
+    let top: Frame = vec.get(&b.frames, level - 1);
+    if (object) {
+        assert(top.object, "end_object does not match begin_array");
+        assert(!top.pending, "object key written without a value");
+    } else {
+        assert(!top.object, "end_array does not match begin_object");
+    }
+    b.frames.len = level - 1;
+}
+
+pub fn begin_object(b: &mut Builder) {
+    begin_value(b);
+    b.out.append("{");
+    vec.push(&mut b.frames, Frame { object: true, count: 0, pending: false });
+}
+
+pub fn end_object(b: &mut Builder) {
+    pop_frame(b, true);
+    b.out.append("}");
+}
+
+pub fn begin_array(b: &mut Builder) {
+    begin_value(b);
+    b.out.append("[");
+    vec.push(&mut b.frames, Frame { object: false, count: 0, pending: false });
+}
+
+pub fn end_array(b: &mut Builder) {
+    pop_frame(b, false);
+    b.out.append("]");
+}
+
+// 对象里写一个键（自动补逗号、转义并补两侧引号），后面必须紧跟一个值。
+pub fn key(b: &mut Builder, name: String) {
+    let level: uint = vec.len(&b.frames);
+    assert(level > 0, "key written outside of an object");
+    let top: Frame = vec.get(&b.frames, level - 1);
+    assert(top.object, "key written while building an array");
+    assert(!top.pending, "object key written twice without a value");
+    if (top.count > 0) {
+        b.out.append(",");
+    }
+    append_quoted(&mut b.out, name);
+    b.out.append(":");
+    let next: Frame = Frame { object: true, count: top.count, pending: true };
+    vec.set(&mut b.frames, level - 1, next);
+}
+
+// 写一个字符串值（自动转义）。
+pub fn string(b: &mut Builder, value: String) {
+    begin_value(b);
+    append_quoted(&mut b.out, value);
+}
+
+// 写一个整数。
+pub fn number_i64(b: &mut Builder, value: i64) {
+    begin_value(b);
+    b.out.append(num.format_i64(value));
+}
+
+// 写一个浮点数；NaN 和正负无穷写不进 JSON，命中时直接 assert 终止。
+pub fn number_f64(b: &mut Builder, value: f64) {
+    // 有限数满足 value - value == 0；NaN 和 ±Inf 都不满足。
+    assert(value - value == 0.0, "JSON cannot represent NaN or infinity");
+    begin_value(b);
+    b.out.append(num.format_f64(value));
+}
+
+// 写 true / false。
+pub fn boolean(b: &mut Builder, value: bool) {
+    begin_value(b);
+    if (value) {
+        b.out.append("true");
+    } else {
+        b.out.append("false");
+    }
+}
+
+// 写 null。
+pub fn null_value(b: &mut Builder) {
+    begin_value(b);
+    b.out.append("null");
+}
+
+// 取出文本快照。所有 begin_* 都必须已经配到 end_*，否则 assert 终止。
+pub fn to_string(b: &Builder): String {
+    assert(vec.len(&b.frames) == 0, "JSON builder has unclosed containers");
+    return sb.to_string(&b.out);
 }

@@ -1,0 +1,147 @@
+// std.hashmap：基本读写、覆盖、删除（墓碑）、大量增删触发扩容、keys、clear 与内存回收。
+import std.hashmap.{self as hm, HashMap};
+import std.vec as vec;
+import std.vec.Vec;
+import std.io.printf;
+import std.memory as memory;
+import std.parse;
+
+// 把 index 变成测试键 "k<index>"。
+fn key_of(index: uint): String {
+    return "k" + parse.format_i64(index as i64);
+}
+
+fn main(): i32 {
+    let baseline: uint = memory.live_alloc_count();
+    let map: HashMap<String> = hm.new();
+    printf("empty len=%u is_empty=%d\n", hm.len(&map), hm.is_empty(&map));
+
+    // 插入新键返回 true，覆盖已存在的键返回 false 且不改 len。
+    let i1: bool = hm.insert(&mut map, "host", "example.com");
+    let i2: bool = hm.insert(&mut map, "accept", "text/plain");
+    let i3: bool = hm.insert(&mut map, "host", "other.com");
+    printf("insert %d %d %d len=%u\n", i1, i2, i3, map.len());
+    printf("get host=%s accept=%s\n",
+           map.get_or("host", "missing"), map.get_or("accept", "missing"));
+    printf("get missing=[%s]\n", hm.get_or(&map, "nope", "fallback"));
+    // 空串也是合法的键。
+    hm.insert(&mut map, "", "empty");
+    printf("empty key=[%s]\n", map.get_or("", "missing"));
+
+    // 删除：删掉返回 true，再删返回 false。
+    let r1: bool = map.remove("accept");
+    let r2: bool = map.remove("accept");
+    printf("remove %d %d len=%u\n", r1, r2, map.len());
+    printf("after remove has=%d %d\n", map.contains("accept"), map.contains("host"));
+    // 删掉之后还能再插回来。
+    hm.insert(&mut map, "accept", "text/html");
+    printf("reinsert=[%s] len=%u\n", map.get_or("accept", "missing"), map.len());
+
+    // 大量增删，跨过好几次扩容，顺便验证墓碑不会把探测链截断。
+    let m: HashMap<i32> = hm.new();
+    let index: uint = 0;
+    while (index < 200) {
+        hm.insert(&mut m, key_of(index), index as i32);
+        index = index + 1;
+    }
+    printf("big len=%u\n", m.len());
+    index = 0;
+    while (index < 200) {
+        if (index % 2 == 0) {
+            m.remove(key_of(index));
+        }
+        index = index + 1;
+    }
+    printf("half len=%u\n", m.len());
+    let odd_ok: bool = true;
+    let even_gone: bool = true;
+    index = 0;
+    while (index < 200) {
+        let found: bool = m.contains(key_of(index));
+        if (index % 2 == 0) {
+            if (found) {
+                even_gone = false;
+            }
+        } else {
+            if (!found) {
+                odd_ok = false;
+            }
+            if (m.get_or(key_of(index), -1) != index as i32) {
+                odd_ok = false;
+            }
+        }
+        index = index + 1;
+    }
+    printf("after remove odd=%d even_gone=%d\n", odd_ok, even_gone);
+    // 值也重新插一遍（覆盖墓碑路径）。
+    index = 0;
+    while (index < 200) {
+        if (index % 2 == 0) {
+            hm.insert(&mut m, key_of(index), index as i32);
+        }
+        index = index + 1;
+    }
+    printf("refill len=%u v0=%d v199=%d v404=%d\n",
+           m.len(), m.get_or(key_of(0), -1), m.get_or(key_of(199), -1),
+           m.get_or("k404", -1));
+
+    // keys：数量对上，且每个 key 都能在表里查到。
+    let listed: Vec<String> = m.keys();
+    let all_present: bool = listed.len() == m.len();
+    let k: uint = 0;
+    while (k < listed.len()) {
+        if (!m.contains(listed.get(k))) {
+            all_present = false;
+        }
+        k = k + 1;
+    }
+    printf("keys count=%u all_present=%d\n", listed.len(), all_present);
+    vec.free(listed);
+
+    // clear：清空但保留槽位，之后还能正常用。
+    m.clear();
+    printf("cleared len=%u is_empty=%d\n", m.len(), m.is_empty());
+    m.insert("z", 9);
+    printf("reuse=%d len=%u\n", m.get_or("z", -1), m.len());
+
+    // 显式 free 与作用域析构都不漏：两个表都用 free/离开作用域收尾。
+    hm.free(m);
+    hm.free(map);
+    release_scope(baseline);
+    printf("leak=%d\n", memory.live_alloc_count() == baseline);
+    return 0;
+}
+
+// 验证作用域退出时槽位被自动回收（不写 free）。
+fn release_scope(baseline: uint) {
+    let temp: HashMap<String> = hm.new();
+    let index: uint = 0;
+    while (index < 50) {
+        temp.insert(key_of(index), "x");
+        index = index + 1;
+    }
+    printf("temp len=%u\n", temp.len());
+}
+
+/** -- test
+- .stdout
+empty len=0 is_empty=1
+insert 1 1 0 len=2
+get host=other.com accept=text/plain
+get missing=[fallback]
+empty key=[empty]
+remove 1 0 len=2
+after remove has=0 1
+reinsert=[text/html] len=3
+big len=200
+half len=100
+after remove odd=1 even_gone=1
+refill len=200 v0=0 v199=199 v404=-1
+keys count=200 all_present=1
+cleared len=0 is_empty=1
+reuse=9 len=1
+temp len=50
+leak=1
+- .exit
+0
+-- */

@@ -200,17 +200,22 @@ U+10FFFF 的码点（`F4 90..BF`）以及截断的序列和孤立续字节。字
 
 ## 查找子串
 
-`find(needle)` 和 `rfind(needle)` 返回**字节**偏移，找不到返回 `-1`：
+`find(needle)` 和 `rfind(needle)` 返回**字节**偏移，找不到返回 `-1`；`find_from(needle, offset)`
+从给定字节偏移开始往后找，返回绝对偏移（不分配新字符串，适合循环切成多段）：
 
 ```text
 let text: String = "abcabc";
-print(text.find("bc"));   // 1
-print(text.rfind("bc"));  // 4
-print(text.find("z"));    // -1
+print(text.find("bc"));          // 1
+print(text.rfind("bc"));         // 4
+print(text.find("z"));           // -1
+print(text.find_from("bc", 2));  // 4
+print(text.find_from("bc", 5));  // -1
 ```
 
-空 `needle` 的约定和 Rust 一致：`find("")` 返回 `0`，`rfind("")` 返回 `len()`。匹配按
-字节进行，不要求落在码点边界上；只判断有没有出现时用 `contains()`。
+空 `needle` 的约定和 Rust 一致：`find("")` 返回 `0`，`rfind("")` 返回 `len()`；
+`find_from("", offset)` 在 `offset <= len()` 时返回 `offset`，否则 `-1`。`offset` 为负
+或超过 `len()` 时 `find_from` 返回 `-1`。匹配按字节进行，不要求落在码点边界上；只判断
+有没有出现时用 `contains()`。
 
 ## 去除空白
 

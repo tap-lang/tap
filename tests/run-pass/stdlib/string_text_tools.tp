@@ -1,0 +1,64 @@
+// std.string：ASCII 大小写不敏感比较与 URL 编解码。
+import std.string as text;
+import std.io.printf;
+
+fn main(): i32 {
+    // equals_ignore_case：只折叠 ASCII 字母
+    printf("%d %d %d\n",
+           text.equals_ignore_case("Content-Length", "content-length"),
+           text.equals_ignore_case("GET", "get"),
+           text.equals_ignore_case("ABC", "abd"));
+    printf("%d %d\n",
+           text.equals_ignore_case("abc", "abcd"),
+           text.equals_ignore_case("", ""));
+    // 非 ASCII 字节不折叠：Ä 与 ä 不同
+    printf("%d %d\n",
+           text.equals_ignore_case("中文", "中文"),
+           text.equals_ignore_case("Ä", "ä"));
+
+    // url_decode：%XX 还原字节、+ 还原成空格
+    printf("[%s]\n", text.url_decode("a%20b+c"));
+    printf("[%s]\n", text.url_decode("%E4%B8%AD%E6%96%87"));
+    printf("[%s]\n", text.url_decode("%41%42%61%62"));
+    printf("[%s]\n", text.url_decode("a%2Bb%2b"));
+    // 坏转义原样保留：孤立的 %、非十六进制、末尾不足两位
+    printf("[%s][%s][%s][%s]\n",
+           text.url_decode("100%"),
+           text.url_decode("%zz"),
+           text.url_decode("%4"),
+           text.url_decode("a%2"));
+    // 空串与纯文本
+    printf("[%s][%s]\n", text.url_decode(""), text.url_decode("plain-text"));
+
+    // url_encode：只放过 unreserved 字符（A-Z a-z 0-9 - . _ ~），其余 %XX 大写
+    printf("[%s]\n", text.url_encode("a b/c?d=e&f"));
+    printf("[%s]\n", text.url_encode("AZaz09-._~"));
+    printf("[%s]\n", text.url_encode("中文?"));
+    // url_encode_form：空格写成 '+'（和 url_decode 严格配对）
+    printf("[%s]\n", text.url_encode_form("a b+c%d"));
+    // 往返：两种编码都能被 url_decode 还原
+    printf("[%s][%s]\n",
+           text.url_decode(text.url_encode("a b+c%中")),
+           text.url_decode(text.url_encode_form("a b+c%中")));
+    return 0;
+}
+
+/** -- test
+- .stdout
+1 1 0
+0 1
+1 0
+[a b c]
+[中文]
+[ABab]
+[a+b+]
+[100%][%zz][%4][a%2]
+[][plain-text]
+[a%20b%2Fc%3Fd%3De%26f]
+[AZaz09-._~]
+[%E4%B8%AD%E6%96%87%3F]
+[a+b%2Bc%25d]
+[a b+c%中][a b+c%中]
+- .exit
+0
+-- */

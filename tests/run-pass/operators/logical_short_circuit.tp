@@ -5,6 +5,12 @@ fn noisy(tag: String, result: bool): bool {
     return result;
 }
 
+// 返回堆上 String（引用计数 +1）的函数：放在短路右侧时，临时值只在右侧基本块里有定义。
+fn label(tag: String): String {
+    printf("%s\n", tag);
+    return tag + "!";
+}
+
 fn main(): i32 {
     // || 左侧为真 -> 右侧不执行
     if (noisy("or-left-true", true) || noisy("or-right-skipped", true)) {
@@ -40,6 +46,19 @@ fn main(): i32 {
         print("nested-ok\n");
     }
 
+    // 右侧调用返回 String（产生 owned 临时值）：非短路路径求值后在右侧块里释放，
+    // 短路路径完全不求值；以前这种写法过不了 LLVM IR 校验（Instruction does not
+    // dominate all uses）。
+    if (true && label("and-rhs-string").len() > 0) {
+        print("and-rhs-string-ran\n");
+    }
+    if (false && label("and-rhs-string-skipped").len() > 0) {
+        print("bad\n");
+    }
+    if (false || label("or-rhs-string").len() > 0) {
+        print("or-rhs-string-ran\n");
+    }
+
     return 0;
 }
 
@@ -58,6 +77,10 @@ and-true
 precedence-ok
 nested-a
 nested-ok
+and-rhs-string
+and-rhs-string-ran
+or-rhs-string
+or-rhs-string-ran
 - .exit
 0
 -- */

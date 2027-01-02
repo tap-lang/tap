@@ -1,0 +1,226 @@
+// std.time：Unix 时间戳与 UTC 日历字段互转、格式化、ISO 8601 风格解析、当前时间。
+import std.time as time;
+import std.thread as thread;
+import std.io.printf;
+
+fn show_fields(label: String, dt: time.DateTime) {
+    printf("%s %04d-%02d-%02d %02d:%02d:%02d wd=%d yd=%d\n",
+        label, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.weekday, dt.yearday);
+}
+
+fn show_roundtrip(seconds: i64) {
+    let dt: time.DateTime = time.from_unix(seconds);
+    printf("roundtrip %lld -> %lld\n", seconds, time.to_unix(dt));
+}
+
+fn show_parse(label: String, text: String) {
+    let parsed: Result<i64, String> = time.parse(text);
+    match (parsed) {
+        Result.Ok(value) => {
+            printf("parse %s => %lld [%s]\n", label, value, time.format_iso(value));
+        }
+        Result.Err(reason) => {
+            printf("parse %s => err %s\n", label, reason);
+        }
+    }
+}
+
+fn show_millis(label: String, text: String) {
+    let parsed: Result<i64, String> = time.parse_millis(text);
+    match (parsed) {
+        Result.Ok(value) => {
+            printf("millis %s => %lld [%s]\n", label, value, time.format_millis(value));
+        }
+        Result.Err(reason) => {
+            printf("millis %s => err %s\n", label, reason);
+        }
+    }
+}
+
+fn main(): i32 {
+    // Unix 时间戳 → 日历字段：纪元、负时间戳、闰年 2 月 29 日、普通日期、世纪边界
+    show_fields("epoch", time.from_unix(0));
+    show_fields("pre_epoch", time.from_unix(-1));
+    show_fields("pre_day", time.from_unix(-86400));
+    show_fields("t1700000000", time.from_unix(1700000000));
+    show_fields("leap_day", time.from_unix(951782400));
+    show_fields("plain", time.from_unix(946684800));
+    show_fields("end_2099", time.from_unix(4102444799));
+    show_fields("end_9999", time.from_unix(253402300799));
+    show_fields("year_zero", time.from_unix(-62167219200));
+
+    // 日历字段 → Unix 时间戳，往返必须回到原值（含负时间戳）
+    show_roundtrip(0);
+    show_roundtrip(-1);
+    show_roundtrip(-86400);
+    show_roundtrip(1700000000);
+    show_roundtrip(-62167219200);
+    show_roundtrip(253402300799);
+
+    // weekday / yearday 不参与 to_unix：填 0 也能得到同样的时间戳
+    let manual: time.DateTime = time.DateTime {
+        year: 2027, month: 1, day: 2, hour: 22, minute: 21, second: 41,
+        weekday: 0, yearday: 0,
+    };
+    printf("manual=%lld\n", time.to_unix(manual));
+
+    // 格式化：MySQL 风格、RFC 3339、毫秒（含负时间戳按 floor 拆秒）
+    printf("format=%s\n", time.format(1700000000));
+    printf("iso=%s\n", time.format_iso(1700000000));
+    printf("format_neg=%s\n", time.format(-1));
+    printf("iso_neg=%s\n", time.format_iso(-1));
+    printf("millis=%s\n", time.format_millis(1700000000123));
+    printf("millis_neg=%s\n", time.format_millis(-500));
+    printf("millis_zero=%s\n", time.format_millis(0));
+
+    // 解析：日期、空格或 T 分隔、Z、带偏移、紧缩偏移、小数秒、闰日、前纪元、年份边界
+    show_parse("date", "2027-01-02");
+    show_parse("space", "2027-01-02 22:21:41");
+    show_parse("zulu", "2027-01-02T22:21:41Z");
+    show_parse("lower_tz", "2027-01-02t22:21:41z");
+    show_parse("offset_plus", "2027-01-02T22:21:41+08:00");
+    show_parse("offset_minus", "2027-01-02T22:21:41-05:30");
+    show_parse("offset_compact", "2027-01-02T22:21:41+0800");
+    show_parse("fraction_short", "2027-01-02T22:21:41.5Z");
+    show_parse("fraction_long", "2027-01-02T22:21:41.123456Z");
+    show_parse("fraction_offset", "2024-01-01T12:00:00.999+01:00");
+    show_parse("leap_day", "2024-02-29T12:34:56Z");
+    show_parse("pre_epoch", "1969-12-31T23:59:59Z");
+    show_parse("trimmed", "  2027-01-02T22:21:41Z  ");
+    show_parse("max", "9999-12-31T23:59:59Z");
+    show_parse("year_zero", "0000-01-01T00:00:00Z");
+
+    // 毫秒解析：小数秒按三位补齐/截断
+    show_millis("half", "2027-01-02T22:21:41.5Z");
+    show_millis("one_digit", "2027-01-02T22:21:41.05Z");
+    show_millis("three", "2027-01-02T22:21:41.050Z");
+    show_millis("truncated", "2027-01-02T22:21:41.123456Z");
+    show_millis("no_fraction", "2027-01-02 22:21:41");
+    show_millis("negative", "1969-12-31T23:59:59.500Z");
+
+    // 非法输入与错误信息
+    show_parse("empty", "");
+    show_parse("short", "2027-1-2");
+    show_parse("bad_year", "20x7-01-02");
+    show_parse("bad_date_sep", "2027/01/02");
+    show_parse("bad_month", "2024-13-01");
+    show_parse("zero_month", "2024-00-01");
+    show_parse("feb30", "2024-02-30");
+    show_parse("nonleap_feb29", "2023-02-29");
+    show_parse("apr31", "2024-04-31");
+    show_parse("bad_time_sep", "2024-01-01X12:00:00");
+    show_parse("short_time", "2024-01-01T12:00");
+    show_parse("hour24", "2024-01-01T24:00:00Z");
+    show_parse("minute60", "2024-01-01T12:60:00Z");
+    show_parse("second60", "2024-01-01T12:00:60Z");
+    show_parse("bad_colon", "2024-01-01 12-00-00");
+    show_parse("dot_no_digits", "2024-01-01T12:00:00.");
+    show_parse("zone_bad", "2024-01-01T12:00:00X");
+    show_parse("zone_hour", "2024-01-01 12:00:00+24:00");
+    show_parse("zone_minute", "2024-01-01 12:00:00+08:60");
+    show_parse("zone_short", "2024-01-01 12:00:00+08");
+    show_parse("zone_z_junk", "2024-01-01 12:00:00Zx");
+    show_parse("zone_offset_junk", "2024-01-01 12:00:00+08:00x");
+
+    // 闰年与月天数
+    printf("leap %d %d %d %d %d\n",
+        time.is_leap_year(2024), time.is_leap_year(1900), time.is_leap_year(2000),
+        time.is_leap_year(2023), time.is_leap_year(2100));
+    printf("month_days %d %d %d %d %d %d\n",
+        time.days_in_month(2024, 2), time.days_in_month(2023, 2), time.days_in_month(2027, 4),
+        time.days_in_month(2027, 12), time.days_in_month(2027, 13), time.days_in_month(2027, 0));
+
+    // 当前时间：落在合理范围，不是固定值；毫秒与秒一致
+    let seconds: i64 = time.now();
+    let millis: i64 = time.now_millis();
+    printf("now_reasonable %d\n", seconds > 1700000000 && seconds < 4102444800);
+    printf("now_consistent %d\n", millis / 1000 - time.now() >= -1 && millis / 1000 - time.now() <= 1);
+    printf("now_lengths %u %u %u\n", time.format(seconds).len(), time.format_iso(seconds).len(), time.format_millis(millis).len());
+    printf("now_roundtrip %d\n", time.to_unix(time.from_unix(seconds)) == seconds);
+
+    // 单调时钟：不回退，休眠 20ms 后至少前进 15ms
+    let start: i64 = time.monotonic_millis();
+    thread.sleep_ms(20);
+    let finish: i64 = time.monotonic_millis();
+    printf("monotonic_ok %d %d\n", start >= 0 && finish >= start, finish - start >= 15);
+    return 0;
+}
+
+/** -- test
+- .stdout
+epoch 1970-01-01 00:00:00 wd=4 yd=1
+pre_epoch 1969-12-31 23:59:59 wd=3 yd=365
+pre_day 1969-12-31 00:00:00 wd=3 yd=365
+t1700000000 2023-11-14 22:13:20 wd=2 yd=318
+leap_day 2000-02-29 00:00:00 wd=2 yd=60
+plain 2000-01-01 00:00:00 wd=6 yd=1
+end_2099 2099-12-31 23:59:59 wd=4 yd=365
+end_9999 9999-12-31 23:59:59 wd=5 yd=365
+year_zero 0000-01-01 00:00:00 wd=6 yd=1
+roundtrip 0 -> 0
+roundtrip -1 -> -1
+roundtrip -86400 -> -86400
+roundtrip 1700000000 -> 1700000000
+roundtrip -62167219200 -> -62167219200
+roundtrip 253402300799 -> 253402300799
+manual=1798928501
+format=2023-11-14 22:13:20
+iso=2023-11-14T22:13:20Z
+format_neg=1969-12-31 23:59:59
+iso_neg=1969-12-31T23:59:59Z
+millis=2023-11-14 22:13:20.123
+millis_neg=1969-12-31 23:59:59.500
+millis_zero=1970-01-01 00:00:00.000
+parse date => 1798848000 [2027-01-02T00:00:00Z]
+parse space => 1798928501 [2027-01-02T22:21:41Z]
+parse zulu => 1798928501 [2027-01-02T22:21:41Z]
+parse lower_tz => 1798928501 [2027-01-02T22:21:41Z]
+parse offset_plus => 1798899701 [2027-01-02T14:21:41Z]
+parse offset_minus => 1798948301 [2027-01-03T03:51:41Z]
+parse offset_compact => 1798899701 [2027-01-02T14:21:41Z]
+parse fraction_short => 1798928501 [2027-01-02T22:21:41Z]
+parse fraction_long => 1798928501 [2027-01-02T22:21:41Z]
+parse fraction_offset => 1704106800 [2024-01-01T11:00:00Z]
+parse leap_day => 1709210096 [2024-02-29T12:34:56Z]
+parse pre_epoch => -1 [1969-12-31T23:59:59Z]
+parse trimmed => 1798928501 [2027-01-02T22:21:41Z]
+parse max => 253402300799 [9999-12-31T23:59:59Z]
+parse year_zero => -62167219200 [0000-01-01T00:00:00Z]
+millis half => 1798928501500 [2027-01-02 22:21:41.500]
+millis one_digit => 1798928501050 [2027-01-02 22:21:41.050]
+millis three => 1798928501050 [2027-01-02 22:21:41.050]
+millis truncated => 1798928501123 [2027-01-02 22:21:41.123]
+millis no_fraction => 1798928501000 [2027-01-02 22:21:41.000]
+millis negative => -500 [1969-12-31 23:59:59.500]
+parse empty => err empty date time
+parse short => err date time is too short
+parse bad_year => err invalid year
+parse bad_date_sep => err expected '-' after year
+parse bad_month => err invalid month
+parse zero_month => err invalid month
+parse feb30 => err invalid day
+parse nonleap_feb29 => err invalid day
+parse apr31 => err invalid day
+parse bad_time_sep => err expected 'T' or space between date and time
+parse short_time => err time is too short
+parse hour24 => err invalid hour
+parse minute60 => err invalid minute
+parse second60 => err invalid second
+parse bad_colon => err expected ':' after hour
+parse dot_no_digits => err fractional seconds need at least one digit
+parse zone_bad => err invalid timezone designator
+parse zone_hour => err invalid timezone offset
+parse zone_minute => err invalid timezone offset
+parse zone_short => err invalid timezone offset
+parse zone_z_junk => err unexpected characters after 'Z'
+parse zone_offset_junk => err unexpected characters in timezone offset
+leap 1 0 1 0 0
+month_days 29 28 30 31 0 0
+now_reasonable 1
+now_consistent 1
+now_lengths 19 20 23
+now_roundtrip 1
+monotonic_ok 1 1
+- .exit
+0
+-- */

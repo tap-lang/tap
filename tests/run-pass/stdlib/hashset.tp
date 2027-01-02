@@ -1,0 +1,112 @@
+// std.hashset：去重集合的增删查、items、clear 与内存回收。
+import std.hashset.{self as hs, HashSet};
+import std.vec as vec;
+import std.vec.Vec;
+import std.io.printf;
+import std.memory as memory;
+import std.parse;
+
+fn key_of(index: uint): String {
+    return "t" + parse.format_i64(index as i64);
+}
+
+fn main(): i32 {
+    let baseline: uint = memory.live_alloc_count();
+    let seen: HashSet = hs.new();
+    printf("empty len=%u is_empty=%d\n", hs.len(&seen), hs.is_empty(&seen));
+
+    // insert：新元素 true，重复元素 false 且不改 len。
+    let a: bool = seen.insert("GET");
+    let b: bool = seen.insert("POST");
+    let c: bool = seen.insert("GET");
+    printf("insert %d %d %d len=%u\n", a, b, c, seen.len());
+    printf("contains %d %d\n", seen.contains("GET"), seen.contains("DELETE"));
+
+    // remove：删掉 true，再删 false。
+    let r1: bool = seen.remove("GET");
+    let r2: bool = seen.remove("GET");
+    printf("remove %d %d len=%u\n", r1, r2, seen.len());
+    printf("after remove %d %d\n", seen.contains("GET"), seen.contains("POST"));
+
+    // 批量去重：0..100 里插两遍，长度只算一遍；再删掉偶数。
+    let index: uint = 0;
+    while (index < 200) {
+        seen.insert(key_of(index % 100));
+        index = index + 1;
+    }
+    printf("dedup len=%u\n", seen.len());
+    index = 0;
+    while (index < 100) {
+        if (index % 2 == 0) {
+            seen.remove(key_of(index));
+        }
+        index = index + 1;
+    }
+    // 50 个奇数 t 键 + 没删掉的 "POST" = 51。
+    let odd_only: bool = seen.len() == 51;
+    index = 0;
+    while (index < 100) {
+        let present: bool = seen.contains(key_of(index));
+        if (index % 2 == 0 && present) {
+            odd_only = false;
+        }
+        if (index % 2 == 1 && !present) {
+            odd_only = false;
+        }
+        index = index + 1;
+    }
+    printf("odd_only=%d len=%u\n", odd_only, seen.len());
+
+    // items：数量对上，且每个元素都在集合里。
+    let members: Vec<String> = seen.items();
+    let all_present: bool = members.len() == seen.len();
+    let k: uint = 0;
+    while (k < members.len()) {
+        if (!seen.contains(members.get(k))) {
+            all_present = false;
+        }
+        k = k + 1;
+    }
+    printf("items count=%u all_present=%d\n", members.len(), all_present);
+    vec.free(members);
+
+    // clear 之后还能继续用。
+    seen.clear();
+    printf("cleared len=%u is_empty=%d\n", seen.len(), seen.is_empty());
+    seen.insert("again");
+    printf("reuse=%d len=%u\n", seen.contains("again"), seen.len());
+    hs.free(seen);
+
+    // 作用域退出时自动回收（不写 free）。
+    scoped_insert();
+    printf("leak=%d\n", memory.live_alloc_count() == baseline);
+    return 0;
+}
+
+fn scoped_insert() {
+    let temp: HashSet = hs.with_capacity(4);
+    let index: uint = 0;
+    while (index < 30) {
+        temp.insert(key_of(index));
+        index = index + 1;
+    }
+    printf("temp len=%u\n", temp.len());
+}
+
+/** -- test
+- .stdout
+empty len=0 is_empty=1
+insert 1 1 0 len=2
+contains 1 0
+remove 1 0 len=1
+after remove 0 1
+dedup len=101
+odd_only=1 len=51
+items count=51 all_present=1
+cleared len=0 is_empty=1
+reuse=1 len=1
+temp len=30
+leak=1
+- .exit
+0
+-- */

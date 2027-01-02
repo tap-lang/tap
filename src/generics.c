@@ -460,6 +460,7 @@ static ASTNode *clone_expression(ASTNode *source, FunctionNode *template,
             MatchStatementNode *match_node = (MatchStatementNode *)source;
             MatchStatementNode *copy = create_match_statement(
                 clone_expression(match_node->expression, template, bindings));
+            copy->is_expression = match_node->is_expression;
             for (ASTNode *node = match_node->arms; node; node = node->next) {
                 MatchArmNode *source_arm = (MatchArmNode *)node;
                 MatchArmNode *copy_arm = create_match_arm(
@@ -1159,6 +1160,8 @@ static void free_symbols(TypeSymbol *symbols) {
 }
 
 // 声明表达式处理入口，供泛型调用和索引类型推断递归使用。
+static void process_statements(GenericContext *context, ASTNode *statement,
+                                const VarTypeNode *return_type);
 static VarTypeNode *process_expression(GenericContext *context,
                                        ASTNode *expression,
                                        const VarTypeNode *expected);
@@ -2439,6 +2442,10 @@ static VarTypeNode *process_expression(GenericContext *context,
                 VarTypeNode *arm_value = process_expression(
                     context, arm_node->value, NULL);
                 free_ast((ASTNode *)arm_value);
+                // 表达式形式的块分支（`{ ...; return v; }`）：块内同样可能有泛型调用。
+                if (arm_node->body) {
+                    process_statements(context, arm_node->body, NULL);
+                }
             }
             free_ast((ASTNode *)matched);
             return expected ? tap_type_clone(expected) : NULL;

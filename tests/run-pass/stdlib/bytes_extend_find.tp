@@ -1,0 +1,91 @@
+// Bytes 的补齐接口：from_slice / extend_slice / extend_bytes / find / find_slice，
+// 按字节匹配，内容可以包含 NUL 和非 UTF-8 字节。
+import std.bytes as bytes;
+import std.bytes.Bytes;
+import std.io.printf;
+
+fn main(): i32 {
+    // from_slice：从 &[u8] 直接复制构造（这里切片来自另一个 Bytes）
+    let source: Bytes = bytes.from_string("hello");
+    let source_slice: &[u8] = source.as_slice();
+    let copy: Bytes = bytes.from_slice(source_slice);
+    printf("copy=%llu %s\n", copy.len(), copy.to_string());
+
+    let blank: Bytes = bytes.new();
+    let blank_slice: &[u8] = blank.as_slice();
+    let empty: Bytes = bytes.from_slice(blank_slice);
+    printf("empty=%llu\n", empty.len());
+
+    // extend_bytes：追加另一个 Bytes 的有效字节，other 不受影响
+    copy.extend_bytes(&source);
+    printf("extended=%llu %s\n", copy.len(), copy.to_string());
+    printf("source=%s\n", source.to_string());
+
+    // extend_slice / from_slice：任意字节，含 NUL 与非 UTF-8 字节
+    let raw: Bytes = bytes.new();
+    raw.push(65);
+    raw.push(0);
+    raw.push(255);
+    let raw_slice: &[u8] = raw.as_slice();
+    printf("binary=%llu %u %u %u\n", raw.len(), raw.get(0), raw.get(1), raw.get(2));
+    let binary: Bytes = bytes.from_slice(raw_slice);
+    binary.extend_slice(raw_slice);
+    printf("binary2=%llu %u %u %u\n", binary.len(), binary.get(3), binary.get(4), binary.get(5));
+
+    // find / find_slice：首次出现的字节偏移，找不到为 -1
+    let haystack: Bytes = bytes.from_string("abracadabra");
+    let needle: Bytes = bytes.from_string("abra");
+    let bra: Bytes = bytes.from_string("bra");
+    let missing: Bytes = bytes.from_string("xyz");
+    printf("%lld %lld %lld\n", haystack.find(&needle), haystack.find(&bra), haystack.find(&missing));
+    let needle_slice: &[u8] = needle.as_slice();
+    let missing_slice: &[u8] = missing.as_slice();
+    printf("%lld %lld\n", haystack.find_slice(needle_slice), haystack.find_slice(missing_slice));
+
+    // 空 needle 返回 0；比 haystack 长的 needle 返回 -1
+    let none: Bytes = bytes.new();
+    let long: Bytes = bytes.from_string("abracadabra!");
+    printf("%lld %lld\n", haystack.find(&none), haystack.find(&long));
+
+    // 含 NUL 的二进制内容里查找
+    let pattern: Bytes = bytes.new();
+    pattern.push(0);
+    pattern.push(255);
+    let pattern_slice: &[u8] = pattern.as_slice();
+    printf("%lld %lld\n", binary.find_slice(pattern_slice), binary.find(&pattern));
+
+    // 末尾匹配与重叠匹配：不重复计起点
+    let tail: Bytes = bytes.from_string("bra");
+    let aaaa: Bytes = bytes.from_string("aaaa");
+    let aa: Bytes = bytes.from_string("aa");
+    printf("%lld %lld %lld\n", haystack.find(&tail), aaaa.find(&aa), aa.find(&aa));
+
+    // 扩容路径：从空缓冲区一路追加到需要多次扩容
+    let grown: Bytes = bytes.new();
+    let part: Bytes = bytes.from_string("0123456789");
+    let step: i32 = 0;
+    while (step < 5) {
+        grown.extend_bytes(&part);
+        step++;
+    }
+    printf("grown=%llu %s\n", grown.len(), grown.to_string());
+    return 0;
+}
+
+/** -- test
+- .stdout
+copy=5 hello
+empty=0
+extended=10 hellohello
+source=hello
+binary=3 65 0 255
+binary2=6 65 0 255
+0 1 -1
+0 -1
+0 -1
+1 1
+1 0 0
+grown=50 01234567890123456789012345678901234567890123456789
+- .exit
+0
+-- */

@@ -825,7 +825,7 @@ static int expression_is_void_call(CodeGenContext *context, ASTNode *expression)
     return call_returns_no_value(context, (FunctionCallNode *)expression);
 }
 
-static void generate_statement_list(CodeGenContext *context, ASTNode *statement);
+void generate_statement_list(CodeGenContext *context, ASTNode *statement);
 
 // 生成变量或结构体字段赋值语句。
 static void generate_assignment(CodeGenContext *context, AssignmentNode *assignment) {
@@ -858,6 +858,16 @@ static void generate_assignment(CodeGenContext *context, AssignmentNode *assignm
         if (!global) {
             report_undefined_name(context, assignment->name,
                                   (const ASTNode *)assignment);
+        }
+        if (type_contains_string(context, global_variable->type)) {
+            // 可变全局里的 String 也要记账：新值先拿一份引用（临时值直接转移，
+            // 别处借来的再 retain），再放掉旧值 —— 自赋值 `G = G` 不能先放旧值。
+            if (!take_pending_owned(context, value)) {
+                emit_retain_value(context, value, global_variable->type);
+            }
+            emit_drop_slot(context, global, global_variable->type);
+            note_expression_moved(context, assignment->expression,
+                                  global_variable->type);
         }
         LLVMBuildStore(context->builder, value, global);
         return;
@@ -1867,7 +1877,7 @@ static void generate_inline_asm(CodeGenContext *context, AsmNode *asm_node) {
     free(infos);
 }
 
-static void generate_statement_list(CodeGenContext *context, ASTNode *statement) {
+void generate_statement_list(CodeGenContext *context, ASTNode *statement) {
     for (; statement; statement = statement->next) {
         LLVMBasicBlockRef block = LLVMGetInsertBlock(context->builder);
         if (block && LLVMGetBasicBlockTerminator(block)) break;
@@ -3438,6 +3448,91 @@ static ConstValue eval_const_scalar(CodeGenContext *context,
                  owner ? owner->name : "?"); // 中文：初始化器不是常量表达式
 }
 
+// 编译期求值一个 String 常量表达式，返回 malloc 出来的字节缓冲（长度写入 length_out）。
+//
+// 字符串字面量本身是静态数据；`+` 拼接在编译期就把两段字节接起来，最后仍落成一份
+// 只读静态字符串（string_constant_initializer），运行期没有额外开销。
+static char *eval_const_string_data(CodeGenContext *context, ASTNode *expression,
+                                    size_t *length_out, VarDeclNode *owner) {
+    const char *owner_name = owner ? owner->name : "?";
+    if (!expression) {
+        report_error((const ASTNode *)owner,
+                     "global '%s' initializer is missing", owner_name);
+    }
+    switch (expression->type) {
+        case NODE_LITERAL: {
+            LiteralNode *literal = (LiteralNode *)expression;
+            if (literal->literal_type != LITERAL_STRING) {
+                report_error((const ASTNode *)expression,
+                             "global '%s' initializer type mismatch", owner_name);
+            }
+            size_t length = literal->string_length;
+            char *buffer = malloc(length + 1);
+            if (!buffer) {
+                fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+                exit(1);
+            }
+            if (length) memcpy(buffer, literal->value.string_value, length);
+            buffer[length] = '\0';
+            *length_out = length;
+            return buffer;
+        }
+        case NODE_IDENTIFIER: {
+            const char *name = ((IdentifierNode *)expression)->name;
+            VarDeclNode *constant = find_global_constant(context, name);
+            if (!constant) report_undefined_name(context, name, expression);
+            if (!constant->is_const) {
+                report_error((const ASTNode *)expression,
+                             "cannot use mutable global '%s' in a constant expression",
+                             name); // 中文：常量表达式不能引用可变全局
+            }
+            if (!constant->type || constant->type->type != LITERAL_STRING) {
+                report_error((const ASTNode *)expression,
+                             "global '%s' initializer type mismatch", owner_name);
+            }
+            const_eval_push(constant, expression);
+            char *buffer = eval_const_string_data(
+                context, constant->expression, length_out, constant);
+            const_eval_pop();
+            return buffer;
+        }
+        case NODE_CAST:
+            // 只允许 String → String 原样传递，与 eval_const_string_cast 一致。
+            return eval_const_string_data(
+                context, ((CastNode *)expression)->expression, length_out, owner);
+        case NODE_BINARY_OP: {
+            BinaryOpNode *binary = (BinaryOpNode *)expression;
+            if (binary->op_type == OP_ADD) {
+                size_t left_length = 0;
+                size_t right_length = 0;
+                char *left = eval_const_string_data(context, binary->left,
+                                                    &left_length, owner);
+                char *right = eval_const_string_data(context, binary->right,
+                                                     &right_length, owner);
+                size_t total = left_length + right_length;
+                char *buffer = malloc(total + 1);
+                if (!buffer) {
+                    fprintf(stderr, "Out of memory\n"); // 中文：内存分配失败
+                    exit(1);
+                }
+                if (left_length) memcpy(buffer, left, left_length);
+                if (right_length) memcpy(buffer + left_length, right, right_length);
+                buffer[total] = '\0';
+                free(left);
+                free(right);
+                *length_out = total;
+                return buffer;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    report_error((const ASTNode *)expression,
+                 "initializer for '%s' is not a constant expression", owner_name);
+    return NULL;
+}
+
 static LLVMValueRef eval_const_expression(CodeGenContext *context,
                                           ASTNode *expression,
                                           const VarTypeNode *type,
@@ -3510,6 +3605,16 @@ static LLVMValueRef eval_const_expression(CodeGenContext *context,
                                             (ASTNode *)owner);
             }
             report_undefined_name(context, name, expression);
+        }
+        // 字符串拼接：`const S: String = "a" + "b";`，两侧都可以是字面量 / 其他
+        // String 常量 / 嵌套拼接，编译期拼好再落成一份静态字符串。
+        if (expression && expression->type == NODE_BINARY_OP &&
+            ((BinaryOpNode *)expression)->op_type == OP_ADD) {
+            size_t length = 0;
+            char *text = eval_const_string_data(context, expression, &length, owner);
+            LLVMValueRef value = string_constant_initializer(context, text, length);
+            free(text);
+            return value;
         }
         report_error((const ASTNode *)owner,
                      "global '%s' initializer type mismatch",
@@ -3664,12 +3769,6 @@ static LLVMValueRef global_initializer_value(
 static void generate_global_constants(CodeGenContext *context, ProgramNode *program) {
     for (ASTNode *node = program->constants; node; node = node->next) {
         VarDeclNode *variable = (VarDeclNode *)node;
-        if (!variable->is_const &&
-            type_contains_string(context, variable->type)) {
-            report_error((const ASTNode *)variable,
-                         "mutable global '%s' cannot contain String values",
-                         variable->name); // 中文：可变全局变量不能包含 String
-        }
         LLVMTypeRef llvm_type = get_llvm_var_type(context, variable->type);
         LLVMValueRef global = LLVMAddGlobal(
             context->module, llvm_type, variable->name);
@@ -4080,10 +4179,27 @@ void generate_code(CodeGenContext *context, ProgramNode *program) {
     finalize_used_values(context);
     debug_info_finalize(context);
 
+    // 逐函数校验：LLVM 的模块校验错误只有 IR 片段，既没有函数名也没有源码位置。
+    // 先按函数定位，报错就能落到出问题函数的声明行上；模块级问题再交给下面的整体校验。
+    for (ASTNode *node = program->functions; node; node = node->next) {
+        if (node->type != NODE_FUNCTION) continue;
+        FunctionNode *function = (FunctionNode *)node;
+        if (function->is_extern) continue;
+        if (find_variadic_forward(context, function->name)) continue;
+        LLVMValueRef llvm_function = LLVMGetNamedFunction(
+            context->module, llvm_function_name(function));
+        if (!llvm_function) continue;
+        if (LLVMVerifyFunction(llvm_function, LLVMReturnStatusAction) != 0) {
+            report_error_at(function->filename, function->line, function->column,
+                            "LLVM IR verification failed in function '%s'",
+                            function_display_name(function)); // 中文：LLVM IR 验证失败
+        }
+    }
+
     char *error = NULL;
     if (LLVMVerifyModule(context->module, LLVMReturnStatusAction, &error) != 0) {
         // 走统一诊断出口：以前这里是裸 fprintf，报错不带文件/行号，格式也和别处不一致。
-        // 拿不到具体节点（失败原因在 LLVM 侧），所以位置参数传 NULL。
+        // 走到这里说明失败不在某个函数体里，拿不到具体节点，位置参数只能传 NULL。
         report_error(NULL, "LLVM IR verification failed: %s", error); // 中文：LLVM IR 验证失败
     }
 

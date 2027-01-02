@@ -1,0 +1,313 @@
+// std.json 解析器：基本类型、嵌套遍历、转义、数字原文、深度边界、错误信息与回收。
+import std.json as json;
+import std.io.printf;
+import std.memory as memory;
+import std.string_builder as sb;
+import std.string_builder.StringBuilder;
+
+// 解析失败会让 unwrap 直接 panic —— 在测试里就是用例写错了。
+fn must_parse(text: String): json.Document {
+    return unwrap(json.parse(text));
+}
+
+// 解析失败时返回 "<原因> at offset <偏移>"，成功返回 "ok"。
+fn error_of(text: String): String {
+    let parsed: Result<json.Document, String> = json.parse(text);
+    match (parsed) {
+        Result.Ok(doc) => {
+            json.free(doc);
+            return "ok";
+        }
+        Result.Err(message) => {
+            return message;
+        }
+    }
+}
+
+fn why<T>(result: Result<T, String>): String {
+    match (result) {
+        Result.Ok(unused) => {
+            return "ok";
+        }
+        Result.Err(reason) => {
+            return reason;
+        }
+    }
+}
+
+// 造一段 depth 层的嵌套空数组 "[[[...]]]"。
+fn nested_arrays(depth: i32): String {
+    let prefix: StringBuilder = sb.new();
+    let suffix: StringBuilder = sb.new();
+    let i: i32 = 0;
+    while (i < depth) {
+        prefix.append("[");
+        suffix.append("]");
+        i = i + 1;
+    }
+    return prefix.to_string() + suffix.to_string();
+}
+
+// 文档不能引用输入文本：输入在函数里拼出来、返回前就释放了。
+fn parse_ephemeral(): Result<json.Document, String> {
+    let source: String = "{\"key\":\"" + "value" + "\"}";
+    return json.parse(source);
+}
+
+fn leak_scope() {
+    let doc: json.Document = must_parse("{\"users\":[{\"name\":\"x\"},{\"name\":\"y\"}]}");
+    let users: i64 = json.get(&doc, doc.root, "users");
+    let second: i64 = json.at(&doc, users, 1);
+    let name: String = unwrap(json.as_string(&doc, json.get(&doc, second, "name")));
+    printf("scoped name=%s\n", name);
+}
+
+fn leak_explicit_free() {
+    let doc: json.Document = must_parse("[1, \"two\", {\"three\": 3}]");
+    printf("explicit two=%s\n", unwrap(json.as_string(&doc, json.at(&doc, doc.root, 1))));
+    json.free(doc);
+}
+
+fn main(): i32 {
+    // 顶层标量与前后空白
+    let doc_null: json.Document = must_parse(" \t\r\n null \n");
+    printf("null kind=%d is_null=%d\n",
+        json.kind(&doc_null, doc_null.root), json.is_null(&doc_null, doc_null.root));
+    json.free(doc_null);
+
+    let doc_true: json.Document = must_parse("true");
+    printf("true=%d\n", unwrap(json.as_bool(&doc_true, doc_true.root)));
+    json.free(doc_true);
+
+    let doc_false: json.Document = must_parse("false");
+    printf("false=%d\n", unwrap(json.as_bool(&doc_false, doc_false.root)));
+    json.free(doc_false);
+
+    let doc_str: json.Document = must_parse("\"hello\"");
+    printf("string=%s kind=%d\n",
+        unwrap(json.as_string(&doc_str, doc_str.root)), json.kind(&doc_str, doc_str.root));
+    json.free(doc_str);
+
+    let doc_num: json.Document = must_parse(" -42 ");
+    printf("number kind=%d value=%lld\n",
+        json.kind(&doc_num, doc_num.root), unwrap(json.as_i64(&doc_num, doc_num.root)));
+    json.free(doc_num);
+
+    // 对象 / 数组混合遍历
+    let doc: json.Document = must_parse("{\"name\":\"tap\",\"nums\":[1,2.5,-3e2],\"ok\":true,\"none\":null,\"nested\":{\"a\":[[]]},\"dup\":1,\"dup\":2}");
+    let root: i64 = doc.root;
+    printf("root kind=%d members=%u\n", json.kind(&doc, root), json.len(&doc, root));
+
+    let name: i64 = json.get(&doc, root, "name");
+    printf("name=%s\n", unwrap(json.as_string(&doc, name)));
+
+    let nums: i64 = json.get(&doc, root, "nums");
+    printf("nums len=%u k0=%lld f1=%f f2=%f\n",
+        json.len(&doc, nums),
+        unwrap(json.as_i64(&doc, json.at(&doc, nums, 0))),
+        unwrap(json.as_f64(&doc, json.at(&doc, nums, 1))),
+        unwrap(json.as_f64(&doc, json.at(&doc, nums, 2))));
+
+    printf("ok=%d none=%d missing=%lld\n",
+        unwrap(json.as_bool(&doc, json.get(&doc, root, "ok"))),
+        json.is_null(&doc, json.get(&doc, root, "none")),
+        json.get(&doc, root, "missing"));
+
+    let nested: i64 = json.get(&doc, root, "nested");
+    let outer: i64 = json.get(&doc, nested, "a");
+    let inner: i64 = json.at(&doc, outer, 0);
+    printf("nested a_len=%u inner_kind=%d inner_len=%u\n",
+        json.len(&doc, outer), json.kind(&doc, inner), json.len(&doc, inner));
+
+    // 成员按输入顺序保留；重复键都在，get 取最后一个。
+    printf("keys:");
+    let index: uint = 0;
+    while (index < json.len(&doc, root)) {
+        printf(" %s", json.key_at(&doc, root, index));
+        index = index + 1;
+    }
+    printf("\n");
+    printf("member0=%s dup=%lld\n",
+        unwrap(json.as_string(&doc, json.member_value(&doc, root, 0))),
+        unwrap(json.as_i64(&doc, json.get(&doc, root, "dup"))));
+    json.free(doc);
+
+    // 字符串转义：换行、\uXXXX、代理对、\"、\/
+    let esc: json.Document = must_parse("\"a\\nb\\u0041\\ud83d\\ude00\"");
+    let decoded: String = unwrap(json.as_string(&esc, esc.root));
+    printf("escaped len=%u\n", decoded.len());
+    json.free(esc);
+
+    let quoted: json.Document = must_parse("\"q\\\"w\\/e\"");
+    let quoted_text: String = unwrap(json.as_string(&quoted, quoted.root));
+    printf("quoted len=%u equal=%d\n", quoted_text.len(), quoted_text == "q\"w/e");
+    json.free(quoted);
+
+    // 数字保留原文：1.0 不会变成 1，1e3 按整数读不出来，超长整数不丢位数。
+    let nums_doc: json.Document = must_parse("[1.0, 1e3, 9223372036854775807, -9223372036854775808, 123456789012345678901234567890, -0]");
+    let nr: i64 = nums_doc.root;
+    let frac: Result<i64, String> = json.as_i64(&nums_doc, json.at(&nums_doc, nr, 0));
+    printf("1.0 as_i64 ok=%d why=%s\n", is_ok(frac), why(frac));
+    let exp: Result<i64, String> = json.as_i64(&nums_doc, json.at(&nums_doc, nr, 1));
+    printf("1e3 as_i64 ok=%d why=%s as_f64=%f\n",
+        is_ok(exp), why(exp), unwrap(json.as_f64(&nums_doc, json.at(&nums_doc, nr, 1))));
+    printf("max=%lld\n", unwrap(json.as_i64(&nums_doc, json.at(&nums_doc, nr, 2))));
+    printf("min=%lld\n", unwrap(json.as_i64(&nums_doc, json.at(&nums_doc, nr, 3))));
+    let huge: Result<i64, String> = json.as_i64(&nums_doc, json.at(&nums_doc, nr, 4));
+    printf("huge ok=%d why=%s\n", is_ok(huge), why(huge));
+    printf("-0=%lld\n", unwrap(json.as_i64(&nums_doc, json.at(&nums_doc, nr, 5))));
+    json.free(nums_doc);
+
+    // 嵌套深度边界：128 层可以，129 层报错
+    let deep_ok: String = nested_arrays(128);
+    let deep_doc: json.Document = must_parse(deep_ok);
+    printf("depth128 kind=%d len=%u\n",
+        json.kind(&deep_doc, deep_doc.root), json.len(&deep_doc, deep_doc.root));
+    json.free(deep_doc);
+    let deep_bad: String = nested_arrays(129);
+    printf("depth129=%s\n", error_of(deep_bad));
+
+    // 非法输入：每条都给出原因和字节偏移
+    printf("err empty=%s\n", error_of(""));
+    printf("err spaces=%s\n", error_of("  \n"));
+    printf("err key=%s\n", error_of("{]"));
+    printf("err colon=%s\n", error_of("{\"a\" 1}"));
+    printf("err value=%s\n", error_of("{\"a\":}"));
+    printf("err trailing-obj=%s\n", error_of("{\"a\":1,}"));
+    printf("err trailing-arr=%s\n", error_of("[1,]"));
+    printf("err arr-sep=%s\n", error_of("[1 2]"));
+    printf("err obj-sep=%s\n", error_of("{\"a\":1 \"b\":2}"));
+    printf("err unterminated-arr=%s\n", error_of("[1"));
+    printf("err unterminated-obj=%s\n", error_of("{\"a\":1"));
+    printf("err unterminated-str=%s\n", error_of("\"abc"));
+    printf("err control=%s\n", error_of("\"a\tb\""));
+    printf("err escape=%s\n", error_of("\"a\\qb\""));
+    printf("err unicode=%s\n", error_of("\"\\u12\""));
+    printf("err lone-surrogate=%s\n", error_of("\"\\uD83D\""));
+    printf("err leading-zero=%s\n", error_of("01"));
+    printf("err minus=%s\n", error_of("-"));
+    printf("err dot=%s\n", error_of("1."));
+    printf("err dot-leading=%s\n", error_of(".5"));
+    printf("err plus=%s\n", error_of("+1"));
+    printf("err exponent=%s\n", error_of("1e"));
+    printf("err literal=%s\n", error_of("tru"));
+    printf("err trailing=%s\n", error_of("truex"));
+    printf("err two-values=%s\n", error_of("{} {}"));
+    printf("err nan=%s\n", error_of("NaN"));
+    printf("err comment=%s\n", error_of("// x\n{}"));
+    printf("err single-quote=%s\n", error_of("'a'"));
+
+    // 访问函数的边界：下标无效、种类不对都不崩，按约定返回 -1 / 0 / 空串 / Err
+    let probe: json.Document = must_parse("{\"a\":[1,\"x\"],\"b\":null}");
+    let pr: i64 = probe.root;
+    let arr: i64 = json.get(&probe, pr, "a");
+    printf("oob kind=%d len=%u is_null=%d\n",
+        json.kind(&probe, 99), json.len(&probe, -1), json.is_null(&probe, -1));
+    printf("len scalar=%u len null=%u\n",
+        json.len(&probe, json.at(&probe, arr, 1)), json.len(&probe, json.get(&probe, pr, "b")));
+    printf("at(oob)=%lld at(on-object)=%lld\n",
+        json.at(&probe, arr, 5), json.at(&probe, pr, 0));
+    printf("member_value(on-array)=%lld key_at(on-array)=[%s]\n",
+        json.member_value(&probe, arr, 0), json.key_at(&probe, arr, 0));
+    printf("get(on-array)=%lld key_at(oob)=[%s]\n",
+        json.get(&probe, arr, "a"), json.key_at(&probe, pr, 9));
+
+    let num_node: i64 = json.at(&probe, arr, 0);
+    let str_node: i64 = json.at(&probe, arr, 1);
+    printf("as_string(number)=%s\n", why(json.as_string(&probe, num_node)));
+    printf("as_i64(string)=%s\n", why(json.as_i64(&probe, str_node)));
+    printf("as_i64(oob)=%s\n", why(json.as_i64(&probe, 99)));
+    printf("as_i64(null)=%s\n", why(json.as_i64(&probe, json.get(&probe, pr, "b"))));
+    printf("as_f64(string)=%s\n", why(json.as_f64(&probe, str_node)));
+    printf("as_bool(array)=%s\n", why(json.as_bool(&probe, arr)));
+    printf("is_null(number)=%d\n", json.is_null(&probe, num_node));
+    json.free(probe);
+
+    // 文档不引用输入文本
+    let held: Result<json.Document, String> = parse_ephemeral();
+    let held_doc: json.Document = unwrap(held);
+    printf("ephemeral=%s\n",
+        unwrap(json.as_string(&held_doc, json.get(&held_doc, held_doc.root, "key"))));
+    json.free(held_doc);
+
+    // 回收：作用域自动析构与显式 free 都不漏
+    let baseline: uint = memory.live_alloc_count();
+    leak_scope();
+    printf("scope leak=%d\n", memory.live_alloc_count() == baseline);
+    leak_explicit_free();
+    printf("free leak=%d\n", memory.live_alloc_count() == baseline);
+    return 0;
+}
+
+/** -- test
+- .stdout
+null kind=0 is_null=1
+true=1
+false=0
+string=hello kind=3
+number kind=2 value=-42
+root kind=5 members=7
+name=tap
+nums len=3 k0=1 f1=2.500000 f2=-300.000000
+ok=1 none=1 missing=-1
+nested a_len=1 inner_kind=4 inner_len=0
+keys: name nums ok none nested dup dup
+member0=tap dup=2
+escaped len=8
+quoted len=5 equal=1
+1.0 as_i64 ok=0 why=number is not an i64: invalid character in integer
+1e3 as_i64 ok=0 why=number is not an i64: invalid character in integer as_f64=1000.000000
+max=9223372036854775807
+min=-9223372036854775808
+huge ok=0 why=number is not an i64: integer out of range
+-0=0
+depth128 kind=4 len=1
+depth129=nesting too deep at offset 128
+err empty=unexpected end of input at offset 0
+err spaces=unexpected end of input at offset 3
+err key=expected string key in object at offset 1
+err colon=expected ':' after object key at offset 5
+err value=unexpected character '}' at offset 5
+err trailing-obj=trailing comma in object at offset 7
+err trailing-arr=trailing comma in array at offset 3
+err arr-sep=expected ',' or ']' in array at offset 3
+err obj-sep=expected ',' or '}' in object at offset 7
+err unterminated-arr=unterminated array at offset 0
+err unterminated-obj=unterminated object at offset 0
+err unterminated-str=unterminated string at offset 0
+err control=unescaped control character in string at offset 2
+err escape=invalid string escape: unknown escape sequence at offset 0
+err unicode=invalid string escape: invalid unicode escape at offset 0
+err lone-surrogate=invalid string escape: expected low surrogate at offset 0
+err leading-zero=invalid number at offset 0
+err minus=invalid number at offset 0
+err dot=invalid number at offset 0
+err dot-leading=unexpected character '.' at offset 0
+err plus=unexpected character '+' at offset 0
+err exponent=invalid number at offset 0
+err literal=invalid literal, expected true at offset 0
+err trailing=unexpected trailing content 'x' at offset 4
+err two-values=unexpected trailing content '{' at offset 3
+err nan=unexpected character 'N' at offset 0
+err comment=unexpected character '/' at offset 0
+err single-quote=unexpected character ''' at offset 0
+oob kind=-1 len=0 is_null=0
+len scalar=0 len null=0
+at(oob)=-1 at(on-object)=-1
+member_value(on-array)=-1 key_at(on-array)=[]
+get(on-array)=-1 key_at(oob)=[]
+as_string(number)=expected string, found number
+as_i64(string)=expected number, found string
+as_i64(oob)=expected number, found no node
+as_i64(null)=expected number, found null
+as_f64(string)=expected number, found string
+as_bool(array)=expected boolean, found array
+is_null(number)=0
+ephemeral=value
+scoped name=y
+scope leak=0
+explicit two=two
+free leak=0
+- .exit
+0
+-- */

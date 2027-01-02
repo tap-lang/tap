@@ -347,9 +347,12 @@ pub let CURRENT: *u8 = null;              // 跨模块可见的全局指针
 let TICKS: u64 = 0;
 ```
 
-- 初始化器必须是编译期常量表达式：字面量、算术/位运算/移位/比较/逻辑、`sizeof`、`as` 转换、引用其他 `const`、`null` 或常量 cast 出来的指针、字符串/指针/数组/结构体字面量（字段递归常量）。
+- 初始化器必须是编译期常量表达式：字面量、算术/位运算/移位/比较/逻辑、`sizeof`、`as` 转换、引用其他 `const`、`null` 或常量 cast 出来的指针、字符串/指针/数组/结构体字面量（字段递归常量）。`String` 常量支持 `+` 拼接（两侧可以是字面量、其他 `String` 常量或嵌套拼接，编译期拼好落成一份静态字符串）：
+  ```tap
+  const GREETING: String = "hello" + ", " + NAME;
+  ```
 - 全局变量可以读写、取地址（`&GDT[1]`、`&TICKS`）、作为 `&mut` 借用传给函数；`const` 仍然禁止赋值和取可变地址。
-- 可变全局不能包含 `String`（`mutable global 'X' cannot contain String values`）。
+- 可变全局可以包含 `String`：赋值时按引用计数 retain 新值、release 旧值（临时值直接接管）。
 - 与顶层 `const` 共享同一套模块导出与可见性规则（`模块.名字`）。
 
 ### 4.5 trait 与 impl
@@ -593,7 +596,7 @@ match (color) {
   这种情况直接用 `==` 比较：`if (c == Color.Red) { ... }`。
 - 模式只有两种：`Enum.Variant`（可带载荷绑定）和 `_`；枚举名可以带模块前缀（`a.Color.Red`）。
 - 分支体可以是块，也可以是单条语句（`Color.Red => print("x\n");`）。
-- 作为**表达式**用时每个分支写值，需要目标类型上下文：
+- 作为**表达式**用时每个分支产出值（或提前离开），需要目标类型上下文：
 
 ```tap
 let name: String = match (color) {
@@ -601,6 +604,22 @@ let name: String = match (color) {
     _ => "other",
 };
 ```
+
+表达式形式的分支也可以写块：块里照常写语句，末尾留一个表达式就是该分支的值；
+以 `return` / `break` / `continue` 结束的块不产出值（用来提前离开）：
+
+```tap
+let size: i32 = match (shape) {
+    Shape.Dot(p) => { return p.x * 2; },      // 提前离开，不产出分支值
+    Shape.Empty => {
+        print("empty\n");
+        0                                     // 块末尾表达式作为分支值
+    }
+};
+```
+
+块分支没有值又没以 `return` / `break` / `continue` 结束时报
+`match arm block must produce a value or end with return, break or continue`。
 
 ### 5.6 内联汇编 `asm!`
 
@@ -801,6 +820,7 @@ s.contains("ell")     // bool
 s.starts_with("he")
 s.ends_with("lo")
 s.find("l")           // 字节偏移，找不到为 -1
+s.find_from("l", 3)   // 从字节偏移 3 开始找，返回绝对偏移
 s.rfind("l")
 s.replace("l", "L")
 s.trim()              // 去掉两端 ASCII 空白，另有 trim_start / trim_end
@@ -891,7 +911,7 @@ C 风格的 `%d` / `%05.2f` / `%x` 归 `printf`（要 `import std.io;`）。`pri
 | 模块 | 主要符号 |
 |---|---|
 | `std.vec` | `Vec<T>`、`new<T>()`、`with_capacity<T>(uint)`、`len`、`capacity`、`reserve`、`push`、`get`、`get_ref`、`set`、`clear`、`free` |
-| `std.bytes` | `Bytes`、`new`、`with_capacity`、`from_string`、`len`、`capacity`、`spare_capacity`、`push(&mut, u8)`、`extend(&mut, String)`、`get`、`set`、`clear`、`spare_ptr(&mut)`、`commit(&mut, uint)`、`as_ptr`、`to_string`、`to_string_validated`、`free` |
+| `std.bytes` | `Bytes`、`new`、`with_capacity`、`from_string`、`len`、`capacity`、`spare_capacity`、`push(&mut, u8)`、`extend(&mut, String)`、`get`、`set`、`clear`、`spare_ptr(&mut)`、`commit(&mut, uint)`、`as_ptr`、`to_string`、`to_string_validated`、`to_hex`、`free` |
 | `std.string_builder` | `StringBuilder`、`new`、`with_capacity`、`len`、`append<T>`、`append_byte`、`clear`、`to_string`、`free` |
 | `std.fs` | `File`、`open`、`read`、`write`、`close`、`eof`、`read_text`、`write_text`、`append_text`、`exists`、`remove`、`Dir`、`open_dir`、`next_entry`、`read_dir`、`make_dir`、`is_dir` |
 | `std.io` | `printf`、`eprintf`（format + 变参）、`read_key(): i32`、`clear_screen(): i32` |
@@ -900,9 +920,11 @@ C 风格的 `%d` / `%05.2f` / `%x` 归 `printf`（要 `import std.io;`）。`pri
 | `std.parse` | `parse_i64(String): Result<i64, String>`、`parse_u64`、`parse_i128`、`parse_u128`、`parse_bool`、`parse_f64`、`format_i64`、`format_f64` |
 | `std.math` | `PI`、`square<T>`、`pow<T>`、`pow_f64`、`abs<T>` |
 | `std.memory` | `malloc<T>(uint): *T`、`realloc<T>`、`free<T>` |
-| `std.random` | `random(max: i32): i32` |
+| `std.random` | `random(max: i32): i32`、`secure_bytes(count: uint): Bytes`、`secure_hex(count: uint): String`、`secure_u64(): u64` |
+| `std.time` | `now(): i64`、`now_millis(): i64`、`monotonic_millis(): i64`、`DateTime`、`from_unix(i64): DateTime`、`to_unix(DateTime): i64`、`format(i64): String`、`format_iso(i64): String`、`format_millis(i64): String`、`parse(String): Result<i64, String>`、`parse_millis(String): Result<i64, String>`、`is_leap_year(i32): bool`、`days_in_month(i32, i32): i32` |
 | `std.thread` | `sleep_ms(ms: i32): i32` |
-| `std.json` | `escape`、`escape_quoted`、`unescape`、`append_escaped`、`append_quoted` |
+| `std.json` | `escape`、`escape_quoted`、`unescape`、`append_escaped`、`append_quoted`、`parse`、`Document`、`kind`、`as_string`、`as_i64`、`as_f64`、`as_bool`、`get`、`at`、`len`、`key_at`、`member_value`、`free`、`builder`、`Builder`、`begin_object`、`end_object`、`begin_array`、`end_array`、`key`、`string`、`number_i64`、`number_f64`、`boolean`、`null_value`、`to_string` |
+| `std.sha256` | `hash(&Bytes): String`、`hash_text(String): String`、`digest(&Bytes): Bytes`、`digest_text(String): Bytes`、`hmac(&Bytes, &Bytes): Bytes`、`hmac_hex(&Bytes, &Bytes): String`、`hmac_text(String, String): String` |
 | `std.net` | `Socket`、`parse_ipv4`、`build_address`、`listen_on`、`connect_to`、`accept_from`、`receive`、`send_text`、`send_bytes`、`close_socket`、`is_open`、`local_port` |
 
 约定：读操作收 `&T`、写操作收 `&mut T`、`free` 收值本身（消费掉）。

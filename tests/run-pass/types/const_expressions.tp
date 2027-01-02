@@ -18,6 +18,8 @@ const RAW: *u8 = "hi" as *u8;
 const CS: c_string = "tap";
 const STR: String = "hello";
 const SAME_STR: String = STR;
+const JOINED: String = "tap" + " " + "lang" + "!";
+const JOINED_REF: String = STR + ", " + JOINED;
 const ARR: [u32; 3] = [PAGE as u32, STACK as u32, NEG as u32];
 const DIV: i64 = -7 / 2;
 const REM: i64 = -7 % 2;
@@ -36,6 +38,7 @@ fn main(): i32 {
     printf("%d %d %.1f\n", IS_BIG, FLAG, FVAL);
     printf("%llu %d %d\n", PTR as u64, RAW[0], RAW[1]);
     printf("%s %s %s\n", CS, STR, SAME_STR);
+    printf("%s\n%s\n", JOINED, JOINED_REF);
     printf("%u %u %u %lld\n", ARR[0], ARR[1], ARR[2], DIV);
     printf("%lld %llu %llu %lld\n", REM, BITS, WIDE, NEGSHIFT);
     printf("%llu %d\n", GLOBAL, PAIR.a);
@@ -49,6 +52,8 @@ fn main(): i32 {
 1 1 3.0
 4096 104 105
 tap hello hello
+tap lang!
+hello, tap lang!
 4096 16384 4294967196 -3
 -1 1311768467463790320 305419896 -4
 16385 259

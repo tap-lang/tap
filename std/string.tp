@@ -105,3 +105,129 @@ pub fn split_whitespace(text: String): Vec<String> {
     }
     return parts;
 }
+
+// 把 ASCII 大写字母转成小写；其他字节原样返回。
+fn fold_ascii(byte: u8): u8 {
+    if (byte >= 65 && byte <= 90) {
+        return byte + 32;
+    }
+    return byte;
+}
+
+// ASCII 大小写不敏感比较：只折叠 A-Z / a-z，其他字节（含非 ASCII）逐字节相等才算相同。
+//
+// 典型用途：HTTP 头名、HTTP 方法、配置键这类按 ASCII 规则忽略大小写的比较。
+pub fn equals_ignore_case(left: String, right: String): bool {
+    let length: uint = left.len();
+    if (length != right.len()) {
+        return false;
+    }
+    let index: uint = 0;
+    while (index < length) {
+        let a: u8 = left.byte_at(index);
+        let b: u8 = right.byte_at(index);
+        if (a != b && fold_ascii(a) != fold_ascii(b)) {
+            return false;
+        }
+        index++;
+    }
+    return true;
+}
+
+// 一个十六进制字符的数值；不是十六进制返回 -1。
+fn hex_value(byte: u8): i32 {
+    if (byte >= 48 && byte <= 57) {          // '0'..'9'
+        return byte as i32 - 48;
+    }
+    if (byte >= 65 && byte <= 70) {          // 'A'..'F'
+        return byte as i32 - 55;
+    }
+    if (byte >= 97 && byte <= 102) {         // 'a'..'f'
+        return byte as i32 - 87;
+    }
+    return -1;
+}
+
+// URL 编码（RFC 3986 百分号编码）：只放过 unreserved 字符 `A-Z a-z 0-9 - . _ ~`，
+// 其余字节逐字节写成 `%XX`（大写十六进制），空格写成 `%20`。
+//
+// 适合路径段和任意位置的编码，结果可以安全塞进 URL / 查询串 / 表单。
+// 表单提交（application/x-www-form-urlencoded，空格写成 `+`）用 url_encode_form。
+pub fn url_encode(value: String): String {
+    return percent_encode(value, false);
+}
+
+// 表单式 URL 编码：和 url_encode 一样只放过 unreserved 字符，但空格写成 `+`。
+// 和 url_decode 是严格的一对 —— url_decode 会把 `+` 还原成空格。
+pub fn url_encode_form(value: String): String {
+    return percent_encode(value, true);
+}
+
+// unreserved 字符：编码时原样保留。
+fn is_unreserved(byte: u8): bool {
+    if (byte >= 65 && byte <= 90) {          // 'A'..'Z'
+        return true;
+    }
+    if (byte >= 97 && byte <= 122) {         // 'a'..'z'
+        return true;
+    }
+    if (byte >= 48 && byte <= 57) {          // '0'..'9'
+        return true;
+    }
+    return byte == 45 || byte == 46 || byte == 95 || byte == 126;   // '-' '.' '_' '~'
+}
+
+const HEX_DIGITS: String = "0123456789ABCDEF";
+
+// 按字节做百分号编码；space_as_plus 决定空格写 `+` 还是 `%20`。
+// 非 ASCII 字节（UTF-8 的多字节序列）逐个编码，还原后字节序列不变。
+fn percent_encode(value: String, space_as_plus: bool): String {
+    // 大写的常量名会被当成命名空间，先拷到局部变量再调 byte_at。
+    let digits: String = HEX_DIGITS;
+    let output: StringBuilder = builder.new();
+    let length: uint = value.len();
+    let index: uint = 0;
+    while (index < length) {
+        let byte: u8 = value.byte_at(index);
+        if (is_unreserved(byte)) {
+            output.append_byte(byte);
+        } else if (space_as_plus && byte == 32) {
+            output.append_byte(43);          // '+'
+        } else {
+            output.append_byte(37);          // '%'
+            output.append_byte(digits.byte_at((byte >> 4) as i64));
+            output.append_byte(digits.byte_at((byte & 15) as i64));
+        }
+        index = index + 1;
+    }
+    return output.to_string();
+}
+
+// URL 解码（application/x-www-form-urlencoded）：`%XX` 还原成字节，`+` 还原成空格。
+//
+// 容忍坏转义：`%` 后面不是两位十六进制时原样保留 `%`，不会吞掉后续字节；`%XX`
+// 解出的字节原样写入，不校验 UTF-8（和 `String` 可装任意字节的口径一致）。
+pub fn url_decode(value: String): String {
+    let output: StringBuilder = builder.new();
+    let length: uint = value.len();
+    let index: uint = 0;
+    while (index < length) {
+        let byte: u8 = value.byte_at(index);
+        if (byte == 37 && index + 2 < length) {              // '%'
+            let high: i32 = hex_value(value.byte_at(index + 1));
+            let low: i32 = hex_value(value.byte_at(index + 2));
+            if (high >= 0 && low >= 0) {
+                output.append_byte((high * 16 + low) as u8);
+                index = index + 3;
+                continue;
+            }
+        }
+        if (byte == 43) {                                    // '+'
+            output.append_byte(32);
+        } else {
+            output.append_byte(byte);
+        }
+        index = index + 1;
+    }
+    return output.to_string();
+}

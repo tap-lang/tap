@@ -44,6 +44,13 @@ pub fn from_string(value: String): Bytes {
     return result;
 }
 
+// 复制一个字节切片的内容，得到独立缓冲区。
+pub fn from_slice(data: &[u8]): Bytes {
+    let result: Bytes = with_capacity(data.len());
+    extend_slice(&mut result, data);
+    return result;
+}
+
 // 返回当前有效字节数。
 pub fn len(bytes: &Bytes): uint {
     return bytes.len;
@@ -105,6 +112,68 @@ pub fn extend(bytes: &mut Bytes, value: String) {
     }
 }
 
+// 在末尾批量追加字节切片的内容（原样复制，不经过 String，可以含 NUL）。
+pub fn extend_slice(bytes: &mut Bytes, data: &[u8]) {
+    let count: uint = data.len();
+    if (count == 0) {
+        return;
+    }
+    reserve(bytes, bytes.len + count);
+    let offset: uint = bytes.len;
+    let index: uint = 0;
+    while (index < count) {
+        bytes.data[offset + index] = data[index];
+        index++;
+    }
+    bytes.len = offset + count;
+}
+
+// 在末尾追加另一个 Bytes 的全部有效字节（复制内容，不改动 other）。
+pub fn extend_bytes(bytes: &mut Bytes, other: &Bytes) {
+    if (other.len == 0) {
+        return;
+    }
+    extend_slice(bytes, other.as_slice());
+}
+
+// 在 bytes 中查找 needle 首次出现的字节偏移；找不到返回 -1（与 String.find 一致）。
+//
+// 按字节匹配（不假设 UTF-8），空 needle 返回 0。
+pub fn find_slice(bytes: &Bytes, needle: &[u8]): i64 {
+    let needle_length: uint = needle.len();
+    if (needle_length == 0) {
+        return 0;
+    }
+    if (needle_length > bytes.len) {
+        return -1;
+    }
+    let limit: uint = bytes.len - needle_length;
+    let start: uint = 0;
+    while (start <= limit) {
+        if (bytes.data[start] == needle[0]) {
+            let matched: bool = true;
+            let index: uint = 1;
+            while (index < needle_length) {
+                if (bytes.data[start + index] != needle[index]) {
+                    matched = false;
+                    break;
+                }
+                index++;
+            }
+            if (matched) {
+                return start as i64;
+            }
+        }
+        start++;
+    }
+    return -1;
+}
+
+// 在 bytes 中查找另一个 Bytes 首次出现的字节偏移；找不到返回 -1。
+pub fn find(bytes: &Bytes, needle: &Bytes): i64 {
+    return find_slice(bytes, needle.as_slice());
+}
+
 // 读取指定字节；越界时输出错误并返回 0。
 pub fn get(bytes: &Bytes, index: uint): u8 {
     if (index >= bytes.len) {
@@ -160,6 +229,23 @@ pub fn to_string_validated(bytes: &Bytes): Result<String, String> {
         return Result<String, String>.Ok(text);
     }
     return Result<String, String>.Err("invalid UTF-8");
+}
+
+// 把有效字节按小写十六进制编码成字符串（每个字节两位，长度恰好是 2 倍字节数）。
+// 输入不受 UTF-8 约束：任何字节都能编码，结果只含 `0-9a-f`。
+pub fn to_hex(bytes: &Bytes): String {
+    let digits: String = "0123456789abcdef";
+    let count: uint = bytes.len;
+    let output: Bytes = with_capacity(count * 2);
+    let index: uint = 0;
+    while (index < count) {
+        let value: u8 = get(bytes, index);
+        // 大写的常量名调 `byte_at` 会被当成命名空间访问，所以 digits 先拷进小写局部变量。
+        push(&mut output, digits.byte_at((value >> 4) as uint));
+        push(&mut output, digits.byte_at((value & 15) as uint));
+        index = index + 1;
+    }
+    return to_string(&output);
 }
 
 // 释放内部缓冲区；调用后不能继续使用这个 Bytes。

@@ -27,6 +27,14 @@ fn main(): i32 {
     printf("%lld %lld\n", "abc".find(""), "abc".rfind(""));
     printf("%lld %lld\n", "你好世界".find("世界"), "你好世界".rfind("你"));
 
+    // find_from(needle, offset)：从指定字节偏移开始找，返回绝对字节偏移
+    printf("%lld %lld %lld\n",
+           "abcabc".find_from("bc", 0), "abcabc".find_from("bc", 2), "abcabc".find_from("bc", 5));
+    printf("%lld %lld %lld\n",
+           "abc".find_from("", 0), "abc".find_from("", 3), "abc".find_from("", 4));
+    printf("%lld %lld\n", "abc".find_from("bc", -1), "abc".find_from("z", 0));
+    printf("%lld\n", "你好世界".find_from("世", 1));
+
     printf("[%s] %llu\n", "ab".repeat(3), "ab".repeat(0).len());
     printf("[%s]\n", "-".repeat(5));
 
@@ -49,6 +57,10 @@ fn main(): i32 {
 1 4 -1
 0 3
 6 0
+1 4 -1
+0 3 -1
+-1 -1
+6
 [ababab] 0
 [-----]
 [TAP 2 中文][tap 2 中文]

@@ -29,7 +29,7 @@ Prelude 里每个 tap 层的函数在源码中都显式写着 `pub fn`：它们�
 | `print(template: String, ...): i32` | 写标准输出；模板用 `{}` / `{name}` 占位（见下），返回写出的字符数 |
 | `Display` | 用户可读的文本表示；实现 `fn to_string(&self): String` 后 `print(value)` 会自动调用 |
 | `Result<T, E>` | 可恢复错误的类型：`Ok(T)` 或 `Err(E)` |
-| `is_ok(value): bool` / `is_err(value): bool` | 判断 `Result` 成功或失败 |
+| `is_ok(value): bool` / `is_err(value): bool` | 判断 `Result` 成功或失败；只读判别标签，**不消费**实参 |
 | `unwrap_or(value, fallback): T` | 取成功值；失败时用 `fallback` |
 | `unwrap(value): T` | 取成功值；失败时 `panic`（用 `Err` 的信息） |
 | `expect(value, message): T` | 取成功值；失败时用 `message` `panic` |
@@ -283,8 +283,18 @@ fn main(): i32 {
 
 | 模块 | 函数 | 说明 |
 | --- | --- | --- |
-| `std.random` | `random(maximum: i32): i32` | 返回 `[0, maximum)`，否则返回 `0`；底层走 Runtime 的 `__tap_random`，使用前需 `import std.random` |
+| `std.random` | `random(maximum: i32): i32` | 返回 `[0, maximum)`，否则返回 `0`；底层走 Runtime 的 `__tap_random`（xorshift 伪随机，可预测），使用前需 `import std.random` |
+| `std.random` | `secure_bytes(count: uint): Bytes` | 用操作系统密码学随机源填 `count` 个字节；取不到随机源时 assert 终止 |
+| `std.random` | `secure_hex(count: uint): String` | `count` 字节安全随机数据的十六进制串（长度 `2 * count`），适合盐、会话令牌、随机文件名 |
+| `std.random` | `secure_u64(): u64` | 一个安全随机的 64 位无符号整数 |
 | `std.thread` | `sleep_ms(milliseconds: i32): i32` | 让当前线程休眠指定毫秒；成功返回 `0`，负数或系统错误返回 `-1`；底层走 Runtime 的 `__tap_sleep_ms`，使用前需 `import std.thread` |
+| `std.time` | `now(): i64` / `now_millis(): i64` | 当前 Unix 时间戳（UTC，秒 / 毫秒） |
+| `std.time` | `monotonic_millis(): i64` | 单调时钟毫秒数（起点未指定、只保证不回退），测耗时用 |
+| `std.time` | `from_unix(seconds: i64): DateTime` / `to_unix(dt: DateTime): i64` | Unix 时间戳 ↔ UTC 日历字段 |
+| `std.time` | `DateTime` | `year/month/day/hour/minute/second/weekday/yearday`，均为 `i32`；`weekday` 是 ISO（1=周一…7=周日） |
+| `std.time` | `format(seconds): String` / `format_iso(seconds): String` / `format_millis(millis): String` | 格式化成 `YYYY-MM-DD HH:MM:SS`、`YYYY-MM-DDTHH:MM:SSZ`、`YYYY-MM-DD HH:MM:SS.mmm`（UTC） |
+| `std.time` | `parse(text): Result<i64, String>` / `parse_millis(text): Result<i64, String>` | 解析 ISO 8601 风格文本到 Unix 秒 / 毫秒 |
+| `std.time` | `is_leap_year(year): bool` / `days_in_month(year, month): i32` | 闰年判断 / 指定年月的天数（非法月份返回 `0`） |
 | `std.env` | `argc(): i32` | 返回当前程序的命令行参数数量，包含程序路径自身 |
 | `std.env` | `arg(index: i32): String` | 返回指定位置的命令行参数；越界时返回空字符串 |
 | `std.env` | `args(): Vec<String>` | 返回全部命令行参数；用完要 `vec.free` |
@@ -305,12 +315,27 @@ fn main(): i32 {
 | `std.vec` | `len/capacity/reserve/push/get/set/clear` | 容量管理、追加、读写和清空元素（`set` / `clear` 会析构旧元素） |
 | `std.vec` | `as_slice/as_mut_slice(vec): &[T] / &mut [T]` | 把全部元素借成切片（存活期间容器不能改写或扩容） |
 | `std.vec` | `free<T>(vec): i32` | 逐个析构元素后释放内部缓冲区 |
+| `std.hashmap` | `HashMap<V>` | String 键的哈希表（开放寻址 + 墓碑删除）；值要求 `Copy`（String、数字、bool、指针） |
+| `std.hashmap` | `new<V>()/with_capacity<V>(expected)` | 创建空表；`with_capacity` 按预期元素数一次性把槽位备够 |
+| `std.hashmap` | `insert(map, key, value): bool` / `remove(map, key): bool` | 插入或覆盖（键原本存在返回 `false`）/ 删除（键存在返回 `true`） |
+| `std.hashmap` | `get_or(map, key, fallback): V` / `contains(map, key): bool` | 取值（键不存在返回 `fallback`，不 panic）/ 键是否存在 |
+| `std.hashmap` | `len/is_empty/clear(map)` | 键值对数量 / 是否为空 / 清空（保留槽位） |
+| `std.hashmap` | `keys(map): Vec<String>` | 全部键；顺序是槽位顺序（不排序也不是插入顺序），用完 `vec.free` |
+| `std.hashmap` | `free<V>(map): i32` | 释放全部槽位；不写也会在离开作用域时自动回收（字段 `Vec` 的析构） |
+| `std.hashset` | `HashSet` | String 键的哈希集合（去重） |
+| `std.hashset` | `new()/with_capacity(expected)` | 创建空集合 |
+| `std.hashset` | `insert(set, key): bool` / `remove(set, key): bool` / `contains(set, key): bool` | 加入（新元素返回 `true`）/ 删除（存在返回 `true`）/ 是否存在 |
+| `std.hashset` | `len/is_empty/clear(set)` / `items(set): Vec<String>` | 元素数量 / 是否为空 / 清空 / 全部元素（槽位顺序，用完 `vec.free`） |
+| `std.hashset` | `free(set): i32` | 释放全部槽位 |
 | `std.bytes` | `Bytes` | 拥有型可变字节缓冲区，任意二进制数据（文件、管道、Socket、图像、协议） |
 | `std.bytes` | `new()/with_capacity(capacity)` | 创建字节缓冲区 |
-| `std.bytes` | `push/extend/get/set/clear` | 追加、读写和清空字节 |
-| `std.bytes` | `from_string(value): Bytes` | 复制文本为独立字节缓冲区 |
+| `std.bytes` | `push/extend/get/set/clear` | 追加（单个字节 / `String`）、读写和清空字节 |
+| `std.bytes` | `extend_slice(bytes, data: &[u8])` / `extend_bytes(bytes, other: &Bytes)` | 在末尾追加字节切片 / 另一个 `Bytes` 的全部内容（原样复制，可含 NUL） |
+| `std.bytes` | `from_string(value): Bytes` / `from_slice(data: &[u8]): Bytes` | 复制文本 / 字节切片为独立字节缓冲区 |
+| `std.bytes` | `find(bytes, needle: &Bytes): i64` / `find_slice(bytes, needle: &[u8]): i64` | 子串首次出现的字节偏移，找不到为 `-1`（空 needle 返回 `0`，按字节匹配） |
 | `std.bytes` | `to_string(): String` | 复制有效字节为 Runtime 管理的字符串（不校验 UTF-8） |
 | `std.bytes` | `to_string_validated(): Result<String, String>` | 转成字符串并校验 UTF-8，非法字节返回 `Err` |
+| `std.bytes` | `to_hex(bytes: &Bytes): String` | 按小写十六进制编码全部有效字节（每字节两位，空输入得到空串） |
 | `std.bytes` | `spare_capacity/spare_ptr/commit/as_ptr` | 外部写入（如 socket recv）和 C API 需要的指针与长度管理 |
 | `std.bytes` | `as_slice/as_mut_slice(bytes): &[u8] / &mut [u8]` | 把有效字节借成切片（存活期间容器不能改写或扩容） |
 | `String` | `as_bytes()` | 返回借自缓冲区的 `&[u8]` 切片（存活期间字符串不能被改写或搬走） |
@@ -321,11 +346,23 @@ fn main(): i32 {
 | `String` | `is_valid_utf8()` | 整个串是否为合法 UTF-8 |
 | `String` | `contains/starts_with/ends_with` | 子串判定，按字节匹配 |
 | `String` | `find(needle)` / `rfind(needle)` | 子串首次 / 末次出现的字节偏移，找不到为 `-1` |
+| `String` | `find_from(needle, offset): i64` | 从字节偏移 `offset` 开始向后查找，返回绝对偏移；找不到 / `offset` 为负或越界为 `-1` |
 | `String` | `trim()` / `trim_start()` / `trim_end()` | 去掉 ASCII 空白 |
 | `String` | `replace(from, to)` / `repeat(count)` / `reverse()` | 替换、重复、按码点反转 |
 | `String` | `to_upper_ascii()` / `to_lower_ascii()` | ASCII 大小写转换，其他字节原样保留 |
 | `std.string` | `split(text, separator): Vec<String>` / `split_whitespace(text): Vec<String>` / `lines(text): Vec<String>` | 文本切分：保留空段的按分隔符切分、按空白切分、按行切分（支持 CRLF） |
 | `std.string` | `join(parts: &Vec<String>, separator: String): String` | 把若干段用分隔符拼回一个字符串 |
+| `std.string` | `equals_ignore_case(left, right): bool` | ASCII 大小写不敏感比较：只折叠 `A-Z` / `a-z`，其他字节逐字节比较 |
+| `std.string` | `url_decode(value): String` | URL 解码：`%XX` 还原成字节、`+` 还原成空格；坏的 `%` 转义原样保留 |
+| `std.string` | `url_encode(value): String` | URL 编码（RFC 3986）：只放过 `A-Z a-z 0-9 - . _ ~`，其余字节写成 `%XX`（大写），空格写成 `%20` |
+| `std.string` | `url_encode_form(value): String` | 表单式 URL 编码：同 `url_encode`，但空格写成 `+`，和 `url_decode` 严格配对 |
+| `std.base64` | `encode(data: &Bytes): String` | Base64 编码（RFC 4648 标准字母表 `+` `/`，带 `=` 填充，不折行）；空缓冲区编码成空串 |
+| `std.base64` | `encode_text(text: String): String` | 按 UTF-8 字节编码文本 |
+| `std.base64` | `decode(text: String): Result<Bytes, String>` | Base64 解码：忽略 ASCII 空白，填充可省略，末尾多余填充位不校验；非法字符、填充位置/数量不对、落单字符返回 `Err` |
+| `std.sha256` | `hash(data: &Bytes): String` / `hash_text(text: String): String` | SHA-256 摘要，64 位小写十六进制 |
+| `std.sha256` | `digest(data: &Bytes): Bytes` / `digest_text(text: String): Bytes` | SHA-256 原始 32 字节摘要 |
+| `std.sha256` | `hmac(key: &Bytes, message: &Bytes): Bytes` | HMAC-SHA256（RFC 2104）原始 32 字节认证标签 |
+| `std.sha256` | `hmac_hex(key: &Bytes, message: &Bytes): String` / `hmac_text(key: String, message: String): String` | HMAC-SHA256 认证标签，64 位小写十六进制 |
 | `std.string_builder` | `StringBuilder` | 基于 `Bytes` 的可增量字符串构建器 |
 | `std.string_builder` | `append<T>/append_byte/clear(builder: &mut StringBuilder, ...)` | 追加字符串或可转换为字符串的值并复用容量 |
 | `std.string_builder` | `to_string(builder: &StringBuilder): String` / `len(builder: &StringBuilder): uint` | 获取与后续 Builder 修改无关的字符串快照、已写字节数 |
@@ -342,6 +379,18 @@ fn main(): i32 {
 | `std.json` | `append_escaped(builder: &mut StringBuilder, text)` | 把转义结果追加进构建器，不含两侧引号 |
 | `std.json` | `append_quoted(builder: &mut StringBuilder, text)` | 追加转义结果并补上两侧引号 |
 | `std.json` | `unescape(text: String): Result<String, String>` | 反转义 JSON 字符串内容，非法转义返回 `Err` |
+| `std.json` | `parse(text: String): Result<Document, String>` | 解析 JSON 文本；失败返回 `"<原因> at offset <字节偏移>"` |
+| `std.json` | `Document` | 解析结果；`root` 是根节点下标，节点用下标（`i64`）互相引用，用下面的函数读取 |
+| `std.json` | `kind(doc, node): i32` / `is_null(doc, node): bool` | 节点种类（`KIND_NULL`…`KIND_OBJECT`，无效下标返回 `-1`）/ 是否 JSON null |
+| `std.json` | `as_string` / `as_i64` / `as_f64` / `as_bool`(doc, node): `Result<T, String>` | 按类型取值；种类不符、下标无效或数字转换失败返回 `Err` |
+| `std.json` | `get(doc, node, key): i64` / `at(doc, node, index): i64` | 对象的键 / 数组的下标取节点下标；没有返回 `-1`（重复键取最后一个） |
+| `std.json` | `len(doc, node): uint` / `key_at(doc, node, index): String` / `member_value(doc, node, index): i64` | 数组元素数或对象成员数（标量返回 `0`）/ 对象第 index 个键 / 第 index 个成员的值下标 |
+| `std.json` | `free(doc: Document): i32` | 释放文档的四张表；不写也会在离开作用域时自动回收 |
+| `std.json` | `builder(): Builder` | 创建流式 JSON 构建器 |
+| `std.json` | `begin_object` / `end_object` / `begin_array` / `end_array`(builder) | 开 / 关容器；逗号自动补，`begin` / `end` 不配对时 assert |
+| `std.json` | `key(builder, name)` | 写对象键（自动转义）；后面必须跟一个值 |
+| `std.json` | `string` / `number_i64` / `number_f64` / `boolean` / `null_value`(builder, ...) | 写各种值；字符串自动转义，`number_f64` 遇到 NaN / 无穷会 assert |
+| `std.json` | `to_string(builder: &Builder): String` | 取文本快照；还有容器没闭合时 assert |
 | `std.fs` | `File` | 已打开文件的句柄（`handle` 是不透明指针） |
 | `std.fs` | `open(path, mode): File` | 打开文件；`mode` 与 C 的 `fopen` 一致，务必带 `b`（`rb` / `wb` / `ab`） |
 | `std.fs` | `is_open(file: &File): bool` | 句柄是否有效；已关闭或打开失败时返回 `false` |
@@ -361,9 +410,12 @@ fn main(): i32 {
 | `std.fs` | `open_dir` / `is_dir_open(&Dir)` / `next_entry(&mut Dir)` / `close_dir(&mut Dir)` | 目录遍历的流式版本 |
 | `std.fs` | `drop(directory: &mut Dir): i32` | `Dir` 的析构入口，离开作用域时由编译器调用（转发 `close_dir`） |
 | `std.fs` | `live_dir_count(): uint` | 诊断用：Runtime 里还开着的目录数量 |
-| `std.fs` | `make_dir(path): i32` | 建目录（已存在算成功） |
+| `std.fs` | `make_dir(path): i32` | 建目录（已存在且是目录算成功）；同名路径是普通文件时返回 `-1` |
+| `std.fs` | `make_dir_all(path): i32` | 递归建目录：缺的中间层级一起补上，已存在的跳过；`""`、被普通文件挡住、无权限都返回 `-1` |
+| `std.fs` | `is_symlink(path): bool` | 路径是不是符号链接（Windows 上含目录联接），不跟随链接本身 |
 | `std.fs` | `symlink(target, link_path): i32` | 建符号链接；Windows 需开发者模式 |
 | `std.fs` | `remove_entry(path): i32` | 删除文件或空目录 |
+| `std.fs` | `remove_dir_all(path): i32` | 递归删除目录树（含只读文件/目录）；符号链接只删链接本身；路径不存在或有一项删不掉返回 `-1` |
 | `std.fs` | `make_writable(path): i32` | 去掉只读属性；递归删目录树前用（Git for Windows 把 `.git/objects` 设成只读） |
 | `std.fs` | `write_text(path, data): i64` | 覆盖写入，返回写入字节数；打不开返回 `-1` |
 | `std.fs` | `append_text(path, data): i64` | 追加到末尾，返回写入字节数；打不开返回 `-1` |
@@ -569,6 +621,46 @@ fn main(): i32 {
 （比如 `vec.free(v)`）等于把缓冲区交出去，之后 `v` 不能再用 —— 编译器会拦住「两份都
 free」这种 double free。`free` 只还缓冲区，不会清空原结构体字段。
 
+`std.hashmap` 示例（String 键，值要求 `Copy`）：
+
+```text
+import std.hashmap.{self as hm, HashMap};
+
+fn main(): i32 {
+    let headers: HashMap<String> = hm.new();
+    hm.insert(&mut headers, "host", "example.com");
+    hm.insert(&mut headers, "accept", "text/plain");
+
+    print("{}\n", headers.len());
+    print("{}\n", headers.get_or("host", ""));     // 没有这个键时给 ""
+    print("{}\n", headers.contains("accept"));
+    headers.remove("accept");                        // 方法形式和 hm.remove(&mut headers, ...) 等价
+
+    hm.free(headers);
+    return 0;
+}
+```
+
+设计上的三条约束：
+
+- **键固定为 `String`**。tap 的 `impl` 只能写给具名类型，内置的 `String` 没法实现
+  `Hash` / `Eq` trait，所以没有 `HashMap<K: Hash + Eq, V>` 这种完全泛型的写法；HTTP
+  头、查询参数、cookie、配置项这些实际场景都是 String 键，先固定它。
+- **值要求 `V: Copy`**（String、数字、bool、指针都行）。取出是按值拷贝，和 `Vec.get`
+  同一个口径；`Vec` / `File` 这类拥有资源的类型不能当值。
+- **没有 Option，所以取值用 `get_or(map, key, fallback)`**：键不在时返回 `fallback`，
+  不 panic；先用 `contains` 判断也行。`insert` 返回「是否新键」，`remove` 返回「是否
+  真的删掉了」，都可以直接当布尔口径用。
+
+实现是**开放寻址（线性探测）+ 墓碑删除**，槽位数始终是 2 的幂（`new` 从 16 起，
+`with_capacity` 按预期元素数向上取整），`used * 4 >= 槽位 * 3`（负载 3/4）时槽位翻倍
+并重建，墓碑在这一步清掉。`keys()` / `items()` 返回的是槽位顺序，不保证插入顺序，
+也不排序。`HashMap<V>` / `HashSet` 没有自己的 `impl Drop` —— 槽位字段是 `Vec<...>`，
+离开作用域时由它的析构把缓冲区还掉，显式 `free` 和自动析构都不漏。
+
+`std.hashset` 是 `HashMap<String → bool>` 的薄包装：`insert` / `remove` / `contains` /
+`len` / `is_empty` / `clear` / `items(set): Vec<String>` / `free`。
+
 `std.bytes` 示例：
 
 ```text
@@ -585,6 +677,9 @@ fn main(): i32 {
 ```
 
 `Bytes` 容量不足时按倍数扩容。`clear()` 只将长度置零并保留容量；
+`from_slice` / `extend_slice` / `extend_bytes` 接收任意字节（可含 NUL / 非 UTF-8），
+`find` / `find_slice` 按字节查找、返回 `i64` 偏移（找不到 `-1`，空 needle `0`），与
+`String.find` 的口径一致；
 `free()` 后不能继续访问容器。`to_string()` 会复制当前字节，因此之后清空或修改
 `Bytes` 不会改变已返回的字符串。`to_string()` 按 `Bytes.len` 复制内容，所以包含 `0`
 字节的缓冲区也能转换；但用 C 风格 `%s` 输出时仍会在第一个 NUL 处停止。
@@ -703,6 +798,91 @@ fn main(): i32 {
 
 `escape` 和 `unescape` 都不含两侧引号——引号由 `escape_quoted` / `append_quoted` 补上。
 
+### JSON 文档解析与构建
+
+`std.json` 还带一个只读文档解析器（`parse` / `Document`）和一个流式构建器（`builder` / `Builder`），
+都是纯 tap 实现，不新增 Runtime ABI。
+
+解析示例：
+
+```text
+import std.json as json;
+
+fn main(): i32 {
+    let parsed: Result<json.Document, String> =
+        json.parse("{\"name\":\"tap\",\"tags\":[\"a\",\"b\"],\"ok\":true}");
+
+    match (parsed) {
+        Result.Ok(doc) => {
+            let root: i64 = doc.root;
+            let name: String = unwrap_or(json.as_string(&doc, json.get(&doc, root, "name")), "");
+            let tags: i64 = json.get(&doc, root, "tags");
+            print("{} {} {}\n", name, json.len(&doc, tags), json.kind(&doc, tags));
+            json.free(doc);
+        }
+        Result.Err(message) => {
+            print("bad json: {}\n", message);
+        }
+    }
+    return 0;
+}
+```
+
+构建示例（逗号、引号、转义自动补）：
+
+```text
+import std.json as json;
+
+fn main(): i32 {
+    let b: json.Builder = json.builder();
+    b.begin_object();
+    b.key("name"); b.string("tap");
+    b.key("tags"); b.begin_array(); b.string("a"); b.string("b"); b.end_array();
+    b.key("count"); b.number_i64(2);
+    b.key("none"); b.null_value();
+    b.end_object();
+    print("{}\n", json.to_string(&b));
+    return 0;
+}
+```
+
+**`Document` 的形状**。节点存在一张扁平表里，`parse` 返回节点下标（`i64`）而不是嵌套对象；
+`Document.root` 是根节点下标，其余字段是内部存储，通过上面的函数读取。
+
+- **没有 Option**：容器查找用 `-1` 表示「没有」——`get`（键不存在）、`at`（越界或不是数组）、
+  `member_value`（越界或不是对象）都返回 `-1`；`key_at` 返回空串；`kind` 对无效下标返回 `-1`，
+  `len` 对非容器返回 `0`。这些函数拿到的下标无效时不崩，照常走「没有」的分支。
+- 类型取值走 `Result`：`as_string` / `as_i64` / `as_f64` / `as_bool` 在种类不符（或下标无效、
+  数字转换失败）时返回 `Err("expected string, found number")` 这样的原因，不会 panic。
+- **数字保留原文**：`1.0` 不会变成 `1`，超长整数不丢位数，指数写法原样留着。`as_i64` 只接受
+  纯整数写法（`1.0`、`1e3` 返回 `Err`），`as_f64` 接受 JSON 的全部数字写法。
+- **字符串**按 `unescape` 的规则解码进文档自己的表（含 `\uXXXX` 代理对），文档不引用输入文本；
+  非 ASCII 字节原样透传，不校验 UTF-8。
+- 对象的成员按输入顺序全部保留：重复键都在（`len` 计入、`key_at` / `member_value` 能看到每一个），
+  `get` 取**最后一个**——和常见 JSON 实现「后者覆盖前者」的读法一致。
+
+**严格程度**：按 RFC 8259 校验——不接受注释、尾随逗号、单引号字符串、`NaN` / `Infinity`、
+前导零（`01`）或前导 `+`、未转义的控制字符，也不跳过 UTF-8 BOM。整段文本只允许一个顶层值，
+前后可以有空格 / `\t` / `\r` / `\n`。嵌套上限是 `json.MAX_DEPTH`（128 层），超过报
+`nesting too deep`——解析是递归下降，不设上限时几 KB 的 `[[[[...` 就能把调用栈撑爆。
+错误信息统一是 `"<原因> at offset <字节偏移>"`，偏移是出错字符在输入里的下标，例如
+`unexpected character '}' at offset 5`、`trailing comma in array at offset 3`、
+`invalid string escape: unknown escape sequence at offset 0`。
+
+**回收**：`Document` 的四张表都是 `Vec`，不写 `json.free(doc)` 也会在离开作用域时自动析构；
+`free` 只是给「想马上还回去」的场合用。
+
+**构建器**是流式的，按调用顺序直接写出文本，只有一层容器栈（`Vec<Frame>`）：
+
+- `begin_object` / `end_object`、`begin_array` / `end_array` 成对调用；数组元素和对象成员的
+  逗号自动补，字符串的引号和转义自动做（和 `escape_quoted` 同一套规则）。
+- 对象里先 `key(name)` 再写一个值；连续两个 key、数组里调 `key`、对象里没写 key 就写值、
+  容器没关就 `to_string`，这些调用顺序错误都会 assert 终止——它们是调用方的编码错误，
+  不是可以恢复的输入错误。
+- JSON 没有 NaN 和无穷：`number_f64` 遇到这两种值直接 assert，不会写出非法 JSON；
+  数值只有 `number_i64` 和 `number_f64` 两种写法，分别用 `format_i64` / `format_f64` 渲染。
+- 顶层可以写一个任意值（不一定非要对象 / 数组），但只允许一个。
+
 `std.fs` 示例：
 
 ```text
@@ -767,6 +947,108 @@ let notes: String = unwrap_or(loaded, "");
 是流式接口。它们直接读写裸字节，不经过字符串转换，所以内容里含 NUL 或非法 UTF-8 都没问题；
 需要当文本用时再显式 `bytes.to_string_validated()`。`read_text` / `write_text` 保持原样，
 不校验 UTF-8。
+
+`make_dir` / `remove_entry` 和 C 的 `mkdir` / `rmdir` 一样只管一层：目录里还有东西就删不掉。
+要整棵树的操作就用 `make_dir_all` / `remove_dir_all`。两者都在 tap 侧用单层原语拼出来，
+只多了一个 `is_symlink` 查询 —— 这个必须问 Runtime，因为 `is_dir` 会跟随链接。
+
+```text
+fs.make_dir_all("build/cache/tmp");   // 中间缺的层级一起补，已存在的跳过
+fs.write_text("build/cache/tmp/a.txt", "x");
+fs.remove_dir_all("build/cache");     // 文件、子目录、只读项一起清掉
+```
+
+几个约定：
+
+- `make_dir_all` 在 `""`、被普通文件挡住、无权限时返回 `-1`。`make_dir` 也改了同样的口径：
+  `EEXIST` 只有当那个路径**确实是目录**才算成功（同名文件返回 `-1`），否则
+  `make_dir_all` 会在被文件挡住的地方假装建好了。
+- `remove_dir_all` 对路径不存在返回 `-1`（和 `remove` / `remove_entry` 一致），先
+  `fs.exists(p)` 再删即可。删除过程中某一项失败不会中途放弃 —— 剩下能删的照删，最后返回 `-1`。
+- **符号链接只删链接本身**，不会跟进去删目标。`is_dir` 走 `stat`、会跟随链接（指向目录的
+  链接也算目录），所以删除路径上先问 `is_symlink`；Windows 上目录联接同样算链接。
+  `remove_dir_all(link)` 等价于 `remove_entry(link)`。
+- 删之前会先 `make_writable`（Git for Windows 把 `.git/objects` 里的对象设成只读，属性不
+  清掉会删到一半报「拒绝访问」）。
+
+常用编解码在 `std.string`（URL）和 `std.base64`（Base64），都纯 tap 实现、不新增 Runtime ABI：
+
+```text
+let encoded: String = text.url_encode("a b?q=中");     // a%20b%3Fq%3D%E4%B8%AD
+let form: String = text.url_encode_form("a b");        // a+b
+let back: String = text.url_decode(form);              // a b
+let token: String = base64.encode_text("user:pass");   // dXNlcjpwYXNz
+let raw: Result<Bytes, String> = base64.decode(token); // Ok(Bytes("user:pass"))
+```
+
+`url_encode` 只保留 RFC 3986 的 unreserved 字符（`A-Z a-z 0-9 - . _ ~`），其余字节逐字节写成
+大写 `%XX`，空格写 `%20`（按 UTF-8 字节编码，非 ASCII 字符也是这样展开）；`url_encode_form`
+只差一处：空格写 `+`，正好和 `url_decode` 是一对。Base64 编码不折行、带 `=` 填充；解码宽松
+（忽略 ASCII 空白、`=` 可省略、末尾多余填充位不校验），但非法字符、填充出现在中间、填充数量
+和剩余字符对不上、落单 1 个字符都返回 `Err`。
+
+SHA-256 与 HMAC-SHA256 在 `std.sha256`（纯 tap 实现，不新增 Runtime ABI），安全随机在
+`std.random`（走操作系统随机源）：
+
+```text
+import std.sha256 as sha;
+import std.random as random;
+
+fn main(): i32 {
+    // 口令存储：每个用户一个随机盐，存 salt + ":" + 摘要
+    let salt: String = random.secure_hex(16);        // 32 位十六进制盐
+    let stored: String = salt + ":" + sha.hash_text(salt + "secret");
+    print("{}\n", stored.len());                    // 32 + 1 + 64 = 97
+
+    // 会话令牌 / 随机文件名：直接取随机十六进制串
+    let token: String = random.secure_hex(16);
+
+    // 签名：HMAC-SHA256 的十六进制标签
+    let tag: String = sha.hmac_text("server-key", token);
+    print("{}\n", tag.len());                       // 64
+    return 0;
+}
+```
+
+`hash` / `hash_text` 输出 64 位小写十六进制；`digest` / `digest_text` 返回 32 字节原始摘要。
+`hmac_hex` 接 `&Bytes`，`hmac_text` 直接接两个 `String`；密钥超过 64 字节时先做一次 SHA-256。
+SHA-256 是快速哈希，适合内容指纹、签名和加盐口令；如果在意离线爆破成本，需要 bcrypt /
+argon2 这类慢 KDF，本库不提供。`random.secure_*` 取自操作系统随机源（Windows 的
+`BCryptGenRandom`、POSIX 的 `/dev/urandom`），和 `random.random(maximum)` 的 xorshift
+伪随机完全分开：后者可预测，只适合作演示性打散。`bytes.to_hex` 可以把任意 `Bytes` 编成
+小写十六进制串。
+
+日期时间在 `std.time`，按 UTC 计算（不做本地时区转换），只有「现在几点」和单调时钟走 Runtime：
+
+```text
+import std.time as time;
+
+fn main(): i32 {
+    let current: i64 = time.now();                   // Unix 秒
+    let expires: i64 = current + 7 * 24 * 3600;      // 会话 7 天后过期
+
+    print("{}\n", time.format(current));             // 2027-01-02 22:21:41
+    print("{}\n", time.format_iso(current));         // 2027-01-02T22:21:41Z
+
+    let dt: time.DateTime = time.from_unix(expires);
+    print("{} {} {}\n", dt.year, dt.month, dt.day);  // 年月日拆开取
+
+    // 解析带时区的 ISO 时间戳（+08:00 会换算成 UTC）
+    let parsed: Result<i64, String> = time.parse("2027-01-02T22:21:41+08:00");
+    match (parsed) {
+        Result.Ok(value) => { print("{}\n", time.format_iso(value)); }
+        Result.Err(reason) => { print("bad time: {}\n", reason); }
+    }
+    return 0;
+}
+```
+
+`parse` 接受 `YYYY-MM-DD`、`YYYY-MM-DD HH:MM:SS`、`YYYY-MM-DDTHH:MM:SS`，可带小数秒（按毫秒截断，
+第 4 位起忽略）和 `Z` / `±HH:MM` / `±HHMM` 时区后缀；没有后缀时按 UTC。`parse_millis` 保留小数秒
+前三位，`format_millis` 输出三位毫秒。`DateTime.weekday` 是 ISO 编号（1 = 周一 … 7 = 周日），
+`yearday` 从 1 起算；`to_unix` 只看年月日时分秒，忽略 `weekday` / `yearday`。负时间戳（1970 年
+之前）也按 floor 正确拆分，例如 `-500` 毫秒是 `1969-12-31 23:59:59.500`。解析错误信息形如
+`invalid month`、`invalid day`、`invalid timezone offset`、`unexpected characters after 'Z'`。
 
 模块导入、别名、递归加载和错误规则见 [module.md](module.md)。
 
@@ -980,6 +1262,9 @@ print("{}\n", parsed.unwrap_or(0));
 print("{}\n", parsed.unwrap());
 ```
 
+`is_ok` / `is_err` 在 Codegen 里按内建展开（只看判别标签），不把实参记成搬走，所以判完态
+后还能继续 `match` 同一个 `Result`；`unwrap` / `unwrap_or` / `expect` 则按值取走 `Result`。
+
 注意 `unwrap` / `expect` 只对 `Result<T, String>` 生效；其他错误类型请自己 `match`。
 
 另外 `assert(condition, message)` 是**内建语句**（不是 Prelude 函数）：失败时打印
@@ -995,6 +1280,9 @@ extern fn __tap_read_key(): i32;
 extern fn __tap_sleep_ms(milliseconds: i32): i32;
 extern fn __tap_clear_screen(): i32;
 extern fn __tap_random(maximum: i32): i32;
+extern fn __tap_secure_random(buffer: *u8, length: uint): i32;
+extern fn __tap_time_now_millis(): i64;
+extern fn __tap_monotonic_millis(): i64;
 extern fn __tap_argc(): i32;
 extern fn __tap_arg(index: i32): String;
 extern fn __tap_env_var(name: String): String;
@@ -1014,7 +1302,7 @@ extern fn __tap_free(pointer: *i8): i32;
 
 普通程序应使用内建字符串操作、Prelude 封装后的 `print` / `panic` / `exit`，以及
 `std.io` 封装后的 `printf` / `eprintf` / `read_key` / `clear_screen`、`std.thread` 封装后的
-`sleep_ms`、`std.random` 封装后的 `random`、`std.env`、`std.memory`、`std.process`
+`sleep_ms`、`std.random` 封装后的 `random` / `secure_*`、`std.time` 封装后的 `now` / `now_millis` / `monotonic_millis`、`std.env`、`std.memory`、`std.process`
 封装后的函数，不要直接调用 `__tap_` 前缀函数。
 
 Runtime 的 C ABI 声明位于
@@ -1071,6 +1359,14 @@ Parser 的降级和「忘了写括号」的诊断都从那张表取，不用再�
   `std.string_builder`，字符串与数值互转用 `std.parse`。仍缺 Unicode 空白识别、Unicode
   大小写、规范化和 grapheme cluster 处理。
 - `std.parse` 只解析十进制，不识别十六进制、下划线分隔符或 `inf` / `nan`。
+- 密码学只有 `std.sha256`（SHA-256 / HMAC-SHA256）和 `std.random` 的操作系统随机源；
+  没有 bcrypt / argon2 / scrypt 这类慢口令哈希，也没有对称 / 非对称加解密。
+  `std.random.random` 是 xorshift 伪随机，不可用于安全用途。
+- `std.time` 只按 UTC 计算，没有本地时区转换与时区数据库，也没有日历加减（如「下个月同日」）
+  或持续时间类型；解析只接受 `YYYY-MM-DD` 开头的 ISO 8601 风格文本（四位年份 0000-9999），
+  不识别 RFC 2822 / HTTP 日期格式，闰秒 `:60` 按非法值拒绝。
+- `std.json` 的解析器一次性把整段文本读进内存，没有流式 / 增量解析；`Document` 是只读的，
+  要输出 JSON 得用 `Builder` 重新构建，不能把文档直接写回去。
 - `format_f64` 通过 Runtime 调用 C 库的十进制转换（`__tap_format_f64`），是 `std.parse`
   里唯一不纯 tap 的函数：精确的十进制展开需要大整数算法。
 - 内建数组是固定长度类型，没有动态数组字面量；需要可变长度容器请用 `std.vec`（泛型）

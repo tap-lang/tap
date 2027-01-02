@@ -182,7 +182,7 @@ static int compile_with_temp_object(CodeGenContext *context, const char *exe_fil
 
     if (write_object_to_file(context, object_file) != 0 ||
         link_object_file(object_file, exe_file, static_link, link_options) != 0) {
-        fprintf(stderr, "failed to generate executable\n"); // 中文：生成可执行文件失败
+        fprintf(stderr, "failed to generate executable: %s\n", exe_file); // 中文：生成可执行文件失败
         return 1;
     }
 

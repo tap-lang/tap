@@ -1,0 +1,125 @@
+// std.sha256：SHA-256 摘要（FIPS 180-4）与 HMAC-SHA256（RFC 4231 向量）。
+// 同时覆盖 std.bytes.to_hex。
+import std.sha256 as sha;
+import std.bytes.{self as bytes, Bytes};
+import std.io.printf;
+import std.memory as memory;
+
+fn fill_bytes(count: uint, value: u8): Bytes {
+    let data: Bytes = bytes.with_capacity(count);
+    let index: uint = 0;
+    while (index < count) {
+        bytes.push(&mut data, value);
+        index = index + 1;
+    }
+    return data;
+}
+
+fn hash_inside_scope() {
+    let text_hash: String = sha.hash_text("scoped");
+    let raw: Bytes = sha.digest_text("scoped");
+    let long_text: Bytes = bytes.from_string("scoped-longer-than-one-block-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let long_hash: String = sha.hash(&long_text);
+    let key: Bytes = bytes.from_string("key");
+    let message: Bytes = bytes.from_string("message");
+    let tag: String = sha.hmac_hex(&key, &message);
+    printf("scope lens=%u %u %u %u %u\n", text_hash.len(), bytes.len(&raw), long_hash.len(), tag.len(), 0 as uint);
+}
+
+fn main(): i32 {
+    // 标准向量：单块、多块、空串、UTF-8、各种 64 字节对齐边界
+    printf("empty %s\n", sha.hash_text(""));
+    printf("abc %s\n", sha.hash_text("abc"));
+    printf("two_blocks %s\n", sha.hash_text("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"));
+    printf("utf8 %s\n", sha.hash_text("中文"));
+
+    let a55: String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let a56: String = a55 + "a";
+    let a64: String = a56 + "aaaaaaaa";
+    let a128: String = a64 + a64;
+    let a119: String = a64 + a55;
+    printf("lens %u %u %u %u %u\n", a55.len(), a56.len(), a64.len(), a119.len(), a128.len());
+    printf("len55 %s\n", sha.hash_text(a55));
+    printf("len56 %s\n", sha.hash_text(a56));
+    printf("len64 %s\n", sha.hash_text(a64));
+    printf("len119 %s\n", sha.hash_text(a119));
+    printf("len128 %s\n", sha.hash_text(a128));
+
+    // 二进制输入：含 NUL 与 0xFF，不能被当成 C 字符串截断
+    let binary: Bytes = bytes.with_capacity(5);
+    bytes.push(&mut binary, 0);
+    bytes.push(&mut binary, 255);
+    bytes.push(&mut binary, 0);
+    bytes.push(&mut binary, 1);
+    bytes.push(&mut binary, 128);
+    printf("binary %s\n", sha.hash(&binary));
+
+    // digest 返回 32 字节原始摘要，to_hex 后与 hash 一致
+    let raw: Bytes = sha.digest_text("abc");
+    printf("raw len=%u first=%u last=%u\n", bytes.len(&raw), bytes.get(&raw, 0), bytes.get(&raw, 31));
+    printf("raw hex=%s\n", bytes.to_hex(&raw));
+    printf("raw_matches=%d\n", bytes.to_hex(&raw) == sha.hash_text("abc"));
+
+    // to_hex：空输入、含非文本字节
+    let empty: Bytes = bytes.new();
+    let mixed: Bytes = bytes.from_string("hi");
+    bytes.push(&mut mixed, 0);
+    bytes.push(&mut mixed, 255);
+    printf("hex [%s] [%s]\n", bytes.to_hex(&empty), bytes.to_hex(&mixed));
+
+    // HMAC-SHA256：RFC 4231 Test Case 1 / 2 / 3 / 6
+    let key20: Bytes = fill_bytes(20, 0x0b);
+    let hi_there: Bytes = bytes.from_string("Hi There");
+    printf("hmac1 %s\n", sha.hmac_hex(&key20, &hi_there));
+    printf("hmac2 %s\n", sha.hmac_text("Jefe", "what do ya want for nothing?"));
+    let key_aa: Bytes = fill_bytes(20, 0xaa);
+    let data_dd: Bytes = fill_bytes(50, 0xdd);
+    printf("hmac3 %s\n", sha.hmac_hex(&key_aa, &data_dd));
+    let long_key: Bytes = fill_bytes(131, 0xaa);
+    let long_message: Bytes = bytes.from_string("Test Using Larger Than Block-Size Key - Hash Key First");
+    printf("hmac6 %s\n", sha.hmac_hex(&long_key, &long_message));
+
+    // 空密钥 + 空消息，以及带 NUL 的消息
+    let blank_key: Bytes = bytes.new();
+    let blank_message: Bytes = bytes.new();
+    printf("hmac_empty %s\n", sha.hmac_hex(&blank_key, &blank_message));
+    let nul_message: Bytes = bytes.new();
+    bytes.push(&mut nul_message, 0);
+    bytes.push(&mut nul_message, 1);
+    printf("hmac_nul %s\n", sha.hmac_hex(&key20, &nul_message));
+
+    // 作用域析构：digest / hmac 内部的临时缓冲区都不泄漏
+    let baseline: uint = memory.live_alloc_count();
+    hash_inside_scope();
+    printf("leak_free=%d\n", memory.live_alloc_count() == baseline);
+    return 0;
+}
+
+/** -- test
+- .stdout
+empty e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+abc ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+two_blocks 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+utf8 72726d8818f693066ceb69afa364218b692e62ea92b385782363780f47529c21
+lens 55 56 64 119 128
+len55 9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318
+len56 b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a
+len64 ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb
+len119 31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb
+len128 6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e
+binary 288ddcb45b0e6c66d8b250ea21d11659db64cece0691c55c89801370c55785da
+raw len=32 first=186 last=173
+raw hex=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+raw_matches=1
+hex [] [686900ff]
+hmac1 b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7
+hmac2 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+hmac3 773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe
+hmac6 60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54
+hmac_empty b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad
+hmac_nul ade2f49ce3f34d7b2ac4e3a1ba2e8c00f6ef43ca5f874390c3cf2136913a6356
+scope lens=64 32 64 64 0
+leak_free=1
+- .exit
+0
+-- */

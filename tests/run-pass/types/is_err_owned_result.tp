@@ -1,0 +1,58 @@
+// is_ok / is_err 只读 Result 的判别标签，不消费实参：载荷是 Drop 类型（Bytes）
+// 时判完态后原值仍可 match，也不会漏释放或 double free。
+import std.bytes as bytes;
+import std.bytes.Bytes;
+import std.memory as memory;
+import std.io.printf;
+
+fn make(ok: bool): Result<Bytes, String> {
+    if (ok) {
+        return Result<Bytes, String>.Ok(bytes.from_string("payload"));
+    }
+    return Result<Bytes, String>.Err("bad");
+}
+
+fn main(): i32 {
+    let base: uint = memory.live_alloc_count();
+    let errors: i32 = 0;
+    for (let i: i32 = 0; i < 50; i++) {
+        let good: Result<Bytes, String> = make(true);
+        if (!is_ok(good)) {
+            errors = errors + 1;
+        }
+        match (good) {
+            Result.Ok(v) => { }
+            Result.Err(e) => { errors = errors + 1; }
+        }
+
+        let bad: Result<Bytes, String> = make(false);
+        if (!is_err(bad)) {
+            errors = errors + 1;
+        }
+        // 方法形式（`bad.is_err()`）同样不搬走接收者
+        if (!bad.is_err()) {
+            errors = errors + 1;
+        }
+        match (bad) {
+            Result.Ok(v) => { errors = errors + 1; }
+            Result.Err(e) => { }
+        }
+
+        // 临时值：判完态后语句结束自行释放
+        if (is_err(make(false))) {
+        } else {
+            errors = errors + 1;
+        }
+    }
+    printf("errors=%d\n", errors);
+    printf("leak=%lld\n", memory.live_alloc_count() as i64 - base as i64);
+    return 0;
+}
+
+/** -- test
+- .stdout
+errors=0
+leak=0
+- .exit
+0
+-- */

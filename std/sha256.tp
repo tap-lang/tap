@@ -1,0 +1,201 @@
+// SHA-256（FIPS 180-4）与 HMAC-SHA256，全部用 tap 实现，不新增 Runtime ABI。
+//
+// 什么时候用这里的函数：
+//   - 内容指纹 / 校验和：`hash_text`、`hash`（64 位小写十六进制）。
+//   - 口令存储：每个用户一个随机盐（`std.random.secure_hex(16)`），存
+//     `salt + ":" + hash_text(salt + password)`，比对时算同样的拼接再比。
+//   - 会话签名：`hmac_hex(key, message)` 做「密钥 + 消息」的认证标签。
+//
+// 注意 SHA-256 是快速哈希，不带「慢」的刻意设计；高价值口令如果在意离线爆破成本，
+// 需要的是 bcrypt / argon2 这类慢哈希，本模块不提供。
+//
+// 核心处理按 64 字节分块：先在缓冲区里补位（0x80 + 若干 0x00 + 64 位大端位长），
+// 再逐块做 64 轮压缩。所有算术都在 u32 上做回绕加法（LLVM 的整数加法本身按模 2^32
+// 回绕，tap 不会对加法插溢出检查）。
+import std.bytes.{self as bytes, Bytes};
+
+// 64 轮常量：前 64 个质数立方根小数部分的高 32 位（FIPS 180-4 4.2.2）。
+const ROUND: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+];
+
+// 初始哈希值：前 8 个质数平方根小数部分的高 32 位（FIPS 180-4 5.3.3）。
+const INITIAL: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+
+// 循环右移。count 必须在 1..31 之间：移位量 >= 32 会在运行时报错退出。
+fn rotate_right(value: u32, count: u32): u32 {
+    return (value >> count) | (value << (32 - count));
+}
+
+// 处理一个 64 字节分块，原地更新 8 个状态字。
+fn compress(state: &mut [u32; 8], data: &Bytes, offset: uint) {
+    let schedule: [u32; 64] = [0; 64];
+    let index: uint = 0;
+    while (index < 16) {
+        let base: uint = offset + index * 4;
+        let word: u32 = 0;
+        word = word | ((bytes.get(data, base) as u32) << 24);
+        word = word | ((bytes.get(data, base + 1) as u32) << 16);
+        word = word | ((bytes.get(data, base + 2) as u32) << 8);
+        word = word | (bytes.get(data, base + 3) as u32);
+        schedule[index] = word;
+        index = index + 1;
+    }
+    while (index < 64) {
+        let older: u32 = schedule[index - 15];
+        let recent: u32 = schedule[index - 2];
+        let s0: u32 = rotate_right(older, 7) ^ rotate_right(older, 18) ^ (older >> 3);
+        let s1: u32 = rotate_right(recent, 17) ^ rotate_right(recent, 19) ^ (recent >> 10);
+        schedule[index] = schedule[index - 16] + s0 + schedule[index - 7] + s1;
+        index = index + 1;
+    }
+
+    let a: u32 = state[0];
+    let b: u32 = state[1];
+    let c: u32 = state[2];
+    let d: u32 = state[3];
+    let e: u32 = state[4];
+    let f: u32 = state[5];
+    let g: u32 = state[6];
+    let h: u32 = state[7];
+
+    index = 0;
+    while (index < 64) {
+        let sum1: u32 = rotate_right(e, 6) ^ rotate_right(e, 11) ^ rotate_right(e, 25);
+        let choose: u32 = (e & f) ^ ((~e) & g);
+        let temp1: u32 = h + sum1 + choose + ROUND[index] + schedule[index];
+        let sum0: u32 = rotate_right(a, 2) ^ rotate_right(a, 13) ^ rotate_right(a, 22);
+        let majority: u32 = (a & b) ^ (a & c) ^ (b & c);
+        let temp2: u32 = sum0 + majority;
+
+        h = g;
+        g = f;
+        f = e;
+        e = d + temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 + temp2;
+        index = index + 1;
+    }
+
+    state[0] = state[0] + a;
+    state[1] = state[1] + b;
+    state[2] = state[2] + c;
+    state[3] = state[3] + d;
+    state[4] = state[4] + e;
+    state[5] = state[5] + f;
+    state[6] = state[6] + g;
+    state[7] = state[7] + h;
+}
+
+// 按 FIPS 180-4 补位：原文 + 0x80 + 若干个 0x00 + 64 位大端位长，总长是 64 的倍数。
+fn pad(data: &Bytes): Bytes {
+    let total: uint = bytes.len(data);
+    let padded: Bytes = bytes.with_capacity(total + 72);
+    bytes.extend_bytes(&mut padded, data);
+    bytes.push(&mut padded, 0x80);
+    while (bytes.len(&padded) % 64 != 56) {
+        bytes.push(&mut padded, 0);
+    }
+    let bits: u64 = (total as u64) * 8;
+    let index: uint = 0;
+    while (index < 8) {
+        let shift: u64 = (56 - index * 8) as u64;
+        bytes.push(&mut padded, ((bits >> shift) & 0xff) as u8);
+        index = index + 1;
+    }
+    return padded;
+}
+
+// 对一段字节求 SHA-256，返回 32 字节原始摘要（调用方负责回收或靠作用域析构）。
+pub fn digest(data: &Bytes): Bytes {
+    let state: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let padded: Bytes = pad(data);
+    let total: uint = bytes.len(&padded);
+    let offset: uint = 0;
+    while (offset < total) {
+        compress(&mut state, &padded, offset);
+        offset = offset + 64;
+    }
+    let output: Bytes = bytes.with_capacity(32);
+    let index: uint = 0;
+    while (index < 8) {
+        let word: u32 = state[index];
+        bytes.push(&mut output, (word >> 24) as u8);
+        bytes.push(&mut output, (word >> 16) as u8);
+        bytes.push(&mut output, (word >> 8) as u8);
+        bytes.push(&mut output, word as u8);
+        index = index + 1;
+    }
+    return output;
+}
+
+// 对文本的 UTF-8 字节求 SHA-256，返回 32 字节原始摘要。
+pub fn digest_text(text: String): Bytes {
+    let data: Bytes = bytes.from_string(text);
+    return digest(&data);
+}
+
+// 对一段字节求 SHA-256，返回 64 位小写十六进制字符串。
+pub fn hash(data: &Bytes): String {
+    let raw: Bytes = digest(data);
+    return bytes.to_hex(&raw);
+}
+
+// 对文本的 UTF-8 字节求 SHA-256，返回 64 位小写十六进制字符串。
+pub fn hash_text(text: String): String {
+    let data: Bytes = bytes.from_string(text);
+    return hash(&data);
+}
+
+// HMAC-SHA256（RFC 2104）：对一段字节和消息算认证标签，返回 32 字节原始结果。
+// 密钥超过 64 字节时先哈希成 32 字节；短于 64 字节时右侧补 0 到 64 字节。
+pub fn hmac(key: &Bytes, message: &Bytes): Bytes {
+    // 先把密钥规整成 64 字节一块。
+    let block: Bytes = bytes.with_capacity(64);
+    if (bytes.len(key) > 64) {
+        let shortened: Bytes = digest(key);
+        bytes.extend_bytes(&mut block, &shortened);
+    } else {
+        bytes.extend_bytes(&mut block, key);
+    }
+    while (bytes.len(&block) < 64) {
+        bytes.push(&mut block, 0);
+    }
+
+    // 内层 = H((key ^ ipad) || message)，外层 = H((key ^ opad) || 内层结果)。
+    let inner: Bytes = bytes.with_capacity(64 + bytes.len(message));
+    let outer: Bytes = bytes.with_capacity(64 + 32);
+    let index: uint = 0;
+    while (index < 64) {
+        let value: u8 = bytes.get(&block, index);
+        bytes.push(&mut inner, (value ^ 0x36) as u8);
+        bytes.push(&mut outer, (value ^ 0x5c) as u8);
+        index = index + 1;
+    }
+    bytes.extend_bytes(&mut inner, message);
+    let inner_digest: Bytes = digest(&inner);
+    bytes.extend_bytes(&mut outer, &inner_digest);
+    return digest(&outer);
+}
+
+// HMAC-SHA256，返回 64 位小写十六进制字符串。
+pub fn hmac_hex(key: &Bytes, message: &Bytes): String {
+    let raw: Bytes = hmac(key, message);
+    return bytes.to_hex(&raw);
+}
+
+// 文本版 HMAC-SHA256：密钥和消息都按 UTF-8 字节处理，返回小写十六进制字符串。
+pub fn hmac_text(key: String, message: String): String {
+    let key_bytes: Bytes = bytes.from_string(key);
+    let message_bytes: Bytes = bytes.from_string(message);
+    return hmac_hex(&key_bytes, &message_bytes);
+}

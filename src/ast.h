@@ -525,8 +525,8 @@ typedef struct {
     char *enum_name;       // 模式中的枚举名；通配分支为 NULL
     char *variant_name;    // 模式中的成员名；通配分支为 NULL
     ASTNode *bindings;     // 载荷绑定变量列表（IdentifierNode），可空
-    ASTNode *body;         // 分支语句链表（语句形式）
-    ASTNode *value;        // 分支值表达式（表达式形式），二选一
+    ASTNode *body;         // 分支语句链表（语句形式，或表达式形式的块分支）
+    ASTNode *value;        // 分支值表达式（表达式形式）；块分支时可为块末尾表达式
     char *filename;        // 分支所在文件，用于诊断
     int line;
     int column;
@@ -537,6 +537,9 @@ typedef struct {
     ASTNode base;
     ASTNode *expression;   // 被匹配的枚举值
     ASTNode *arms;         // MatchArmNode 链表
+    // 1 = 表达式形式（`match (e) { A => 值, B => { ... } }`）：分支要么是值表达式，要么是
+    // 以 return / break / continue 结束的块。0 = 语句形式。
+    int is_expression;
 } MatchStatementNode;
 
 // `?` 传播表达式节点。

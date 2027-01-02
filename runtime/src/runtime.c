@@ -20,6 +20,7 @@
 #else
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -728,6 +729,13 @@ int64_t __tap_string_find(const String *value, const String *needle) {
     return string_find_from(value, needle, 0);
 }
 
+// 从 offset 开始找 needle 第一次出现的位置；负偏移或越界返回 -1。
+int64_t __tap_string_find_from(const String *value, const String *needle,
+                               int64_t offset) {
+    if (offset < 0) return -1;
+    return string_find_from(value, needle, (size_t)offset);
+}
+
 // 返回 needle 最后一次出现的字节偏移；找不到返回 -1。空串按 Rust 的口径返回 length。
 int64_t __tap_string_rfind(const String *value, const String *needle) {
     size_t length = (size_t)value->length;
@@ -1118,6 +1126,96 @@ int32_t __tap_random(int32_t maximum) {
     state ^= state >> 17;
     state ^= state << 5;
     return (int32_t)(state % (uint32_t)maximum);
+}
+
+// 用操作系统密码学随机源填满 buffer 的 length 个字节；成功返回 0，取不到随机源返回 -1。
+// 与上面的 __tap_random（xorshift，种子来自时间，可预测）不同：这里的数据可用作
+// 盐、会话令牌和密钥材料。安全用途下取不到随机源必须失败，绝不能退回伪随机。
+int32_t __tap_secure_random(uint8_t *buffer, size_t length) {
+    if (length == 0) return 0;
+    if (!buffer) return -1;
+#ifdef _WIN32
+    // 动态解析 bcrypt!BCryptGenRandom，不新增链接库；Windows Vista 起系统自带 bcrypt.dll。
+    // BCryptGenRandom 的 cbBuffer 是 32 位 ULONG，一次最多喂 0x7fffffff 字节。
+    typedef LONG(WINAPI * tap_bcrypt_gen_random_fn)(void *, unsigned char *, unsigned long, unsigned long);
+    static tap_bcrypt_gen_random_fn generator = NULL;
+    static int resolved = 0;
+    if (!resolved) {
+        HMODULE module = LoadLibraryA("bcrypt.dll");
+        if (module) {
+            generator = (tap_bcrypt_gen_random_fn)(void *)GetProcAddress(module, "BCryptGenRandom");
+        }
+        resolved = 1;
+    }
+    if (!generator) return -1;
+    uint64_t done = 0;
+    while (done < (uint64_t)length) {
+        uint64_t remaining = (uint64_t)length - done;
+        unsigned long chunk = remaining > 0x7fffffffULL ? 0x7fffffffUL : (unsigned long)remaining;
+        // 0x00000002 是 BCRYPT_USE_SYSTEM_PREFERRED_RNG：算法句柄传 NULL，用系统首选随机源。
+        if (generator(NULL, buffer + done, chunk, 0x00000002UL) != 0) return -1;
+        done += (uint64_t)chunk;
+    }
+    return 0;
+#else
+    // POSIX 上直接读 /dev/urandom：Linux / macOS / BSD 都有，不用区分 getrandom / getentropy。
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    size_t done = 0;
+    while (done < length) {
+        ssize_t got = read(fd, buffer + done, length - done);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (got == 0) {
+            close(fd);
+            return -1;
+        }
+        done += (size_t)got;
+    }
+    close(fd);
+    return 0;
+#endif
+}
+
+// 当前 Unix 时间戳的毫秒数（UTC）。POSIX 用 clock_gettime(CLOCK_REALTIME)，
+// Windows 的 FILETIME 是 1601-01-01 起的 100ns 刻度，减去两历元之差再换算。
+int64_t __tap_time_now_millis(void) {
+#ifdef _WIN32
+    FILETIME file_time;
+    GetSystemTimeAsFileTime(&file_time);
+    uint64_t ticks = ((uint64_t)file_time.dwHighDateTime << 32) | (uint64_t)file_time.dwLowDateTime;
+    // 1601-01-01 到 1970-01-01 相差 11644473600 秒 = 116444736000000000 个 100ns 刻度。
+    int64_t delta = (int64_t)(ticks - UINT64_C(116444736000000000));
+    return delta / 10000;
+#else
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0) return -1;
+    return (int64_t)now.tv_sec * 1000 + (int64_t)(now.tv_nsec / 1000000L);
+#endif
+}
+
+// 单调时钟（毫秒）：只保证不回退，起点未指定，用来测耗时而不是当日期。
+int64_t __tap_monotonic_millis(void) {
+#ifdef _WIN32
+    LARGE_INTEGER counter;
+    static LARGE_INTEGER frequency;
+    static int has_frequency = 0;
+    if (!has_frequency) {
+        if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return -1;
+        has_frequency = 1;
+    }
+    if (!QueryPerformanceCounter(&counter)) return -1;
+    uint64_t ticks = (uint64_t)counter.QuadPart;
+    uint64_t per_second = (uint64_t)frequency.QuadPart;
+    return (int64_t)((ticks / per_second) * 1000 + ((ticks % per_second) * 1000) / per_second);
+#else
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+    return (int64_t)now.tv_sec * 1000 + (int64_t)(now.tv_nsec / 1000000L);
+#endif
 }
 
 // tap 的 struct 是值类型，close() 拿到的是副本，没法把调用方手里的句柄置空；
@@ -1708,20 +1806,61 @@ int32_t __tap_symlink(const String *target, const String *link_path) {
 #endif
 }
 
-// 建目录（已存在算成功）。成功返回 0。
+// 建目录（已存在且确实是目录算成功）。成功返回 0。
+//
+// EEXIST 不能直接当成功：同名路径可能是普通文件，那种情况下 make_dir 必须报 -1，
+// 否则 make_dir_all 会在「文件挡住目录」的地方假装成功。判据是再 stat 一次看类型。
 int32_t __tap_make_directory(const String *path) {
 #ifdef _WIN32
     wchar_t *wide = tap_wide_from_utf8(
         path->data ? path->data : "", (size_t)path->length);
     if (!wide) return -1;
     int created = _wmkdir(wide);
+    if (created == 0) {
+        free(wide);
+        return 0;
+    }
+    int32_t result = -1;
+    if (errno == EEXIST) {
+        DWORD attributes = GetFileAttributesW(wide);
+        if (attributes != INVALID_FILE_ATTRIBUTES &&
+            (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            result = 0;
+        }
+    }
     free(wide);
-    return created == 0 ? 0 : (errno == EEXIST ? 0 : -1);
+    return result;
 #else
     const char *path_data = require_c_string(*path, "directory path");
     if (!path_data) return -1;
     if (mkdir(path_data, 0755) == 0) return 0;
-    return errno == EEXIST ? 0 : -1;
+    if (errno != EEXIST) return -1;
+    struct stat info;
+    if (stat(path_data, &info) != 0) return -1;
+    return S_ISDIR(info.st_mode) ? 0 : -1;
+#endif
+}
+
+// path 是不是符号链接或等价物（Windows 的目录联接也是重解析点），不跟随链接本身。
+// 不存在返回 0。
+//
+// 存在的理由是递归删除：is_dir 走的是 stat、会跟随链接，删目录树时若不先问一句，
+// 一个指向别处的链接就会把链接目标里的文件全删掉。
+int32_t __tap_path_is_symlink(const String *path) {
+#ifdef _WIN32
+    wchar_t *wide = tap_wide_from_utf8(
+        path->data ? path->data : "", (size_t)path->length);
+    if (!wide) return 0;
+    DWORD attributes = GetFileAttributesW(wide);
+    free(wide);
+    if (attributes == INVALID_FILE_ATTRIBUTES) return 0;
+    return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ? 1 : 0;
+#else
+    const char *path_data = require_c_string(*path, "path");
+    if (!path_data) return 0;
+    struct stat info;
+    if (lstat(path_data, &info) != 0) return 0;
+    return S_ISLNK(info.st_mode) ? 1 : 0;
 #endif
 }
 

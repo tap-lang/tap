@@ -501,9 +501,12 @@ let copy: Json = value;                  // error: use of partially moved value 
 整体使用。
 
 `match` 的载荷绑定是新的变量，不受被匹配值的搬走状态影响。
-- `is_ok` / `is_err` / `unwrap` 都**按值**收 `Result`（和 Rust 的 `unwrap(self)`
-  一致），所以「先 `is_ok` 再 `unwrap`」会报搬走 —— 用 `match` 一次拿到底，或者
-  先 `let value = ...` 再传 `&value`。
+- `is_ok` / `is_err` 是**只读判别标签的内建**（自由调用 `is_err(r)` 与方法形式
+  `r.is_err()` 都算），不消费实参：判完态后原来的 `Result` 照样能 `match`，载荷是
+  `Drop` 类型也不会被搬走。
+- `unwrap` / `unwrap_or` / `expect` 仍**按值**收 `Result`（和 Rust 的 `unwrap(self)`
+  一致），所以「先 `is_ok` 再 `unwrap`」在 `unwrap` 那步会报搬走 —— 用 `match` 一次
+  拿到底，或者先 `let value = ...` 再传 `&value`。
 
 ### 离开作用域自动析构
 

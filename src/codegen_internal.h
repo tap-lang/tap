@@ -350,6 +350,9 @@ int type_is_droppable(CodeGenContext *context, const VarTypeNode *type);
 // 这个类型的值是否需要寄存器维护（按值传递时要不要 retain）。
 int binding_takes_ownership(CodeGenContext *context, const VarTypeNode *type);
 
+// 逐条生成语句列表（遇到已终结的基本块就停）。codegen_expr.c 的 match 表达式块分支也要用。
+void generate_statement_list(CodeGenContext *context, ASTNode *statement);
+
 // 记录「这个表达式把一个 owned 变量的值搬走了」（按值传参 / 赋值 / 返回值 / 字面量字段）。
 int note_expression_moved(CodeGenContext *context, ASTNode *expression,
                           const VarTypeNode *target_type);
@@ -363,6 +366,10 @@ int take_pending_owned(CodeGenContext *context, LLVMValueRef value);
 
 // 语句结束时释放没被接管的临时值。
 void flush_owned_temporaries(CodeGenContext *context);
+
+// 只释放 mark 之后（更新）登记的那部分临时值，清单截回 mark。
+// 用于短路 `&&` / `||` 的右侧：临时值只在右侧基本块里有定义。
+void flush_owned_temporaries_since(CodeGenContext *context, PendingOwned *mark);
 
 // 释放单个待释放条目（释放清单本身用）。
 void free_pending_owned(PendingOwned *entry);

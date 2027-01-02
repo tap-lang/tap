@@ -1,0 +1,126 @@
+// std.json 构建器：自动逗号、转义、嵌套、空容器、顶层值、与解析器往返、回收。
+import std.json as json;
+import std.io.printf;
+import std.memory as memory;
+
+// 构建器离开作用域时内部缓冲区和容器栈都自动析构。
+fn builder_leak() {
+    let b: json.Builder = json.builder();
+    b.begin_object();
+    b.key("nested"); b.begin_array();
+    b.begin_object(); b.key("x"); b.number_i64(1); b.end_object();
+    b.end_array();
+    b.end_object();
+    printf("leak text=%s\n", json.to_string(&b));
+}
+
+// 用构建器拼一份带转义、数组和 null 的报文。
+fn build_payload(): String {
+    let b: json.Builder = json.builder();
+    // 自由函数风格：json.xxx(&mut b)
+    json.begin_object(&mut b);
+    json.key(&mut b, "name");
+    b.string("line\nbreak \"q\"");
+    b.key("count");
+    b.number_i64(3);
+    b.key("tags");
+    b.begin_array();
+    b.string("x");
+    b.string("y");
+    b.end_array();
+    b.key("none");
+    b.null_value();
+    json.end_object(&mut b);
+    return json.to_string(&b);
+}
+
+fn main(): i32 {
+    // 基本对象：自动补逗号、字符串自动转义
+    let b: json.Builder = json.builder();
+    b.begin_object();
+    b.key("name"); b.string("tap \"quoted\"\n");
+    b.key("tags"); b.begin_array(); b.string("a"); b.string("b"); b.end_array();
+    b.key("count"); b.number_i64(42);
+    b.key("ratio"); b.number_f64(0.5);
+    b.key("done"); b.boolean(true);
+    b.key("off"); b.boolean(false);
+    b.key("empty"); b.null_value();
+    b.end_object();
+    printf("object=%s\n", json.to_string(&b));
+
+    // 嵌套：对象里套数组、数组里套对象和空容器
+    let c: json.Builder = json.builder();
+    c.begin_array();
+    c.begin_object();
+    c.key("box");
+    c.begin_object();
+    c.key("items");
+    c.begin_array();
+    c.number_i64(1);
+    c.begin_object(); c.end_object();
+    c.begin_array(); c.end_array();
+    c.end_array();
+    c.end_object();
+    c.end_object();
+    c.begin_array(); c.end_array();
+    c.begin_object(); c.end_object();
+    c.end_array();
+    printf("nested=%s\n", json.to_string(&c));
+
+    // 顶层值：不在任何容器里也能写一个值
+    let top_str: json.Builder = json.builder();
+    top_str.string("hé\"llo");
+    printf("top-string=%s\n", json.to_string(&top_str));
+
+    let top_arr: json.Builder = json.builder();
+    top_arr.begin_array();
+    top_arr.null_value();
+    top_arr.boolean(true);
+    top_arr.end_array();
+    printf("top-array=%s\n", json.to_string(&top_arr));
+
+    // 负数、0 和浮点渲染
+    let nums: json.Builder = json.builder();
+    nums.begin_array();
+    nums.number_i64(-7);
+    nums.number_i64(0);
+    nums.number_f64(1.25);
+    nums.number_f64(-0.5);
+    nums.end_array();
+    printf("nums=%s\n", json.to_string(&nums));
+
+    // 和解析器往返：构建出来的文本能被 parse 原样读回
+    let payload: String = build_payload();
+    printf("payload=%s\n", payload);
+    let parsed: Result<json.Document, String> = json.parse(payload);
+    let doc: json.Document = unwrap(parsed);
+    let root: i64 = doc.root;
+    let name: String = unwrap(json.as_string(&doc, json.get(&doc, root, "name")));
+    printf("roundtrip name_len=%u count=%lld tag1=%s none=%d\n",
+        name.len(),
+        unwrap(json.as_i64(&doc, json.get(&doc, root, "count"))),
+        unwrap(json.as_string(&doc, json.at(&doc, json.get(&doc, root, "tags"), 1))),
+        json.is_null(&doc, json.get(&doc, root, "none")));
+    json.free(doc);
+
+    // 回收：构建器字段自动析构
+    let baseline: uint = memory.live_alloc_count();
+    builder_leak();
+    printf("leak=%d\n", memory.live_alloc_count() == baseline);
+    return 0;
+}
+
+/** -- test
+- .stdout
+object={"name":"tap \"quoted\"\n","tags":["a","b"],"count":42,"ratio":0.5,"done":true,"off":false,"empty":null}
+nested=[{"box":{"items":[1,{},[]]}},[],{}]
+top-string="hé\"llo"
+top-array=[null,true]
+nums=[-7,0,1.25,-0.5]
+payload={"name":"line\nbreak \"q\"","count":3,"tags":["x","y"],"none":null}
+roundtrip name_len=14 count=3 tag1=y none=1
+leak text={"nested":[{"x":1}]}
+leak=1
+- .exit
+0
+-- */

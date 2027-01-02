@@ -1054,6 +1054,55 @@ FunctionNode *resolve_method_call(
 // 类型找到对应的特化版本）。以前只有部分调用点做了这层兜底，于是
 // `vec.get(0)[0]` 这种「直接给方法调用结果加下标」的写法会报「函数不返回指针」，
 // 而先绑一个变量再取下标就正常 —— 差别只在这里。
+// `Type.method(实参)`：关联函数调用（impl 里没有 self 的函数，如 `Response.new()`）。
+//
+// impl 里的函数脱糖成 `method$Type` 顶层函数，但没有接收者就没有「接收者类型」可按，
+// 只能按调用名里的类型名去核对：函数名去掉模块前缀后必须是 `method$Type`（泛型实例化
+// 会在后面再接 `$类型实参`），参数个数等于实参个数（不含 self），且调用点可见。
+static FunctionNode *find_associated_function(CodeGenContext *context,
+                                              const FunctionCallNode *call) {
+    if (!call || call->receiver || !call->name) return NULL;
+    const char *last_dot = strrchr(call->name, '.');
+    if (!last_dot || last_dot == call->name || !last_dot[1]) return NULL;
+    // 类型名允许带模块限定（`http.Response.new()`）：取最后一段和 impl 类型比。
+    const char *type_begin = call->name;
+    for (const char *p = call->name; p < last_dot; p++) {
+        if (*p == '.') type_begin = p + 1;
+    }
+    size_t type_length = (size_t)(last_dot - type_begin);
+    const char *method_name = last_dot + 1;
+    size_t method_length = strlen(method_name);
+    if (method_length == 0 || type_length == 0) return NULL;
+
+    unsigned argument_count = 0;
+    for (ASTNode *argument = call->arguments; argument; argument = argument->next) {
+        argument_count++;
+    }
+    for (ASTNode *node = context->program ? context->program->functions : NULL;
+         node; node = node->next) {
+        if (node->type != NODE_FUNCTION) continue;
+        FunctionNode *function = (FunctionNode *)node;
+        if (function->type_params) continue;
+        if (!method_visible_at(function, call)) continue;
+        const char *base = tap_strip_module_prefix(function->name);
+        if (strncmp(base, method_name, method_length) != 0 ||
+            base[method_length] != '$') {
+            continue;
+        }
+        const char *impl_type = base + method_length + 1;
+        if (strncmp(impl_type, type_begin, type_length) != 0) continue;
+        if (impl_type[type_length] != '\0' && impl_type[type_length] != '$') continue;
+        unsigned parameter_count = 0;
+        for (ASTNode *parameter = function->param_types; parameter;
+             parameter = parameter->next) {
+            parameter_count++;
+        }
+        if (parameter_count != argument_count) continue;
+        return function;
+    }
+    return NULL;
+}
+
 FunctionNode *resolve_call_function(CodeGenContext *context,
                                            const FunctionCallNode *call) {
     if (!call) return NULL;
@@ -1063,6 +1112,9 @@ FunctionNode *resolve_call_function(CodeGenContext *context,
     if (!call->receiver) {
         FunctionNode *function = tap_find_function(context->program, call->name);
         if (function) return function;
+        // `Type.method()`：没有接收者的关联函数。
+        FunctionNode *associated = find_associated_function(context, call);
+        if (associated) return associated;
     }
     return resolve_method_call(context, call, NULL);
 }
@@ -1216,6 +1268,9 @@ LLVMValueRef generate_expression_as(CodeGenContext *context, ASTNode *expression
 }
 // 判断 match 是否为表达式形式：只要有一个分支带值就算。
 int match_is_expression(MatchStatementNode *match_node) {
+    // 解析期就记下了形态：全是块分支（每条都 return）的表达式 match 没有 value
+    // 可作判据，只能靠这个标记。分支里有值的旧判据留着兜底。
+    if (match_node->is_expression) return 1;
     for (ASTNode *node = match_node->arms; node; node = node->next) {
         if (((MatchArmNode *)node)->value) return 1;
     }
@@ -2411,8 +2466,13 @@ LLVMValueRef generate_logical_binary(CodeGenContext *context, BinaryOpNode *bina
     }
 
     LLVMPositionBuilderAtEnd(context->builder, rhs_block);
+    // 右侧求值期间产生、又没被接管的临时值（比如 `n != 0 && dir().len() > 0` 里
+    // dir() 的 String）定义在右侧基本块；语句末的统一 flush 在汇合之后，既不被
+    // 右侧支配，短路时也根本没有这个值 —— 必须在这里就地释放。
+    PendingOwned *rhs_owned_mark = context->pending_owned;
     LLVMValueRef right = condition_value(context, binary->right);
     LLVMBasicBlockRef right_block = LLVMGetInsertBlock(context->builder);
+    flush_owned_temporaries_since(context, rhs_owned_mark);
     LLVMBuildBr(context->builder, merge_block);
 
     LLVMPositionBuilderAtEnd(context->builder, merge_block);
@@ -2953,6 +3013,19 @@ static LLVMValueRef generate_string_method(
             context, runtime_name, index_type, call_arguments, parameter_types, 2);
     }
 
+    // find_from: (String, String, i64) -> i64，从给定字节偏移开始找 needle。
+    if (method == STRING_METHOD_FIND_FROM) {
+        LLVMTypeRef parameter_types[3] = {string_type, string_type, index_type};
+        LLVMValueRef call_arguments[3] = {
+            receiver,
+            generate_string_string_argument(context, call, arguments, 1),
+            generate_string_integer_argument(context, call, arguments->next, 2)
+        };
+        return call_runtime_function(
+            context, "__tap_string_find_from", index_type,
+            call_arguments, parameter_types, 3);
+    }
+
     // trim 系：三种裁剪方式共用一个 Runtime 入口，模式编成常量（0 两侧 / 1 开头 / 2 结尾）。
     if (method == STRING_METHOD_TRIM ||
         method == STRING_METHOD_TRIM_START ||
@@ -3245,17 +3318,15 @@ static int symbol_has_function_pointer_field(
         ? tap_find_struct_field(structure, field_name, NULL) : NULL;
     return field && field->field_type->is_function_pointer;
 }
-// 通过函数指针调用：`fp(1, 2)`，fp 是 `*fn(i32, i32): i32` 类型的变量。
+// 通过一个已经拿到了的函数指针值调用：参数检查、空指针守卫、参数生成与调用本身都在这里。
+// 函数指针变量（`fp(1, 2)`）和结构体字段里的函数指针（`handler.run(7)`）都走这一条。
 //
 // 这里**不做** String 的指针化 lowering：函数指针的签名是用户照 C 头文件手写的，
 // 两侧都按裸 ABI 走，和 extern 声明一致。要传 String 就自己在 C 侧包一层。
-static LLVMValueRef generate_indirect_call(
-    CodeGenContext *context, FunctionCallNode *call, Symbol *callee) {
-    const VarTypeNode *pointer_type = callee->declared_type;
+static LLVMValueRef generate_indirect_call_value(
+    CodeGenContext *context, FunctionCallNode *call,
+    const VarTypeNode *pointer_type, LLVMValueRef callee_value) {
     LLVMTypeRef slot_type = get_llvm_var_type(context, pointer_type);
-    LLVMValueRef callee_value = LLVMBuildLoad2(
-        context->builder, slot_type, callee->value, "callee");
-
     // 调空函数指针和空指针解引用一样是未定义行为，给个明确诊断而不是崩在 SIGSEGV。
     LLVMValueRef non_null = LLVMBuildICmp(
         context->builder, LLVMIntNE, callee_value,
@@ -3300,6 +3371,54 @@ static LLVMValueRef generate_indirect_call(
         returns_void ? "" : "indirect_call_result");
     free(arguments);
     return value;
+}
+
+// 通过函数指针变量调用：`fp(1, 2)`，fp 是 `*fn(i32, i32): i32` 类型的变量。
+static LLVMValueRef generate_indirect_call(
+    CodeGenContext *context, FunctionCallNode *call, Symbol *callee) {
+    const VarTypeNode *pointer_type = callee->declared_type;
+    LLVMTypeRef slot_type = get_llvm_var_type(context, pointer_type);
+    LLVMValueRef callee_value = LLVMBuildLoad2(
+        context->builder, slot_type, callee->value, "callee");
+    return generate_indirect_call_value(context, call, pointer_type, callee_value);
+}
+
+// 结构体字段里的函数指针直接调用：`handler.run(7)` / `route.handler(req, res)`。
+//
+// object 是接收者表达式（局部结构体、字段链、调用结果都行），field_name 是字段名。
+// 接收者类型是结构体且确实有这个函数指针字段时，按字段访问取出指针并走间接调用，
+// 返回 1；否则返回 0，交给原来的方法查找 / 报错路径。
+static int try_generate_field_pointer_call(CodeGenContext *context,
+                                           FunctionCallNode *call,
+                                           ASTNode *object,
+                                           const char *field_name,
+                                           LLVMValueRef *result_out) {
+    if (!object || !field_name) return 0;
+    VarTypeNode *object_type = expression_full_type(context, object);
+    int handled = 0;
+    if (object_type && object_type->struct_name) {
+        StructNode *structure =
+            tap_find_struct(context->program, object_type->struct_name);
+        StructFieldNode *field = structure
+            ? tap_find_struct_field(structure, field_name, NULL) : NULL;
+        if (field && field->field_type->is_function_pointer) {
+            // 造一个临时字段访问节点复用现成的字段取值路径（接收者是右值时它会
+            // 自动开临时槽）；object 是 call 的子树，不能跟着这个节点释放。
+            FieldAccessNode *access = create_field_access(object, field_name);
+            access->filename = call->filename ? strdup(call->filename) : NULL;
+            access->line = call->line;
+            access->column = call->column;
+            LLVMValueRef callee_value =
+                generate_expression(context, (ASTNode *)access);
+            access->object = NULL;
+            free_ast((ASTNode *)access);
+            *result_out = generate_indirect_call_value(
+                context, call, field->field_type, callee_value);
+            handled = 1;
+        }
+    }
+    free_ast((ASTNode *)object_type);
+    return handled;
 }
 // 占位符期望的实参类型在诊断里的说法。
 static const char *format_expectation_description(FormatExpectation expectation) {
@@ -3811,6 +3930,50 @@ static LLVMValueRef generate_atomic_fence(
     return LLVMBuildFence(context->builder, ordering, 0, "");
 }
 
+// Prelude 里的 Result 判态函数（`is_ok` / `is_err`，含泛型单态化后的
+// `is_err$i32$String`）。
+//
+// 它们的签名按值收 `Result<T, E>`，但对带 Drop 载荷的 Result 来说按值传参就是搬走，
+// 调用方判完态之后原来的值就不能再 match 了。判态只看判别标签，根本不需要消费载荷，
+// 所以在调用点按内建展开：不标记实参搬走，被调函数也不生成/不调用，直接读第 0 个
+// 字段的标签。用文件名的 `prelude.tp` 后缀区分 Prelude 自带的定义和用户自己的同名函数。
+static int function_is_result_check(const FunctionNode *function) {
+    if (!function || !function->filename) return 0;
+    const char *suffix = "prelude.tp";
+    size_t length = strlen(function->filename);
+    size_t suffix_length = strlen(suffix);
+    if (length < suffix_length ||
+        strcmp(function->filename + length - suffix_length, suffix) != 0) {
+        return 0;
+    }
+    return method_name_matches(function->name, "is_ok") ||
+           method_name_matches(function->name, "is_err");
+}
+
+static LLVMValueRef generate_result_check(CodeGenContext *context,
+                                          FunctionCallNode *call,
+                                          FunctionNode *function,
+                                          ASTNode *value_expression) {
+    int check_err = method_name_matches(function->name, "is_err");
+    const VarTypeNode *param_type = function_param_var_type(function, 0);
+    EnumNode *enum_node = param_type && param_type->struct_name
+        ? struct_tagged_enum(context, param_type->struct_name) : NULL;
+    EnumVariantNode *wanted = enum_node
+        ? find_enum_variant(enum_node, check_err ? "Err" : "Ok") : NULL;
+    if (!wanted) {
+        report_error_at(call->filename, call->line, call->column,
+                        "is_ok / is_err expect a Result value"); // 中文：is_ok / is_err 需要 Result 值
+    }
+    LLVMValueRef value =
+        generate_expression_for_type(context, value_expression, param_type);
+    // Result 的判别标签是结构体第 0 个字段（与 generate_match_statement 一致）。
+    LLVMValueRef tag = LLVMBuildExtractValue(context->builder, value, 0, "result_tag");
+    LLVMTypeRef int32_type = LLVMInt32TypeInContext(context->context);
+    return LLVMBuildICmp(context->builder, LLVMIntEQ, tag,
+                         LLVMConstInt(int32_type, wanted->tag, 0),
+                         check_err ? "is_err_result" : "is_ok_result");
+}
+
 LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *call) {
     // 切片内建方法 `s.len()`：直接读胖指针的第 1 个字段，O(1)。
     // 切片没有 impl（tap 没有固有 impl），和 String 的 len 一样按接收者类型内建识别。
@@ -3874,13 +4037,24 @@ LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *c
         return generate_indirect_call(context, call, callee_symbol);
     }
 
+    // 结构体字段里的函数指针直接调用：`route.handler(request, response)`。
+    // names.c 已经把 `对象.字段(实参)` 拆成 receiver + 字段名，这里按接收者类型查
+    // 同名函数指针字段 —— 命中就按间接调用生成，不再落入方法查找报「没有该方法」。
+    if (call->receiver) {
+        LLVMValueRef indirect_result = NULL;
+        if (try_generate_field_pointer_call(context, call, call->receiver,
+                                            call->name, &indirect_result)) {
+            return indirect_result;
+        }
+    }
+
     StringMethodKind string_method = internal_string_method(call);
     if (string_method == STRING_METHOD_NONE) {
         string_method = named_string_method(call);
     }
-    // 有接收者的调用走方法路径（见 resolve_call_function 的说明）。
-    FunctionNode *function =
-        call->receiver ? NULL : tap_find_function(context->program, call->name);
+    // 有接收者的调用走方法路径（见 resolve_call_function 的说明）；没有接收者时
+    // 还要认 `Type.method()` 这种关联函数调用。
+    FunctionNode *function = call->receiver ? NULL : resolve_call_function(context, call);
 
     // 变参转发函数（Prelude 里的 print）在编译期就被合并到目标函数（printf）上：
     // 它自己不生成 LLVM 函数，调用点直接按目标的签名生成代码。
@@ -3899,6 +4073,11 @@ LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *c
     if (!function) {
         FunctionNode *method = resolve_method_call(context, call, NULL);
         if (method) {
+            // `r.is_err()`：和自由函数 `is_err(r)` 一样只读标签、不消费接收者。
+            if (call->receiver && function_is_result_check(method) &&
+                !call->arguments) {
+                return generate_result_check(context, call, method, call->receiver);
+            }
             return generate_method_call(context, call, method, 0);
         }
     }
@@ -4007,6 +4186,11 @@ LLVMValueRef generate_function_call(CodeGenContext *context, FunctionCallNode *c
     // 切片内建：`__tap_slice` / `__tap_slice_mut` 在调用点直接拼胖指针。
     if (slice_intrinsic_kind(function)) {
         return generate_slice_intrinsic(context, call, function);
+    }
+    // Result 判态：只看标签，不按值传参（否则带 Drop 载荷的 Result 会被搬走）。
+    if (!call->receiver && function_is_result_check(function) &&
+        call->arguments && !call->arguments->next) {
+        return generate_result_check(context, call, function, call->arguments);
     }
 
     // extern 边界的 String 走指针 ABI（见 tap_runtime.h）：参数 alloca 后传地址，
@@ -4560,12 +4744,12 @@ LLVMValueRef generate_match_expression(
     const VarTypeNode *target_type) {
     validate_match_statement(context, match_node);
 
-    // 每个分支都必须有值，否则这个 match 没有结果。
+    // 每个分支要么产出值，要么是提前离开函数的块（块分支没有分支值）。
     for (ASTNode *node = match_node->arms; node; node = node->next) {
-        if (!((MatchArmNode *)node)->value) {
-            fprintf(stderr,
-                "error: every arm of a match expression must produce a value\n");
-            exit(1); // 中文：match 表达式的每个分支都必须有值
+        MatchArmNode *arm = (MatchArmNode *)node;
+        if (!arm->value && !arm->body) {
+            report_error_at(arm->filename, arm->line, arm->column,
+                            "every arm of a match expression must produce a value"); // 中文：match 表达式的每个分支都必须有值
         }
     }
 
@@ -4690,21 +4874,35 @@ LLVMValueRef generate_match_expression(
             }
         }
 
-        LLVMValueRef arm_value =
-            generate_expression_for_type(context, arm->value, target_type);
-        // `Ok(v) => v` 这种把绑定原样交出去的写法：所有权已经转给结果槽，绑定不能再
-        // 析构一次。先判「搬走」再决定要不要 retain —— 反过来的话绑定被标记跳过，
-        // retain 出来的那一份就永远没人放（`Holder { name: String }` 每条分支漏一块）。
-        int arm_moved = note_expression_moved(context, arm->value, target_type);
-        // 分支值是结果槽里那份引用的来源：临时值直接转交，搬过来的变量带着自己那份，
-        // 只有别处借来的值（字面量、常量）才 retain 一份。
-        if (!arm_moved && type_contains_string(context, target_type) &&
-            !take_pending_owned(context, arm_value)) {
-            emit_retain_value(context, arm_value, target_type);
+        if (arm->body) {
+            // 块分支的语句先执行；块末尾有表达式（arm->value）时它接着产出分支值。
+            generate_statement_list(context, arm->body);
         }
-        pop_symbols_to(context, arm_mark);
-        LLVMBuildStore(context->builder, arm_value, result_slot);
-        LLVMBuildBr(context->builder, end_block);
+        if (arm->value) {
+            LLVMValueRef arm_value =
+                generate_expression_for_type(context, arm->value, target_type);
+            // `Ok(v) => v` 这种把绑定原样交出去的写法：所有权已经转给结果槽，绑定不能再
+            // 析构一次。先判「搬走」再决定要不要 retain —— 反过来的话绑定被标记跳过，
+            // retain 出来的那一份就永远没人放（`Holder { name: String }` 每条分支漏一块）。
+            int arm_moved = note_expression_moved(context, arm->value, target_type);
+            // 分支值是结果槽里那份引用的来源：临时值直接转交，搬过来的变量带着自己那份，
+            // 只有别处借来的值（字面量、常量）才 retain 一份。
+            if (!arm_moved && type_contains_string(context, target_type) &&
+                !take_pending_owned(context, arm_value)) {
+                emit_retain_value(context, arm_value, target_type);
+            }
+            pop_symbols_to(context, arm_mark);
+            LLVMBuildStore(context->builder, arm_value, result_slot);
+            LLVMBuildBr(context->builder, end_block);
+        } else {
+            // 没有分支值的块分支：必须在块内以 return / break / continue 交出去
+            // （不能落到汇合块，否则结果槽里没有这个分支的值）。
+            pop_symbols_to(context, arm_mark);
+            if (!current_block_terminated(context)) {
+                report_error_at(arm->filename, arm->line, arm->column,
+                                "match arm block must produce a value or end with return, break or continue"); // 中文：match 块分支必须产出值或以 return / break / continue 结束
+            }
+        }
     }
 
     free(arm_blocks);

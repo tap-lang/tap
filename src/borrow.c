@@ -496,6 +496,24 @@ static FunctionNode *find_method_function_for(BorrowContext *context,
 //
 // 接收者的两种来源和 Codegen 保持一致：显式 receiver 节点（`p.m()`、`p.f.m()`、
 // `make().m()`），或者还写在调用名里的老形态。
+// 与 Codegen 的 function_is_result_check 对齐：Prelude 里的 is_ok / is_err。
+// 判态调用在 Codegen 按内建展开，不消费实参。
+static int borrow_function_is_result_check(const FunctionNode *function) {
+    if (!function || !function->filename) return 0;
+    const char *suffix = "prelude.tp";
+    size_t length = strlen(function->filename);
+    size_t suffix_length = strlen(suffix);
+    if (length < suffix_length ||
+        strcmp(function->filename + length - suffix_length, suffix) != 0) {
+        return 0;
+    }
+    const char *name = tap_strip_module_prefix(function->name);
+    const char *dollar = strchr(name, '$');
+    size_t base_length = dollar ? (size_t)(dollar - name) : strlen(name);
+    return (base_length == 5 && strncmp(name, "is_ok", 5) == 0) ||
+           (base_length == 6 && strncmp(name, "is_err", 6) == 0);
+}
+
 static FunctionNode *resolve_called_function(BorrowContext *context,
                                              FunctionCallNode *call,
                                              LValueInfo *receiver_out) {
@@ -1882,11 +1900,14 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
             FunctionNode *function =
                 resolve_called_function(context, call, &receiver);
             if (function) {
+                // Prelude 的 is_ok / is_err 在 Codegen 里按内建展开（只读判别标签），
+                // 不消费实参，不能把实参记成搬走。
+                int result_check = borrow_function_is_result_check(function);
                 unsigned index = 0;
                 const VarTypeNode *self_type =
                     function_parameter_type(function, 0);
                 if (call->receiver && self_type) {
-                    if (!self_type->is_reference &&
+                    if (!result_check && !self_type->is_reference &&
                         !tap_type_is_copy(context->program, self_type)) {
                         record_move(context, call->receiver);
                     }
@@ -1898,6 +1919,7 @@ static void walk_expression(BorrowContext *context, ASTNode *expression) {
                         function_parameter_type(function, index);
                     if (!parameter || parameter->is_reference) continue;
                     if (tap_type_is_copy(context->program, parameter)) continue;
+                    if (result_check) continue;
                     record_move(context, argument);
                 }
             } else if (is_enum_variant_construction(context, call)) {

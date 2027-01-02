@@ -1,0 +1,133 @@
+// std.base64：编码、宽松解码、非法输入报错，以及任意字节的往返。
+import std.base64 as b64;
+import std.bytes.{self as bytes, Bytes};
+import std.io.printf;
+import std.string_builder.{self as sb, StringBuilder};
+
+// 把解码结果打成十六进制，方便在 .stdout 里逐字节比对。
+fn hex(data: &Bytes): String {
+    let digits: String = "0123456789abcdef";
+    let out: StringBuilder = sb.new();
+    let index: uint = 0;
+    while (index < bytes.len(data)) {
+        let byte: u8 = bytes.get(data, index);
+        sb.append_byte(&mut out, digits.byte_at((byte >> 4) as i64));
+        sb.append_byte(&mut out, digits.byte_at((byte & 15) as i64));
+        index = index + 1;
+    }
+    return sb.to_string(&out);
+}
+
+// 统一打印一行：成功是 `ok <长度> [<hex>]`，失败是 `err <reason>`。
+fn probe(input: String) {
+    let decoded: Result<Bytes, String> = b64.decode(input);
+    match (decoded) {
+        Result.Ok(value) => {
+            printf("ok %u [%s]\n", bytes.len(&value), hex(&value));
+        }
+        Result.Err(reason) => {
+            printf("err %s\n", reason);
+        }
+    }
+}
+
+fn main(): i32 {
+    // RFC 4648 §10 的样例向量（空串编码成空串）。
+    printf("[%s]\n", b64.encode_text(""));
+    printf("[%s]\n", b64.encode_text("f"));
+    printf("[%s]\n", b64.encode_text("fo"));
+    printf("[%s]\n", b64.encode_text("foo"));
+    printf("[%s]\n", b64.encode_text("foob"));
+    printf("[%s]\n", b64.encode_text("fooba"));
+    printf("[%s]\n", b64.encode_text("foobar"));
+    // 非 ASCII 按 UTF-8 字节编码（"中文" 是 6 个字节）。
+    printf("[%s]\n", b64.encode_text("中文"));
+
+    // 任意二进制：含 0x00 / 0xFF / 0x80，不做任何字符串转换。
+    let raw: Bytes = bytes.new();
+    bytes.push(&mut raw, 0);
+    bytes.push(&mut raw, 255);
+    bytes.push(&mut raw, 128);
+    printf("[%s]\n", b64.encode(&raw));
+    bytes.free(raw);
+
+    // 解码：规范输入。
+    probe("Zg==");
+    probe("Zm8=");
+    probe("Zm9v");
+    probe("Zm9vYg==");
+    probe("Zm9vYmE=");
+    probe("Zm9vYmFy");
+    // 缺填充也收。
+    probe("Zg");
+    probe("Zm8");
+    // 空白（空格 / 制表 / CRLF 折行）忽略。
+    probe("  Zm9v\r\n\tYmFy ");
+
+    // 非法输入：落单字符、填充数量不对、填充位置不对、字母表外字符。
+    probe("Z");
+    probe("Zg=");
+    probe("Zg===");
+    probe("Zm9v=");
+    probe("Zg==Zg==");
+    probe("Zm9vYmFy!");
+    probe("Zm9v-YmFy");
+    probe("中文");
+
+    // 256 个字节值全量往返：编码再解码必须逐字节一致。
+    let all: Bytes = bytes.new();
+    let n: uint = 0;
+    while (n < 256) {
+        bytes.push(&mut all, n as u8);
+        n = n + 1;
+    }
+    let encoded: String = b64.encode(&all);
+    printf("encoded_len=%u\n", encoded.len());
+    let back: Result<Bytes, String> = b64.decode(encoded);
+    match (back) {
+        Result.Ok(value) => {
+            let before: String = hex(&all);
+            let after: String = hex(&value);
+            printf("roundtrip same=%d len=%u\n", before == after, bytes.len(&value));
+        }
+        Result.Err(reason) => {
+            printf("roundtrip err %s\n", reason);
+        }
+    }
+    bytes.free(all);
+    return 0;
+}
+
+/** -- test
+- .stdout
+[]
+[Zg==]
+[Zm8=]
+[Zm9v]
+[Zm9vYg==]
+[Zm9vYmE=]
+[Zm9vYmFy]
+[5Lit5paH]
+[AP+A]
+ok 1 [66]
+ok 2 [666f]
+ok 3 [666f6f]
+ok 4 [666f6f62]
+ok 5 [666f6f6261]
+ok 6 [666f6f626172]
+ok 1 [66]
+ok 2 [666f]
+ok 6 [666f6f626172]
+err truncated base64 input
+err invalid base64 padding
+err invalid base64 padding
+err invalid base64 padding
+err invalid base64 padding
+err invalid base64 character
+err invalid base64 character
+err invalid base64 character
+encoded_len=344
+roundtrip same=1 len=256
+- .exit
+0
+-- */

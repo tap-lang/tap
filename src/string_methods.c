@@ -25,6 +25,7 @@ static const StringMethodSpec string_methods[] = {
     {"trim_start",        "__tap_builtin_string_trim_start",      STRING_METHOD_TRIM_START,        0, LITERAL_STRING},
     {"trim_end",          "__tap_builtin_string_trim_end",        STRING_METHOD_TRIM_END,          0, LITERAL_STRING},
     {"find",              "__tap_builtin_string_find",            STRING_METHOD_FIND,              1, LITERAL_I64},
+    {"find_from",         "__tap_builtin_string_find_from",       STRING_METHOD_FIND_FROM,         2, LITERAL_I64},
     {"rfind",             "__tap_builtin_string_rfind",           STRING_METHOD_RFIND,             1, LITERAL_I64},
     {"repeat",            "__tap_builtin_string_repeat",          STRING_METHOD_REPEAT,            1, LITERAL_STRING},
     {"reverse",           "__tap_builtin_string_reverse",         STRING_METHOD_REVERSE,           0, LITERAL_STRING},

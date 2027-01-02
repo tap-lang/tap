@@ -27,6 +27,10 @@ struct Handler {
     run: *fn(i32): i32,
 }
 
+struct Wrapper {
+    inner: Handler,
+}
+
 fn main(): i32 {
     // 取函数地址 + 间接调用
     let op: *fn(i32): i32 = &double_it;
@@ -50,11 +54,18 @@ fn main(): i32 {
         print("unset\n");
     }
 
-    // 结构体字段里的函数指针要先取到变量 —— 调用点只认标识符接收者，
-    // `handler.run(7)` 会被当成「类型 Handler 的方法 run」，编译期就报错。
+    // 结构体字段里的函数指针可以直接调用：`handler.run(7)`（字段名就是调用名，
+    // 接收者是结构体表达式；先取到变量再调也照样支持）
     let handler: Handler = Handler { name: "h", run: &double_it };
+    printf("%s %d\n", handler.name, handler.run(7));
+    handler.run = &negate;
+    printf("%s %d\n", handler.name, handler.run(7));
     let run: *fn(i32): i32 = handler.run;
-    printf("%s %d\n", handler.name, run(7));
+    printf("%d\n", run(7));
+
+    // 多级字段链上的函数指针字段：`wrap.inner.run(5)`
+    let wrap: Wrapper = Wrapper { inner: handler };
+    printf("%d\n", wrap.inner.run(5));
 
     // 无类型标注时也要推断出函数指针（不能退化成标量）
     let copy = op;
@@ -77,6 +88,9 @@ fn main(): i32 {
 12
 unset
 h 14
+h -7
+-7
+-5
 -9
 6 -3
 - .exit

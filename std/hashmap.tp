@@ -1,0 +1,315 @@
+// String 键的哈希表：开放寻址（线性探测）+ 墓碑删除。
+//
+// 为什么键固定为 String、值要求 Copy：
+//   - tap 的 trait impl 只能写给具名类型，内置的 String 没法实现 `Hash` / `Eq`，
+//     所以没有 `HashMap<K: Hash + Eq, V>` 这种完全泛型的写法；键先固定成 String
+//     （HTTP 头、查询参数、cookie、配置项这些实际场景都是 String 键）。
+//   - 没有 Option 可以当「可能没有」的返回值，取值统一走 `get_or(map, key, fallback)`；
+//     值按值拷贝出来（和 Vec.get 一样要求 V: Copy），String / 数字 / 指针都满足。
+//
+// 用法（free 函数风格和 std.vec 一致，也可以按方法写）：
+//
+//     import std.hashmap.{self as hm, HashMap};
+//     let counts: HashMap<String> = hm.new();
+//     hm.insert(&mut counts, "a", "1");
+//     let value: String = hm.get_or(&counts, "a", "");
+//     counts.insert("b", "2");          // 方法形式等价
+//
+// 没有实现 `impl Drop`：槽位字段 `slots` 是 `Vec<Slot<V>>`，离开作用域时由它自己的
+// 析构把缓冲区还掉（和 StringBuilder 靠字段 Bytes 兜底同理）。
+import std.vec.{self as vec, Vec};
+
+// 一个键值对。只在槽位「占用」时才有意义。
+pub struct Entry<V> {
+    key: String,
+    value: V,
+}
+
+// 槽位三态：空（从没用过）、墓碑（删除过）、占用。
+// 删除走墓碑而不是直接置空：线性探测链断了会让后面的键找不到。
+pub enum Slot<V> {
+    Empty,
+    Deleted,
+    Full(Entry<V>),
+}
+
+// String 键的哈希表。键按字节比较，不做大小写折叠。
+pub struct HashMap<V> {
+    slots: Vec<Slot<V>>,
+    len: uint,      // 有效键值对数量
+    used: uint,     // 占用 + 墓碑的槽位数（决定何时 rehash）
+}
+
+// FNV-1a 64 位：实现短、分布够用，且不用依赖 Runtime。
+fn hash_string(text: String): u64 {
+    let hash: u64 = 14695981039346656037;
+    let length: uint = text.len();
+    let index: uint = 0;
+    while (index < length) {
+        hash = (hash ^ (text.byte_at(index) as u64)) * 1099511628211;
+        index = index + 1;
+    }
+    return hash;
+}
+
+// 建 n 个全空的槽位（n 必须是 2 的幂）。
+fn empty_slots<V: Copy>(count: uint): Vec<Slot<V>> {
+    let slots: Vec<Slot<V>> = vec.new<Slot<V>>();
+    let index: uint = 0;
+    while (index < count) {
+        let empty: Slot<V> = Slot.Empty;
+        vec.push(&mut slots, empty);
+        index = index + 1;
+    }
+    return slots;
+}
+
+// 从 hash 对应的槽位开始线性探测，返回「键相等」或「第一个空槽」的下标。
+//
+// 墓碑不能停：键可能还在探测链更后面。表里永远至少留 1/4 空槽（见 insert 的
+// 负载阈值），所以循环一定会结束。
+fn probe_index<V: Copy>(slots: &Vec<Slot<V>>, key: String, hash: u64): uint {
+    let mask: uint = vec.len(slots) - 1;
+    let index: uint = (hash & (mask as u64)) as uint;
+    let result: uint = index;
+    let running: bool = true;
+    while (running) {
+        let current: Slot<V> = vec.get(slots, index);
+        match (current) {
+            Slot.Full(entry) => {
+                if (entry.key == key) {
+                    result = index;
+                    running = false;
+                }
+            }
+            Slot.Empty => {
+                result = index;
+                running = false;
+            }
+            Slot.Deleted => {
+                // 继续往后找
+            }
+        }
+        if (running) {
+            index = (index + 1) & mask;
+        }
+    }
+    return result;
+}
+
+// 建一个空表；槽位数取 2 的幂，至少 16。
+pub fn new<V: Copy>(): HashMap<V> {
+    return with_capacity<V>(8);
+}
+
+// 建一个至少能装下 expected 个键值对、且无需 rehash 的空表。
+// expected 为 0 时和 new 一样。上限按 2 的幂向上取整。
+pub fn with_capacity<V: Copy>(expected: uint): HashMap<V> {
+    let count: uint = 16;
+    // 负载阈值 3/4，所以槽位数要是预期元素数的约两倍才会一直不触发扩容。
+    let wanted: uint = expected * 2;
+    while (count < wanted) {
+        count = count * 2;
+    }
+    return HashMap<V> {
+        slots: empty_slots<V>(count),
+        len: 0,
+        used: 0,
+    };
+}
+
+// 当前键值对数量。
+pub fn len<V: Copy>(map: &HashMap<V>): uint {
+    return map.len;
+}
+
+// 表是不是空的。
+pub fn is_empty<V: Copy>(map: &HashMap<V>): bool {
+    return map.len == 0;
+}
+
+// 扩容到 new_count 个槽位，把占用槽位里的条目重新放进去。
+// 墓碑在这一步被清掉（used 回落到 len），所以频繁增删后表会自己「瘦身」。
+fn rehash<V: Copy>(map: &mut HashMap<V>, new_count: uint) {
+    // 先整个搬出来：给 `map.slots` 字段赋值（即使经由 `&mut`）**不会**析构旧值，
+    // 直接 `map.slots = fresh` 会把旧缓冲区的所有权丢掉、漏一块内存。
+    // 搬出之后由我们在结尾显式 `vec.free`。
+    let old_slots: Vec<Slot<V>> = map.slots;
+    let fresh: Vec<Slot<V>> = empty_slots<V>(new_count);
+    let mask: uint = new_count - 1;
+    let total: uint = vec.len(&old_slots);
+    let index: uint = 0;
+    while (index < total) {
+        let current: Slot<V> = vec.get(&old_slots, index);
+        match (current) {
+            Slot.Full(entry) => {
+                let hash: u64 = hash_string(entry.key);
+                let target: uint = (hash & (mask as u64)) as uint;
+                while (true) {
+                    let taken: Slot<V> = vec.get(&fresh, target);
+                    let empty: bool = false;
+                    match (taken) {
+                        Slot.Empty => {
+                            empty = true;
+                        }
+                        _ => {
+                        }
+                    }
+                    if (empty) {
+                        break;
+                    }
+                    target = (target + 1) & mask;
+                }
+                let moving: Slot<V> = Slot.Full(entry);
+                vec.set(&mut fresh, target, moving);
+            }
+            _ => {
+            }
+        }
+        index = index + 1;
+    }
+    map.slots = fresh;
+    vec.free(old_slots);
+    map.used = map.len;
+}
+
+// 插入或覆盖：键已存在就换成新值并返回 false，新键插入返回 true。
+//
+// 覆盖不改 len / used；新键在负载超过 3/4 时先把槽位数翻倍再放。
+pub fn insert<V: Copy>(map: &mut HashMap<V>, key: String, value: V): bool {
+    let hash: u64 = hash_string(key);
+    let existing: uint = probe_index<V>(&map.slots, key, hash);
+    let current: Slot<V> = vec.get(&map.slots, existing);
+    let replaced: bool = false;
+    match (current) {
+        Slot.Full(entry) => {
+            if (entry.key == key) {
+                let replacement: Slot<V> = Slot.Full(Entry<V> {
+                    key: key,
+                    value: value,
+                });
+                vec.set(&mut map.slots, existing, replacement);
+                replaced = true;
+            }
+        }
+        _ => {
+        }
+    }
+    if (replaced) {
+        return false;
+    }
+
+    if ((map.used + 1) * 4 >= vec.len(&map.slots) * 3) {
+        rehash<V>(map, vec.len(&map.slots) * 2);
+    }
+    let target: uint = probe_index<V>(&map.slots, key, hash);
+    let fresh: Slot<V> = Slot.Full(Entry<V> {
+        key: key,
+        value: value,
+    });
+    vec.set(&mut map.slots, target, fresh);
+    map.len = map.len + 1;
+    map.used = map.used + 1;
+    return true;
+}
+
+// 键是否存在。
+pub fn contains<V: Copy>(map: &HashMap<V>, key: String): bool {
+    let hash: u64 = hash_string(key);
+    let found: uint = probe_index<V>(&map.slots, key, hash);
+    let slot: Slot<V> = vec.get(&map.slots, found);
+    match (slot) {
+        Slot.Full(entry) => {
+            if (entry.key == key) {
+                return true;
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+// 取键对应的值；键不存在时返回 fallback（不 panic）。
+// 值按值拷贝出来，所以 V 要求 Copy（String、数字、bool、指针都行）。
+pub fn get_or<V: Copy>(map: &HashMap<V>, key: String, fallback: V): V {
+    let hash: u64 = hash_string(key);
+    let found: uint = probe_index<V>(&map.slots, key, hash);
+    let slot: Slot<V> = vec.get(&map.slots, found);
+    let result: V = fallback;
+    match (slot) {
+        Slot.Full(entry) => {
+            if (entry.key == key) {
+                result = entry.value;
+            }
+        }
+        _ => {
+        }
+    }
+    return result;
+}
+
+// 删除键：存在则删除并返回 true，不存在返回 false。
+// 槽位标成墓碑（不把探测链截断），墓碑占的槽位在下次 rehash 时回收。
+pub fn remove<V: Copy>(map: &mut HashMap<V>, key: String): bool {
+    let hash: u64 = hash_string(key);
+    let found: uint = probe_index<V>(&map.slots, key, hash);
+    let slot: Slot<V> = vec.get(&map.slots, found);
+    let present: bool = false;
+    match (slot) {
+        Slot.Full(entry) => {
+            if (entry.key == key) {
+                present = true;
+            }
+        }
+        _ => {
+        }
+    }
+    if (!present) {
+        return false;
+    }
+    let tombstone: Slot<V> = Slot.Deleted;
+    vec.set(&mut map.slots, found, tombstone);
+    map.len = map.len - 1;
+    return true;
+}
+
+// 清空所有键值对，保留已分配的槽位（墓碑一起清掉）。
+pub fn clear<V: Copy>(map: &mut HashMap<V>) {
+    let total: uint = vec.len(&map.slots);
+    let index: uint = 0;
+    while (index < total) {
+        let empty: Slot<V> = Slot.Empty;
+        vec.set(&mut map.slots, index, empty);
+        index = index + 1;
+    }
+    map.len = 0;
+    map.used = 0;
+}
+
+// 把全部键收进一个 Vec<String> 返回；顺序是槽位顺序（不是插入顺序，也不排序）。
+// 返回的 Vec 在堆上，调用方用完要自己 `vec.free`。
+pub fn keys<V: Copy>(map: &HashMap<V>): Vec<String> {
+    let result: Vec<String> = vec.new<String>();
+    let total: uint = vec.len(&map.slots);
+    let index: uint = 0;
+    while (index < total) {
+        let slot: Slot<V> = vec.get(&map.slots, index);
+        match (slot) {
+            Slot.Full(entry) => {
+                vec.push(&mut result, entry.key);
+            }
+            _ => {
+            }
+        }
+        index = index + 1;
+    }
+    return result;
+}
+
+// 释放全部槽位。按值收，调用即代表用完；之后不能再碰这个 map。
+// 不写 free 也不会漏：`slots` 字段的析构会在离开作用域时做同样的事。
+pub fn free<V: Copy>(map: HashMap<V>): i32 {
+    let slots: Vec<Slot<V>> = map.slots;
+    return vec.free(slots);
+}

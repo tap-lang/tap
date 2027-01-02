@@ -349,6 +349,7 @@ static ASTNode *parse_factor(Parser *parser); // 解析因子（一元运算和�
 static ASTNode *parse_function_call(Parser *parser, char *function_name); // 解析函数调用
 static ASTNode *parse_expression_statement(Parser *parser);
 static ASTNode *parse_simple_statement(Parser *parser, int consume_semicolon);
+static ASTNode *parse_match_arm_block(Parser *parser, ASTNode **value_out);
 static ASTNode *parse_if_statement(Parser *parser); // 解析条件语句
 static ASTNode *parse_for_statement(Parser *parser);
 static ASTNode *parse_while_statement(Parser *parser);
@@ -1360,6 +1361,7 @@ static ASTNode *parse_match(Parser *parser, int as_value) {
     consume(parser, TOKEN_RPAREN);
 
     MatchStatementNode *statement = create_match_statement(expression);
+    statement->is_expression = as_value ? 1 : 0;
 
     consume(parser, TOKEN_LBRACE);
     if (parser->current_token->type == TOKEN_RBRACE) {
@@ -1435,9 +1437,16 @@ static ASTNode *parse_match(Parser *parser, int as_value) {
         consume(parser, TOKEN_FAT_ARROW);
 
         if (as_value) {
-            // 表达式形式：分支体就是这个分支的值。
+            // 表达式形式：分支是值表达式，或者一个以 return / break / continue 结束的块
+            // （`{ 语句...; return v; }`，块本身不产出分支值，控制流提前离开）。
             // 末尾可以写逗号或分号分隔，也可以什么都不写。
-            arm->value = parse_expression(parser);
+            if (parser->current_token->type == TOKEN_LBRACE) {
+                consume(parser, TOKEN_LBRACE);
+                arm->body = parse_match_arm_block(parser, &arm->value);
+                consume(parser, TOKEN_RBRACE);
+            } else {
+                arm->value = parse_expression(parser);
+            }
             if (parser->current_token->type == TOKEN_COMMA) {
                 consume(parser, TOKEN_COMMA);
             } else if (parser->current_token->type == TOKEN_SEMICOLON) {
@@ -1695,8 +1704,11 @@ static ASTNode *parse_expression_statement(Parser *parser) {
     return parse_simple_statement(parser, 1);
 }
 
-static ASTNode *parse_simple_statement(Parser *parser, int consume_semicolon) {
-    ASTNode *expression = parse_expression(parser);
+// 把已经解析出来的表达式补成一条简单语句（赋值 / 下标赋值 / 字段赋值 / 解引用赋值 /
+// 自增自减 / 函数调用语句），并消费结尾分号。parse_simple_statement 和 match 块分支
+// 的「语句还是分支值」判定共用这一段。
+static ASTNode *finish_simple_statement(Parser *parser, ASTNode *expression,
+                                        int consume_semicolon) {
     ASTNode *statement = expression;
 
     if (expression && expression->type == NODE_IDENTIFIER &&
@@ -1752,6 +1764,58 @@ static ASTNode *parse_simple_statement(Parser *parser, int consume_semicolon) {
 
     if (consume_semicolon) consume(parser, TOKEN_SEMICOLON);
     return statement;
+}
+
+static ASTNode *parse_simple_statement(Parser *parser, int consume_semicolon) {
+    return finish_simple_statement(parser, parse_expression(parser), consume_semicolon);
+}
+
+// match 表达式块分支的语句体：`{ 语句...; 末尾可选的表达式值 }`。
+//
+// 和普通语句块的区别只在最后一条：不是关键字开头的语句先按表达式解析，如果紧跟 `}`，
+// 它就是这个块分支的值（`{ print("x"); 1 }`）；否则再按普通简单语句收尾（必须有 `;`）。
+// 返回语句链表，块分支的末尾表达式通过 value_out 交出去。
+static ASTNode *parse_match_arm_block(Parser *parser, ASTNode **value_out) {
+    FunctionNode *block = create_function("block");
+    *value_out = NULL;
+
+    while (parser->current_token->type != TOKEN_RBRACE &&
+           parser->current_token->type != TOKEN_EOF) {
+        ParserErrorFrame frame;
+        frame.previous = parser->error_frame;
+        parser->error_frame = &frame;
+
+        if (setjmp(frame.jump) == 0) {
+            enum TokenType type = parser->current_token->type;
+            int statement_keyword = type == TOKEN_LET || type == TOKEN_CONST ||
+                                    type == TOKEN_RETURN || type == TOKEN_ASM ||
+                                    type == TOKEN_IF || type == TOKEN_FOR ||
+                                    type == TOKEN_WHILE || type == TOKEN_BREAK ||
+                                    type == TOKEN_CONTINUE || type == TOKEN_MATCH ||
+                                    type == TOKEN_HASH;
+            if (statement_keyword) {
+                add_statement(block, parse_statement(parser));
+            } else {
+                ASTNode *expression = parse_expression(parser);
+                if (parser->current_token->type == TOKEN_RBRACE) {
+                    // 末尾表达式就是分支值，块到此结束。
+                    *value_out = expression;
+                    parser->error_frame = frame.previous;
+                    break;
+                }
+                add_statement(block, finish_simple_statement(parser, expression, 1));
+            }
+        } else {
+            recover_to_statement_end(parser);
+        }
+
+        parser->error_frame = frame.previous;
+    }
+
+    ASTNode *statements = block->body;
+    free(block->name);
+    free(block);
+    return statements;
 }
 
 static VarDeclNode *parse_for_initializer(Parser *parser) {

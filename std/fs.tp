@@ -12,6 +12,7 @@
 import std.string_builder.{self as sb, StringBuilder};
 import std.vec.{self as vec, Vec};
 import std.bytes.{self as bytes, Bytes};
+import std.sys as sys;
 
 // 目录遍历所需的内部 Runtime ABI。
 extern fn __tap_dir_open(path: String): *i8;
@@ -20,6 +21,7 @@ extern fn __tap_dir_is_open(handle: *i8): i32;
 extern fn __tap_dir_close(handle: *i8): i32;
 extern fn __tap_live_dir_count(): uint;
 extern fn __tap_path_is_directory(path: String): i32;
+extern fn __tap_path_is_symlink(path: String): i32;
 extern fn __tap_make_directory(path: String): i32;
 extern fn __tap_symlink(target: String, link_path: String): i32;
 extern fn __tap_remove_entry(path: String): i32;
@@ -259,9 +261,110 @@ pub fn is_dir(path: String): bool {
     return __tap_path_is_directory(path) != 0;
 }
 
-// 建目录（已存在算成功）；成功返回 0。
+// 建目录（已存在且确实是目录算成功）；成功返回 0。
+// 同名路径是普通文件时返回 -1 —— 「已存在」不等于「是目录」。
 pub fn make_dir(path: String): i32 {
     return __tap_make_directory(path);
+}
+
+// path 是不是符号链接（Windows 上包括目录联接），不跟随链接本身；不存在返回 false。
+//
+// 和 is_dir 的区别只有一处，但很关键：is_dir 走 stat 会跟随链接，指向目录的链接也算目录。
+pub fn is_symlink(path: String): bool {
+    return __tap_path_is_symlink(path) != 0;
+}
+
+// 一个路径分隔符：Windows 下是 '\'，其他平台是 '/'。
+fn separator(): String {
+    if (sys.is_windows()) {
+        return "\\";
+    }
+    return "/";
+}
+
+// byte 算不算路径分隔符。Windows 两种都认（'/' 在 Win32 API 里同样有效），
+// POSIX 只认 '/' —— 反斜杠在 POSIX 文件名里是普通字符，不能当分隔符拆。
+fn is_separator(byte: u8): bool {
+    if (byte == 47) {                        // '/'
+        return true;
+    }
+    return byte == 92 && sys.is_windows();   // '\\'
+}
+
+// 用平台分隔符拼出 directory 下的 child 路径。
+// directory 为空时结果是 child 本身；末尾已经带分隔符时不再补一个。
+fn join_child(directory: String, child: String): String {
+    if (directory.len() == 0) {
+        return child;
+    }
+    let last: u8 = directory.byte_at(directory.len() as i64 - 1);
+    if (is_separator(last)) {
+        return directory + child;
+    }
+    return directory + separator() + child;
+}
+
+// 去掉末尾多余的分隔符，根路径（"/"、"C:\"）原样保留。
+// 保留根是因为 "/" 裁空之后就没法指代目录了；盘符后的分隔符同理（"C:" 是相对路径）。
+fn trim_trailing(path: String): String {
+    let end: i64 = path.len() as i64;
+    while (end > 1) {
+        if (!is_separator(path.byte_at(end - 1))) {
+            break;
+        }
+        if (end == 3 && path.byte_at(1) == 58) {   // "C:\" 的 ':'，不能裁成 "C:"
+            break;
+        }
+        end--;
+    }
+    return path.slice(0, end);
+}
+
+// 上一级目录。相对路径的单个名字（"a"）没有上一级，返回空串；
+// 根下的名字（"/a"）返回根（"/"），"C:\a" 返回 "C:\"。
+fn parent_path(path: String): String {
+    let index: i64 = path.len() as i64 - 1;
+    while (index >= 0 && !is_separator(path.byte_at(index))) {
+        index--;
+    }
+    if (index < 0) {
+        return "";
+    }
+    if (index == 0) {
+        return path.slice(0, 1);
+    }
+    if (index == 2 && path.byte_at(1) == 58) {     // "C:\a" → "C:\"
+        return path.slice(0, 3);
+    }
+    return path.slice(0, index);
+}
+
+// 递归建目录：中间缺的每一级都会补上，已经存在的部分跳过。
+// 成功（含本来就已经存在）返回 0，任何一级建不出来返回 -1。
+//
+// 路径里的分隔符照平台规则认：POSIX 只认 '/'，Windows 认 '/' 和 '\'。
+// 支持相对路径和绝对路径；UNC 路径只能建在已存在的共享根之下（共享根本身建不了）。
+pub fn make_dir_all(path: String): i32 {
+    let target: String = trim_trailing(path);
+    if (target.len() == 0) {
+        return -1;
+    }
+    if (is_dir(target)) {
+        return 0;
+    }
+    if (make_dir(target) == 0) {
+        return 0;
+    }
+    // 建不出来最常见的原因是父目录还不存在；同一个名字是普通文件时也会失败，
+    // 那种情况下父目录已经在了，再试一次仍然失败，结果照样是 -1。
+    let parent: String = parent_path(target);
+    if (parent.len() == 0) {
+        return -1;
+    }
+    if (make_dir_all(parent) != 0) {
+        return -1;
+    }
+    return make_dir(target);
 }
 
 // 建符号链接 link_path -> target；成功返回 0。
@@ -273,6 +376,49 @@ pub fn symlink(target: String, link_path: String): i32 {
 // 删除文件或空目录；成功返回 0。
 pub fn remove_entry(path: String): i32 {
     return __tap_remove_entry(path);
+}
+
+// 递归删除目录树：目录里的文件和子目录先删掉，最后删目录本身；路径是文件或链接时
+// 等价于 remove_entry。成功返回 0，任何一项删不掉返回 -1（会尽力删完剩余的，不中途放弃）。
+// 路径不存在同样返回 -1（和 remove / remove_entry 一致）。
+//
+// 符号链接只删链接本身，绝不跟进去删目标 —— is_dir 会跟随链接，所以这里先问 is_symlink。
+// 删之前先 make_writable：Git for Windows 把 .git/objects 里的对象设成只读，
+// 属性没清掉的话删到一半就会「拒绝访问」。
+pub fn remove_dir_all(path: String): i32 {
+    let target: String = trim_trailing(path);
+    if (target.len() == 0) {
+        return -1;
+    }
+    if (!is_dir(target) || is_symlink(target)) {
+        make_writable(target);
+        return remove_entry(target);
+    }
+
+    let listing: Result<Vec<String>, String> = read_dir(target);
+    let entries: Vec<String> = match (listing) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            return -1;
+        },
+    };
+
+    let status: i32 = 0;
+    let index: uint = 0;
+    while (index < entries.len()) {
+        let child: String = join_child(target, entries.get(index));
+        if (remove_dir_all(child) != 0) {
+            status = -1;
+        }
+        index++;
+    }
+    vec.free(entries);
+
+    make_writable(target);
+    if (status != 0) {
+        return -1;
+    }
+    return remove_entry(target);
 }
 
 // 去掉只读属性；成功返回 0，路径不存在返回 -1。

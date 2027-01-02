@@ -26,6 +26,18 @@ fn origin(shape: Shape): Point {
     };
 }
 
+// 块分支：多语句块，末尾表达式作为分支值；不用值的路径用 return 提前离开。
+fn describe_or_bail(shape: Shape): i32 {
+    let result: i32 = match (shape) {
+        Shape.Dot(point) => { return point.x * 100; }
+        Shape.Empty => {
+            printf("empty block\n");
+            5
+        }
+    };
+    return result + 1;
+}
+
 // 通配分支同样能给出值。
 fn sum_or_zero(shape: Shape): i32 {
     return match (shape) {
@@ -77,6 +89,10 @@ fn main(): i32 {
         _ => -1,
     };
     printf("nested=%d\n", nested);
+
+    // 表达式 match 的块分支（末尾表达式 / 提前 return）
+    printf("block_dot=%d block_empty=%d\n",
+           describe_or_bail(dot), describe_or_bail(Shape.Empty));
     return 0;
 }
 
@@ -89,6 +105,8 @@ origin=0,0
 sum=7
 sum_empty=0
 nested=8
+empty block
+block_dot=300 block_empty=6
 - .exit
 0
 -- */

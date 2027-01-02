@@ -1,0 +1,106 @@
+// std.random 的安全随机接口：操作系统随机源、长度、区分度与内存回收。
+// 随机值本身不可断言，这里只断言可验证的性质（长度、字符集、分布、互不相同）。
+import std.random as random;
+import std.bytes.{self as bytes, Bytes};
+import std.io.printf;
+import std.memory as memory;
+
+fn is_lower_hex(text: String): bool {
+    let index: uint = 0;
+    while (index < text.len()) {
+        let value: u8 = text.byte_at(index);
+        let digit: bool = value >= 48 && value <= 57;
+        let letter: bool = value >= 97 && value <= 102;
+        if (!digit && !letter) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+fn draw_inside_scope() {
+    let token: String = random.secure_hex(16);
+    let raw: Bytes = random.secure_bytes(5);
+    printf("scope lens=%u %u\n", token.len(), bytes.len(&raw));
+}
+
+fn main(): i32 {
+    // 十六进制令牌：长度恰好 2 * 字节数，只含小写十六进制字符
+    let zero: String = random.secure_hex(0);
+    let two: String = random.secure_hex(1);
+    let token: String = random.secure_hex(16);
+    let long_token: String = random.secure_hex(32);
+    printf("hex lens %u %u %u %u\n", zero.len(), two.len(), token.len(), long_token.len());
+    printf("hex valid %d %d %d %d\n", is_lower_hex(zero), is_lower_hex(two), is_lower_hex(token), is_lower_hex(long_token));
+
+    // 每次调用都不同：8 个令牌两两不等
+    let first: String = random.secure_hex(16);
+    let second: String = random.secure_hex(16);
+    printf("distinct %d\n", first != second);
+    let all_unique: bool = true;
+    let index: i32 = 0;
+    while (index < 4) {
+        let left: String = random.secure_hex(8);
+        let right: String = random.secure_hex(8);
+        if (left == right) {
+            all_unique = false;
+        }
+        index = index + 1;
+    }
+    printf("unique %d\n", all_unique);
+
+    // 字节缓冲区：容量与实际长度
+    let empty: Bytes = random.secure_bytes(0);
+    let one: Bytes = random.secure_bytes(1);
+    let five: Bytes = random.secure_bytes(5);
+    printf("bytes lens %u %u %u\n", bytes.len(&empty), bytes.len(&one), bytes.len(&five));
+
+    // 4096 个随机字节的位分布：置 1 的比例应接近一半（0.45 ~ 0.55）
+    let sample: Bytes = random.secure_bytes(4096);
+    let ones: uint = 0;
+    let byte_index: uint = 0;
+    while (byte_index < bytes.len(&sample)) {
+        let value: u8 = bytes.get(&sample, byte_index);
+        let bit: uint = 0;
+        while (bit < 8) {
+            if (((value >> bit) & 1) != 0) {
+                ones = ones + 1;
+            }
+            bit = bit + 1;
+        }
+        byte_index = byte_index + 1;
+    }
+    printf("balance %d\n", ones > 14745 && ones < 18023);
+
+    // 64 位整数：两次结果不同
+    let left64: u64 = random.secure_u64();
+    let right64: u64 = random.secure_u64();
+    printf("u64 distinct %d\n", left64 != right64);
+
+    // 旧的伪随机接口保持原行为：结果落在 [0, maximum)
+    let rolled: i32 = random.random(10);
+    printf("pseudo in range %d\n", rolled >= 0 && rolled < 10);
+
+    // 作用域析构：secure_bytes 返回的 Bytes 离开作用域自动归还，不泄漏
+    let baseline: uint = memory.live_alloc_count();
+    draw_inside_scope();
+    printf("leak_free %d\n", memory.live_alloc_count() == baseline);
+    return 0;
+}
+
+/** -- test
+- .stdout
+hex lens 0 2 32 64
+hex valid 1 1 1 1
+distinct 1
+unique 1
+bytes lens 0 1 5
+balance 1
+u64 distinct 1
+pseudo in range 1
+scope lens=32 5
+leak_free 1
+- .exit
+0
+-- */

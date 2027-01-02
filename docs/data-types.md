@@ -129,7 +129,7 @@ let CURSOR: *u8 = null;
   可变全局不能在常量表达式里被引用（`cannot use mutable global 'X' in a constant expression`）。
 - 全局变量可读写、可取地址（`&TABLE[1]`、`&POINT.x`）、可传 `&mut` 借用；
   整个数组不能整体赋值（`TABLE = [...]` 报错），要逐元素改。
-- 可变全局不能包含 `String`（报 `mutable global 'X' cannot contain String values`）。
+- 可变全局可以包含 `String`（含结构体字段里的 `String`）：赋值时新值先 retain / 接管临时值，再放掉旧值；全局本身持有的那份引用在程序结束前不释放（一次性）。
 - 和 `const` 一样按模块可见性导出：模块外用 `别名.名字`，模块内用裸名。
 - 用例见 [`global_variables.tp`](../tests/run-pass/types/global_variables.tp)。
 
@@ -1008,8 +1008,23 @@ impl Counter {
   trait impl 的方法不需要 `pub` —— 那是 trait 契约的一部分，可见性跟着 trait 走。
   详见 [module.md 的「impl 方法的可见性」](module.md#impl-方法的可见性)。
 
-**注意**：没有接收者的关联函数（`fn new(): Point`）现在不能通过 `Point.new()` 调用 —— 这条
-调用语法还不存在，与 impl 是固有还是 trait 无关。
+**关联函数（没有接收者）**：`impl` 里不写 `self` 的函数是关联函数，用 `类型名.函数名(实参)` 调用，
+不带隐式接收者：
+
+```text
+impl Point {
+    fn origin(): Point { return Point { x: 0, y: 0 }; }
+    fn at(x: i32, y: i32): Point { return Point { x: x, y: y }; }
+}
+
+let a: Point = Point.origin();
+let b: Point = Point.at(3, 4);
+```
+
+- 调用点按「调用名里的类型名 + 函数名」匹配脱糖后的 `函数名$类型名`，参数个数必须等于实参个数
+  （没有 self 可传）；跨模块同样受 `pub` 可见性约束。
+- 类型名可以带模块限定（`http.Response.new()`），取最后一段和 impl 的目标类型比较。
+- 泛型 impl 的关联函数目前不参与这层查找（`Vec.new<i32>()` 之类暂不支持）。
 
 **v1 的边界**：没有关联类型、默认方法、`dyn` / 运行时多态和运算符重载；trait 方法自身不能是泛型
 （impl 的方法可以，见下）；方法接收者只能是结构体（枚举当接收者会报

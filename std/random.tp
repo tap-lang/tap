@@ -1,4 +1,4 @@
-// 伪随机数生成，底层走 Runtime 的 __tap_random。
+// 随机数：普通的 `random(maximum)` 和面向密码学用途的安全随机。
 //
 // 之前这层包装放在 Prelude 里，但随机数更像「标准库能力」而不是「语言内置」，
 // 因此挪到 std.random。三种用法都行：
@@ -6,10 +6,50 @@
 //   import std.random.*;       -> random(maximum)
 //   import std.random.random;  -> random(maximum)
 //
-// Runtime ABI 由 Runtime 持有，这里只做一层薄包装，不引入新的 C 符号。
+// 两套接口用途不同，别混用：
+//   - `random` 是 xorshift 伪随机，种子来自时钟，快但可预测，只适合打散展示顺序、
+//     抽样这类不在乎对手看穿的场合；
+//   - `secure_*` 走 Runtime 的操作系统密码学随机源（Windows 的 BCryptGenRandom、
+//     POSIX 的 /dev/urandom），适合盐、会话令牌、重置口令链接、随机文件名。
+import std.bytes.{self as bytes, Bytes};
+
+// Runtime ABI 由 Runtime 持有，这里只做一层薄包装。
 extern fn __tap_random(maximum: i32): i32;
+extern fn __tap_secure_random(buffer: *u8, length: uint): i32;
 
 // 返回 [0, maximum) 范围内的伪随机整数；maximum 不大于 0 时返回 0。
 pub fn random(maximum: i32): i32 {
     return __tap_random(maximum);
+}
+
+// 用操作系统随机源填 count 个字节，返回新的 Bytes（调用方负责回收，或靠作用域析构）。
+// 取不到系统随机源时 assert 终止，不会退回可预测的伪随机数。
+pub fn secure_bytes(count: uint): Bytes {
+    let result: Bytes = bytes.with_capacity(count);
+    if (count == 0) {
+        return result;
+    }
+    let status: i32 = __tap_secure_random(bytes.spare_ptr(&mut result), count);
+    assert(status == 0, "operating system random source is unavailable");
+    bytes.commit(&mut result, count);
+    return result;
+}
+
+// count 字节随机数据的十六进制串（小写，长度恰好 2 * count）。
+// 典型用法：16 字节得到 32 位十六进制令牌/盐。
+pub fn secure_hex(count: uint): String {
+    let raw: Bytes = secure_bytes(count);
+    return bytes.to_hex(&raw);
+}
+
+// 一个由操作系统随机源提供的随机 64 位无符号整数（按大端把 8 个随机字节拼起来）。
+pub fn secure_u64(): u64 {
+    let raw: Bytes = secure_bytes(8);
+    let value: u64 = 0;
+    let index: uint = 0;
+    while (index < 8) {
+        value = (value << 8) | (bytes.get(&raw, index) as u64);
+        index = index + 1;
+    }
+    return value;
 }

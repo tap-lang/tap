@@ -550,15 +550,19 @@ int take_pending_owned(CodeGenContext *context, LLVMValueRef value) {
     return 0;
 }
 
-// 语句结束：释放这一句里产生、但没被任何存储位置接管的临时值。
-void flush_owned_temporaries(CodeGenContext *context) {
+// 释放清单里从表头到 mark（不含）之间的临时值，并把清单截回 mark。
+//
+// 专门给「只在某一侧基本块里求值」的子表达式用（`&&` / `||` 的右侧）：这些临时值
+// 的定义在那一侧的基本块里，语句末统一 flush 所在的块并不被它支配；如果右侧没执行
+// （短路），值也根本不存在。必须在右侧基本块里、跳去汇合块之前就地释放。
+void flush_owned_temporaries_since(CodeGenContext *context, PendingOwned *mark) {
     PendingOwned *entry = context->pending_owned;
-    context->pending_owned = NULL;
-    if (!entry) return;
-    // 语句已经把控制流交出去（return / break / continue）时不能再插指令。
+    if (entry == mark) return;
+    context->pending_owned = mark;
+    // 基本块已经交出控制流（return / break / continue）时不能再插指令。
     LLVMBasicBlockRef block = LLVMGetInsertBlock(context->builder);
     int terminated = block && LLVMGetBasicBlockTerminator(block) != NULL;
-    while (entry) {
+    while (entry && entry != mark) {
         PendingOwned *next = entry->next;
         if (!terminated) {
             emit_release_value(context, entry->value, entry->type);
@@ -566,6 +570,11 @@ void flush_owned_temporaries(CodeGenContext *context) {
         free_pending_owned(entry);
         entry = next;
     }
+}
+
+// 语句结束：释放这一句里产生、但没被任何存储位置接管的临时值。
+void flush_owned_temporaries(CodeGenContext *context) {
+    flush_owned_temporaries_since(context, NULL);
 }
 
 // 释放当前作用域链上所有仍活跃的局部变量（含形参）持有的引用。

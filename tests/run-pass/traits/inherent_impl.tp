@@ -10,6 +10,13 @@ struct Counter {
 }
 
 impl Counter {
+    // 没有接收者的关联函数：通过 `Counter.with(10)` / `Counter.zero()` 调用（不传 self）。
+    fn with(value: i32): Counter {
+        return Counter { value: value };
+    }
+    fn zero(): Counter {
+        return Counter { value: 0 };
+    }
     fn get(&self): i32 {
         return self.value;
     }
@@ -34,7 +41,9 @@ impl Reset for Counter {
 }
 
 fn main(): i32 {
-    let c: Counter = Counter { value: 10 };
+    let z: Counter = Counter.zero();
+    printf("zero=%d\n", z.get());
+    let c: Counter = Counter.with(10);
     printf("get=%d\n", c.get());
     c.bump(5);
     printf("get=%d\n", c.get());
@@ -47,6 +56,7 @@ fn main(): i32 {
 
 /** -- test
 - .stdout
+zero=0
 get=10
 get=15
 slot=15
